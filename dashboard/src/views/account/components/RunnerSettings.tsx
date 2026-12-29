@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-solid";
-import { batch, createEffect, createMemo, createResource, createSignal, For, Show, on, onMount } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, Show, on, onCleanup, onMount } from "solid-js";
 import type { RunnerHostOption, RunnerRegistration } from "takosumi-contract";
 import type { InstallRunnerSettings } from "../../../lib/control-api-install-profiles.ts";
 import { appOwnershipAvailable, listWorkspacePage, type Workspace } from "../../../lib/control-api-core.ts";
@@ -13,6 +13,7 @@ import { readRunnerRegistrations, registerRunnerDestination, removeRunnerDestina
 import { currentSessionCheck, type SessionRecord } from "../lib/session.ts";
 import { runnerSettingsWorkspaceId } from "./runner-workspace-selection.ts";
 import { registrationMatchesScope, registrationsForScope } from "./runner-registration-scope.ts";
+import { runnerRegistrationDisplayLabel, runnerSettingsReadMatchesScope, shortRunnerReference } from "./runner-settings-helpers.ts";
 import "./RunnerSettings.css";
 
 type RegistrationChange = { add: RunnerHostOption } | { remove: RunnerRegistration };
@@ -92,12 +93,20 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     async (key): Promise<{ readonly key: string; readonly value: InstallRunnerSettings }> => {
       const summaryOnly = !expanded();
       const selectedWorkspace = workspaceId();
+      const accountScope = personalScope()?.owner === identity() && personalScope()?.key === key && accountOwned();
       const sameSession = currentSessionCheck();
-      const isCurrent = () => sameSession() && runnerScopeKey() === key && workspaceId() === selectedWorkspace;
+      // A confirmed account preference is independent of the registration
+      // editor's Workspace picker. Keep fresh authorization reads scoped to
+      // this request, but do not replace its catalog with an empty result when
+      // the picker changes during a refetch.
+      const isCurrent = () => sameSession() && runnerSettingsReadMatchesScope(
+        key, runnerScopeKey(), selectedWorkspace, workspaceId(), accountScope,
+      );
       const { readInstallRunnerSettings } = await import("../../../lib/control-api-install-profiles.ts");
-      if (!isCurrent()) return { key, value: { profiles: [] } };
+      if (!isCurrent()) return { key: "", value: { profiles: [] } };
       const value = await readInstallRunnerSettings(selectedWorkspace || undefined, { isCurrent },
         summaryOnly ? "account-summary" : "all");
+      if (accountScope && value.registrationWorkspaceId) throw new Error("Runner settings scope changed");
       if (value.registrationWorkspaceId && value.registrationWorkspaceId !== selectedWorkspace)
         throw new Error("Runner settings scope changed");
       if (isCurrent() && !summaryOnly) {
@@ -108,7 +117,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     },
   );
   const catalog = () => {
-    const read = readyOrUndefined(runners);
+    const read = settledOrUndefined(runners);
     return read && read.key === runnerScopeKey() ? read.value : undefined;
   };
   // Only the registration editor reads offers. Opening settings or
@@ -118,15 +127,25 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   createEffect(on(workspaceSource, () => {
     setRegistrationsOpen(false);
     setWorkspaceMode(false);
+    setWorkspaceChoice("");
   }, { defer: true }));
   // Refreshing the preference after an enrollment must not briefly change
   // which scope the user is editing or issue a second catalog request.
+  let confirmedRegistrationScope: { readonly key: string; readonly scope: "account" | "workspace" } | undefined;
   const registrationScope = createMemo(() => {
     if (accountOwnership.state !== "ready") return;
     if (!accountOwned()) return "workspace";
+    const key = runnerScopeKey();
     const read = settledOrUndefined(runners);
-    if (!read || read.key !== runnerScopeKey()) return;
-    return read.value.registrationWorkspaceId ? "workspace" : "account";
+    if (read && read.key === key) {
+      const scope = read.value.registrationWorkspaceId ? "workspace" : "account";
+      confirmedRegistrationScope = { key, scope };
+      return scope;
+    }
+    // A failed preference refresh does not erase the registration editor's
+    // last proven scope. Mutations below remain disabled until a fresh read.
+    const confirmed = confirmedRegistrationScope;
+    return runners.error && confirmed && confirmed.key === key ? confirmed.scope : undefined;
   });
   const personalAvailable = () => registrationScope() === "account";
   const personal = () => personalAvailable() && !workspaceMode();
@@ -135,7 +154,8 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const scope = personal() ? undefined : workspaceId();
     if (scope === "") return;
     return { owner: identity(), workspaceId: scope };
-  });
+  }, undefined, { equals: (left, right) => left?.owner === right?.owner &&
+    left?.workspaceId === right?.workspaceId });
   const [enrollments, { refetch: refetchEnrollments }] = createResource(
     registrationTarget,
     async (target) => {
@@ -157,6 +177,8 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const data = enrollmentCatalog();
     return data ? registrationsForScope(data, registrationTarget()?.workspaceId) : [];
   });
+  const registrationLabel = (registration: RunnerRegistration) =>
+    runnerRegistrationDisplayLabel(registration, registrations(), enrollmentCatalog()?.options);
   const availableOptions = createMemo(() => (enrollmentCatalog()?.options ?? []).filter((option) =>
     !registrations().some((registration) => registration.connectionId === option.connectionId &&
       registration.hostOptionId === option.hostOptionId)));
@@ -169,6 +191,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   // change of account, scope, dialog state or catalog discards cost consent.
   const [acceptedOption, setAcceptedOption] = createSignal<RunnerHostOption | null>(null);
   createEffect(on(enrollmentCatalog, () => setAcceptedOption(null)));
+  createEffect(() => { if (runners.error) setAcceptedOption(null); });
   createEffect(on(registrationTarget, () => setUncertainChange(undefined)));
   const enrollmentFailed = () => {
     const change = uncertainChange();
@@ -194,6 +217,15 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const active = () => options().find((item) => item.id === selected());
   const destination = () => active()?.image?.standardProfileId ?? selected();
   const destinations = () => options().filter((item) => !item.image || item.image.standardProfileId === item.id);
+  const destinationName = (choice: InstallRunnerSettings["profiles"][number]) =>
+    choice.connectionName && choice.operatorCompute && !choice.image
+      ? t("account.runner.paidHost", { name: choice.connectionName })
+      : choice.connectionName || choice.id;
+  const destinationLabel = (choice: InstallRunnerSettings["profiles"][number]) => {
+    const name = destinationName(choice);
+    const ids = destinations().filter((other) => destinationName(other) === name).map((item) => item.id);
+    return ids.length > 1 ? t("account.runner.connection", { name, ref: shortRunnerReference(choice.id, ids) }) : name;
+  };
   const variants = () => options().filter((item) => item.image && item.image.standardProfileId === destination())
     .sort((a, b) => Number(b.id === destination()) - Number(a.id === destination()));
   const noDefault = () => catalog()?.defaultRunnerAvailable === false;
@@ -206,9 +238,14 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     return workspaces().filter((row) => workspaceName(row) === name).length > 1
       ? `${name} · ${workspace.id}` : name;
   };
+  const workspaceDisplay = (id: string) => {
+    const row = workspaces().find((workspace) => workspace.id === id);
+    return row ? workspaceLabel(row) : t("account.runner.workspaceUnavailable");
+  };
+  createEffect(on(runnerScopeKey, () => setFailed(false), { defer: true }));
   const changeRegistration = async (item: RegistrationChange) => {
     const target = registrationTarget();
-    if (!target || saving() || enrolling() || !enrollmentCatalog()) return;
+    if (!target || saving() || enrolling() || runners.loading || runners.error || !enrollmentCatalog()) return;
     const { workspaceId: workspace } = target;
     if ("add" in item) {
       if (acceptedOption() !== item.add || !availableOptions().includes(item.add)) return;
@@ -254,10 +291,13 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const settings = catalog();
     const key = runnerScopeKey();
     const preferenceKey = preference.key();
-    if (!key || !settings || saving() || enrolling() || (!next && noDefault() && !clear) ||
+    const serverAccountScope = Boolean(settings?.preference && !settings.registrationWorkspaceId);
+    if (!key || !settings || saving() || enrolling() || runners.loading || runners.error ||
+      (!next && noDefault() && !clear) ||
       (next && !settings.profiles.some((item) => item.id === next))) return;
     const session = currentSessionCheck();
-    const isCurrent = () => session() && key === runnerScopeKey() && preferenceKey === preference.key() && catalog() === settings;
+    const isCurrent = () => session() && key === runnerScopeKey() && catalog() === settings &&
+      (serverAccountScope || preferenceKey === preference.key());
     setFailed(false);
     if (!settings.preference || !settings.save) {
       setFailed(!preference.save(next));
@@ -268,7 +308,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       const saved = await settings.save(next || null, settings.preference.revision, { isCurrent });
       if (!isCurrent()) return;
       // A synchronized setting supersedes this browser's legacy override.
-      preference.synchronized(saved.revision);
+      if (preference.key() === preferenceKey) preference.synchronized(saved.revision);
       mutate({ key, value: { ...settings, preference: saved } });
     } catch {
       if (isCurrent()) {
@@ -283,18 +323,51 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const current = catalog();
     if (!current) return undefined;
     const profile = active();
-    if (profile) return profile.connectionName || profile.id;
+    if (profile) return destinationLabel(destinations().find((item) => item.id === destination()) ?? profile);
     // A browser-only override may not be in a selected-only server reply.
     if (selected()) return current.preference?.revision ? t("account.runner.registrationInactive") : undefined;
     if (selected() === null) return undefined;
     return noDefault() ? t("account.runner.unset") : t("account.runner.default");
   };
   let panel!: HTMLDetailsElement;
-  onMount(() => { if (expanded()) panel.scrollIntoView({ block: "center" }); });
+  onMount(() => {
+    if (expanded()) panel.scrollIntoView({ block: "center" });
+    let away = false;
+    const left = () => {
+      away = true;
+      setAcceptedOption(null);
+    };
+    const returned = (persisted = false) => {
+      if (!away && !persisted) return;
+      away = false;
+      if (saving() || enrolling()) return;
+      void Promise.resolve(refetch()).catch(() => undefined);
+      if (expanded() && registrationsOpen()) void Promise.resolve(refetchEnrollments()).catch(() => undefined);
+    };
+    const visibility = () => document.hidden ? left() : returned();
+    const pageshow = (event: PageTransitionEvent) => returned(event.persisted);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", left);
+    window.addEventListener("pageshow", pageshow);
+    onCleanup(() => {
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", left);
+      window.removeEventListener("pageshow", pageshow);
+    });
+  });
   return (
     <details id="runner-settings" class="tg-settings-section" ref={panel}
-      open={expanded()} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary class="runner-summary">
+      open={expanded()} onToggle={(event) => batch(() => {
+        setExpanded(event.currentTarget.open);
+        if (!event.currentTarget.open) {
+          setRegistrationsOpen(false);
+          setWorkspaceMode(false);
+          setWorkspaceChoice("");
+        }
+      })}>
+      <summary class="runner-summary" onClick={(event) => {
+        if (saving() || enrolling()) event.preventDefault();
+      }}>
         <span>{t("account.runner.title")}</span>
         <span class="runner-summary-change">
           <Show when={!expanded()}>
@@ -308,7 +381,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         <label class="runner-field runner-settings-primary">
           <span>{t("account.runner.label")}</span>
           <Select class="tg-settings-select" aria-label={t("account.runner.label")} aria-describedby="runner-settings-scope"
-            disabled={!catalog() || saving() || Boolean(enrolling()) || noDestinations()} value={destination() ?? "!"}
+            disabled={!catalog() || runners.loading || saving() || Boolean(enrolling()) || noDestinations()} value={destination() ?? "!"}
             onChange={(event) => {
               const next = event.currentTarget.value;
               event.currentTarget.value = destination() ?? "!";
@@ -324,15 +397,16 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
             </Show>
             <For each={destinations()}>{(choice) => (
               <option value={choice.id} selected={destination() === choice.id}>
-                {choice.connectionName
-                  ? choice.operatorCompute && !choice.image
-                    ? t("account.runner.paidHost", { name: choice.connectionName })
-                    : t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
-                  : choice.id}
+                {destinationLabel(choice)}
               </option>
             )}</For>
           </Select>
         </label>
+        <Show when={catalog()?.registrationWorkspaceId}>
+          {(id) => <p class="tg-settings-note" data-testid="runner-default-workspace">
+            {t("account.runner.workspaceLabel")} · {workspaceDisplay(id())}
+          </p>}
+        </Show>
         <span id="runner-settings-scope" class="sr-only">{t("account.runner.scope")}</span>
         <Show when={catalog() && !missing() && !noDestinations()}>
           <div class="runner-caption">
@@ -349,26 +423,33 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           <a class="runner-inline-action" href="/connections">{t("account.runner.checkConnections")}</a>
         </Show>
         <Show when={runners.error || (!runners.loading && (missing() || noDestinations()))}>
-          <p class="tg-settings-note" role="alert">{t(noDestinations() ? "account.runner.none"
+          <p class="tg-settings-note" role="alert">{t(runners.error ? "account.runner.loadFailed" : noDestinations() ? "account.runner.none"
             : "account.runner.missing")}</p>
-          <Button type="button" variant="secondary" size="sm" onClick={() => void refetch()}>{t("common.retry")}</Button>
+          <Button type="button" variant="secondary" size="sm" disabled={saving() || Boolean(enrolling())}
+            onClick={() => void refetch()}>{t("common.retry")}</Button>
         </Show>
         <Show when={failed()}><p class="tg-settings-note" role="alert">{t("account.runner.failed")}</p></Show>
         <div class="runner-actions">
           <Show when={noDefault() && selected() && !missing()}>
-            <button class="runner-inline-action" type="button" disabled={saving() || Boolean(enrolling())}
+            <button class="runner-inline-action" type="button" disabled={runners.loading || saving() || Boolean(enrolling())}
               aria-label={t("account.runner.clear")} onClick={() => void save("", true)}>{t("account.runner.clearShort")}</button>
           </Show>
           <Show when={catalog()?.preference?.revision === 0 && selected() && !missing()}>
-            <button type="button" class="runner-inline-action" disabled={saving() || Boolean(enrolling())}
+            <button type="button" class="runner-inline-action" disabled={runners.loading || saving() || Boolean(enrolling())}
               onClick={() => void save(selected()!)}>{t("account.runner.sync")}</button>
           </Show>
         </div>
         <button type="button" class="runner-settings-action" data-testid="runner-registration-toggle"
           aria-expanded={registrationsOpen()} aria-controls="runner-registration-panel"
           aria-describedby="runner-destinations-hint"
-          disabled={Boolean(enrolling()) || saving()}
-          onClick={() => setRegistrationsOpen(open => !open)}>
+          disabled={runners.loading || Boolean(enrolling()) || saving()}
+          onClick={() => batch(() => {
+            if (registrationsOpen()) {
+              setRegistrationsOpen(false);
+              setWorkspaceMode(false);
+              setWorkspaceChoice("");
+            } else setRegistrationsOpen(true);
+          })}>
           <span>{t("account.runner.registerTitle")}</span><ChevronDown size={16} aria-hidden="true" />
         </button>
         <span id="runner-destinations-hint" class="sr-only">{t("account.runner.destinations")}</span>
@@ -377,6 +458,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
             <Show when={workspaceList.error || accountOwnership.error}>
               <p class="tg-settings-note" role="alert">{t("account.runner.workspaceUnavailable")}</p>
               <Button type="button" variant="secondary" size="sm"
+                disabled={saving() || Boolean(enrolling())}
                 onClick={() => void (accountOwnership.error ? refetchOwnership() : refetchWorkspaces())}>
                 {t("common.retry")}
               </Button>
@@ -423,6 +505,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                 <Show when={enrollments.error}>
                   <p class="tg-settings-note" role="alert">{t("account.runner.registrationUnavailable")}</p>
                   <Button type="button" variant="secondary" size="sm"
+                    disabled={saving() || Boolean(enrolling())}
                     onClick={() => void refetchEnrollments()}>{t("common.retry")}</Button>
                 </Show>
                 <Show when={enrollmentCatalog() && !enrollments.error}>
@@ -433,9 +516,10 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                   </Show>
                   <For each={registrations()}>{(registration) => (
                     <div class="runner-registration">
-                      <span>{registration.destinationLabel} · {t(registration.status === "active"
+                      <span>{registrationLabel(registration)} · {t(registration.status === "active"
                         ? "account.runner.registered" : "account.runner.registrationInactive")}</span>
-                      <button type="button" class="runner-inline-action" disabled={Boolean(enrolling()) || saving()}
+                      <button type="button" class="runner-inline-action" disabled={!catalog() || runners.loading || Boolean(enrolling()) || saving()}
+                        aria-label={`${t("account.runner.removeRegistration")} · ${registrationLabel(registration)}`}
                         onClick={() => void changeRegistration({ remove: registration })}>{t("account.runner.removeRegistration")}</button>
                     </div>
                   )}</For>
@@ -447,12 +531,12 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                     <div class="runner-offer" role="group" aria-label={optionLabel(option)}>
                       <strong>{optionLabel(option)}</strong>
                       <label>
-                        <input type="checkbox" disabled={Boolean(enrolling()) || saving()} checked={acceptedOption() === option}
+                        <input type="checkbox" disabled={!catalog() || runners.loading || Boolean(enrolling()) || saving()} checked={acceptedOption() === option}
                           onChange={(event) => setAcceptedOption(event.currentTarget.checked ? option : null)} />
                         <span>{t("account.runner.acceptExternalCost")}</span>
                       </label>
                       <Button type="button" variant="secondary" size="sm"
-                        disabled={acceptedOption() !== option || Boolean(enrolling()) || saving()}
+                        disabled={acceptedOption() !== option || !catalog() || runners.loading || Boolean(enrolling()) || saving()}
                         onClick={() => void changeRegistration({ add: option })}>{t("account.runner.register")}</Button>
                     </div>
                   )}</For>

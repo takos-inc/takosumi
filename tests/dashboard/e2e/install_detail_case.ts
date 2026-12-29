@@ -4445,6 +4445,74 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(writes).toEqual([]);
     });
 
+    test("Runner settings distinguish same-name connections and keep a lost read out of the write path", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const fixture = await detailFixture(page, base);
+      const digest = `sha256:${"a".repeat(64)}`;
+      const names = ["Preview", "Production"];
+      const options = names.map((name) => ({
+        connectionName: name, connectionId: `cf-${name}`, hostOptionId: "cf-host",
+        destinationLabel: "Cloudflare Containers", standardImageDigest: digest,
+        expectedConnectionRevision: digest, providerSource: cloudflare, costOwner: "customer",
+      }));
+      const registrations = options.map((option) => ({
+        connectionId: option.connectionId, hostOptionId: option.hostOptionId,
+        id: `reg-${option.connectionName}`, profileId: `runner-${option.connectionName}`,
+        destinationLabel: option.destinationLabel, imageDigest: digest, revision: 1, status: "active",
+      }));
+      const writes: string[] = [];
+      let broken = false;
+      let reads = 0;
+      await routeRunnerPreferenceRead(page, (route) => {
+        reads++;
+        if (broken) return route.fulfill({ status: 503, json: { error: "offline" } });
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["runner-a", "runner-b"],
+          runnerConnectionNames: { "runner-a": "My cloud", "runner-b": "My cloud" },
+          runnerPreference: { revision: 2, runnerProfileId: "runner-a" } } });
+      });
+      await routeRunnerPreferenceWrite(page, (route) => {
+        writes.push("preference");
+        return route.fulfill({ status: 409 });
+      });
+      await page.route(url => url.pathname.startsWith("/api/v1/runner-registrations"), (route) => {
+        if (route.request().method() !== "GET") {
+          writes.push("registration");
+          return route.fulfill({ status: 409 });
+        }
+        return route.fulfill({ json: { registrations, options } });
+      });
+      await page.goto("/account#runner-settings");
+      await openRunnerRegistrationDetails(page);
+      const panel = page.locator("#runner-settings");
+      const select = panel.getByRole("combobox", { name: "Run installations on" });
+      await expect(select).toHaveValue("runner-a");
+      await expect(select.locator('option[value="runner-a"]')).toHaveText("My cloud (runner-a)");
+      await expect(select.locator('option[value="runner-b"]')).toHaveText("My cloud (runner-b)");
+      const remove = (name: string) => panel.getByRole("button",
+        { name: `Remove registration · Cloudflare Containers · ${name}`, exact: true });
+      for (const name of names) await expect(remove(name)).toBeEnabled();
+      await expectNoHorizontalOverflow(page, "same-name execution destinations");
+      broken = true;
+      const before = reads;
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Reflect.deleteProperty(document, "hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await expect.poll(() => reads).toBeGreaterThan(before);
+      await expect(panel.getByRole("alert")).toContainText("Could not refresh the execution destination");
+      await expect(select).toBeDisabled();
+      for (const name of names) await expect(remove(name)).toBeDisabled();
+      broken = false;
+      await panel.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(select).toHaveValue("runner-a");
+      for (const name of names) await expect(remove(name)).toBeEnabled();
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      expect(writes).toEqual([]);
+      expect(fixture.attempts.log.creates).toHaveLength(0);
+    });
+
     test("Runner registration failure refreshes the same scope and never retries a lost write", async ({ page }) => {
       await detailFixture(page, base);
       const digest = `sha256:${"e".repeat(64)}`;
@@ -4579,6 +4647,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(writes).toEqual([]);
       expect(mutations).toEqual([]);
       expect(await page.evaluate(() => localStorage.getItem("takosumi.currentWorkspaceId"))).toBeNull();
+      await disclosure.click();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+      await disclosure.click();
+      await expect(choice).toHaveValue("");
+      await expect(personalDestination).toHaveValue("takoserver");
+      await expect(panel).not.toContainText("Destination ws_second · ws_second");
+      expect(writes).toEqual([]);
       await expectNoHorizontalOverflow(page, "Runner settings Space switch on a phone");
     });
 
@@ -4606,9 +4681,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const destination = page.getByRole("combobox", { name: "Run installations on" });
       await expect(destination).toHaveValue("base");
       await expect(destination.locator("option")).toHaveCount(3);
-      await expect(destination.locator('option[value="base"]')).toHaveText("Tokyo (base)");
-      await expect(destination.locator('option[value="second"]')).toHaveText("Osaka (second)");
-      await expect(page.getByText(/Takoserver execution requires approval in advance/)).toBeVisible();
+      await expect(destination.locator('option[value="base"]')).toHaveText("Tokyo");
+      await expect(destination.locator('option[value="second"]')).toHaveText("Osaka");
+      await expect(page.getByText("Execution time is metered. The $2 monthly base fee is charged once per organization, even if you also use hosting.", { exact: true })).toBeVisible();
       const details = page.getByTestId("runner-image-settings");
       await details.locator("summary").click();
       const images = page.getByRole("combobox", { name: "Runner image" });
@@ -6163,7 +6238,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await chooseRunnerSettingsSpace(page);
       const choices = page.getByRole("combobox", { name: "Run installations on" });
       await expect(choices).toHaveValue("");
-      await expect(choices.locator('option[value="team-a"]')).toHaveText("Existing cloud (team-a)");
+      await expect(choices.locator('option[value="team-a"]')).toHaveText("Existing cloud");
       await choices.selectOption("team-a");
       await choices.selectOption("team-b");
       await expect(choices).toHaveValue("team-b");
