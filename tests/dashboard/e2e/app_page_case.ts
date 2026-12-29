@@ -7013,12 +7013,23 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tile("Mail Relay").locator(".av-tile-state-alert")).toBeVisible();
       await page.setViewportSize({ width: 1200, height: 800 });
       const officeIcon = await office.locator(".av-tile-icon").boundingBox();
-      const blogIcon = await tile("Team Blog").locator(".av-tile-icon").boundingBox();
       expect(officeIcon!.width).toBeGreaterThanOrEqual(48);
       expect(officeIcon!.width).toBeLessThanOrEqual(64);
       expect(officeIcon!.width).toBe(officeIcon!.height);
-      expect(officeIcon!.y).toBe(blogIcon!.y);
-      expect(officeIcon!.x).toBeLessThan(blogIcon!.x);
+      // Only Office has an authorized screen. Other icons begin on a new
+      // aligned row beneath their heading, and retain their internal order.
+      const other = page.getByTestId("home-other-group");
+      await expect(other.getByRole("heading", { name: "Manage or review · 4" })).toBeVisible();
+      await expect.poll(async () => {
+        const [launch, heading, blog, mail] = await Promise.all([
+          office.locator(".av-tile-icon").boundingBox(), other.boundingBox(),
+          tile("Team Blog").locator(".av-tile-icon").boundingBox(),
+          tile("Mail Relay").locator(".av-tile-icon").boundingBox(),
+        ]);
+        return Boolean(launch && heading && blog && mail &&
+          launch.y + launch.height <= heading.y && heading.y + heading.height <= blog.y &&
+          launch.x === blog.x && blog.y === mail.y && blog.x < mail.x);
+      }).toBe(true);
       await page.setViewportSize({ width: 375, height: 812 });
       const manageToggle = page.getByTestId("home-manage-toggle");
       await expect(manageToggle).toHaveAttribute("aria-pressed", "false");

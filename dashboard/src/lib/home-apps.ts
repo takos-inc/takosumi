@@ -468,34 +468,53 @@ export function createHomeLibrary(initialQuery = "") {
         (term() && firstPage()?.appliedQuery === undefined))) void untrack(loadNext);
   });
 
+  // Grouping can move a tile while another tile's detail is in flight. Keep
+  // reads for those exact rows, but never carry a read to a replacement row.
+  const reading = new Map<HomeApp, AbortController>();
+  let pending: HomeApp[] = [];
+  let frame: number | undefined;
+  function fillScreenReads() {
+    while (reading.size < SCREEN_READS_IN_FLIGHT && pending.length) {
+      const app = pending.shift()!;
+      const controller = new AbortController();
+      reading.set(app, controller);
+      // A detail read used only to classify attention cannot turn an
+      // already complete Home screen list into a launcher outage.
+      void readScreen(app, controller.signal)
+        .catch(() => ({ failed: app.needsLaunchRead === true }))
+        .then((result) => {
+          if (controller.signal.aborted || reading.get(app) !== controller) return;
+          reading.delete(app);
+          retrying.delete(app.id);
+          setScreens((previous) => new Map(previous).set(app.id, result));
+          fillScreenReads();
+        });
+    }
+  }
+  function clearScreenReads() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    pending = [];
+    for (const controller of reading.values()) controller.abort();
+    reading.clear();
+  }
+  onCleanup(clearScreenReads);
   createEffect(() => {
     retryScreens();
     const shown = visible();
-    // Keep successful projections across pages, but cancel work
-    // for icons that leave the view. No late response can change the layout's order.
-    const pending = untrack(() => shown.filter((app) => app.needsScreenRead && (!screens().has(app.id) || retrying.has(app.id))));
-    const controller = new AbortController();
-    const { signal } = controller;
-    onCleanup(() => controller.abort());
-    let index = 0;
-    async function worker() {
-      while (index < pending.length && !signal.aborted) {
-        const app = pending[index++]!;
-        // A detail read used only to classify attention cannot turn an
-        // already complete Home screen list into a launcher outage.
-        const result = await readScreen(app, signal).catch(() => ({ failed: app.needsLaunchRead === true }));
-        if (!signal.aborted) {
-          retrying.delete(app.id);
-          setScreens((previous) => new Map(previous).set(app.id, result));
-        }
-      }
+    if (!shown.length) { clearScreenReads(); return; }
+    const current = new Set(shown);
+    for (const [app, controller] of reading) {
+      if (current.has(app)) continue;
+      controller.abort();
+      reading.delete(app);
     }
+    pending = untrack(() => shown.filter((app) => app.needsScreenRead && !reading.has(app) &&
+      (!screens().has(app.id) || retrying.has(app.id))));
     // Let the summary paint before kicking off the first detail batch.
-    if (pending.length === 0) return;
-    const timer = requestAnimationFrame(() => {
-      for (let i = 0; i < Math.min(SCREEN_READS_IN_FLIGHT, pending.length); i++) void worker();
-    });
-    onCleanup(() => cancelAnimationFrame(timer));
+    if (frame === undefined && pending.length) {
+      frame = requestAnimationFrame(() => { frame = undefined; fillScreenReads(); });
+    }
   });
 
   const failedScreens = () => visible().some((app) => app.screensFailed || screens().get(app.id)?.failed);
