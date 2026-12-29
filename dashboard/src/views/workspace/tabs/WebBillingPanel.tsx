@@ -158,13 +158,14 @@ export default function WebBillingPanel(props: {
     restoredSelection = returned.selected;
     restoredMaximum = returned.maximum;
     void (async () => {
-      const ready = await readState(true);
-      if (!ready || !stillCurrent() || absent()) return;
-      if (returned.requestId && !plan()?.hasPaymentMethod) setPaymentPendingId(returned.requestId);
-      if (returned.outcome !== "complete" || !returned.requestId) return;
-      // Only a verified card setup for this exact draft can continue to a
-      // non-binding quote. A return URL never authorizes a purchase.
-      const confirmed = await confirmPayment(returned.requestId);
+      if (returned.requestId) setPaymentPendingId(returned.requestId);
+      if (returned.outcome !== "complete" || !returned.requestId) {
+        await readState(true);
+        return;
+      }
+      // Confirm first and restore the draft against one fresh Account read.
+      // A return URL never authorizes a purchase.
+      const confirmed = await confirmPayment(returned.requestId, true);
       if (!confirmed || !alive || !stillCurrent() || !returned.quoteRequestId ||
         !plan()?.hasPaymentMethod || !validDraft() || !returned.selected?.length ||
         returned.selected.length !== selected().length ||
@@ -176,8 +177,8 @@ export default function WebBillingPanel(props: {
   });
   onCleanup(() => { alive = false; clearTimeout(settlementCheck); });
 
-  async function confirmPayment(requestId: string) {
-    if (busy()) return false;
+  async function confirmPayment(requestId: string, initial = false) {
+    if (busy() || !alive || !stillCurrent()) return false;
     setBusy(true);
     let confirmed = false;
     try {
@@ -194,7 +195,7 @@ export default function WebBillingPanel(props: {
       if (alive) setError(errorKey(reason));
     } finally {
       if (alive) {
-        const fresh = await readState(false);
+        const fresh = await readState(initial);
         confirmed = confirmed && fresh;
         setBusy(false);
       }

@@ -150,11 +150,15 @@ export function registerWebBillingCase(mode: string): void {
       await discovery(page);
       const commands: Record<string, unknown>[] = [];
       let hasPaymentMethod = false;
+      let stateReads = 0;
       await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
-        if (route.request().method() === "GET") return route.fulfill({
-          json: { kind: "state", plan: plan({ hasPaymentMethod, canRegisterPayment: !hasPaymentMethod,
-            previewRates: [{ service: "runtime", label: "Worker · リクエスト（税込）", unit: "100万回", amount: "0.5" }] }) },
-        });
+        if (route.request().method() === "GET") {
+          stateReads++;
+          return route.fulfill({
+            json: { kind: "state", plan: plan({ hasPaymentMethod, canRegisterPayment: !hasPaymentMethod,
+              previewRates: [{ service: "runtime", label: "Worker · リクエスト（税込）", unit: "100万回", amount: "0.5" }] }) },
+          });
+        }
         const command = route.request().postDataJSON() as Record<string, unknown>;
         commands.push(command);
         if (command.kind === "payment") return route.fulfill({
@@ -217,6 +221,7 @@ export function registerWebBillingCase(mode: string): void {
       await expect(panel.getByRole("link", { name: "インストールに戻る" })).toBeVisible();
       expect(commands.map(command => command.kind)).toEqual(["payment"]);
       await panel.getByRole("button", { name: "支払い方法を登録" }).click();
+      const beforeReturn = stateReads;
       await page.getByRole("link", { name: "Complete" }).click();
       await expect(panel.getByRole("heading", { name: "契約前の確認" })).toBeVisible();
       await expect(panel.getByRole("button", { name: "この内容で契約" })).toBeEnabled();
@@ -233,6 +238,7 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands[2]?.requestId).toBe(commands[1]?.requestId);
       expect(commands[3]).toMatchObject({ maximumMicros: 24_000_000, services: ["runtime"] });
       expect(commands[3]?.requestId).not.toBe(commands[2]?.requestId);
+      expect(stateReads - beforeReturn).toBe(1);
       expect(new URL(page.url()).searchParams.has("payment")).toBe(false);
     });
 
