@@ -576,33 +576,55 @@ export class D1AppOwnershipStore extends BaseAppOwnershipStore {
         order by c.id collate binary asc limit ?`).bind(accountId, page.cursor ?? "", limit + 1).all<AccessListRow>();
       return accessListPage(result.results ?? [], limit);
     }
+    // Bound each authority branch before merging. The owner index also covers
+    // NULL, so the legacy branch does not scan every physically owned app.
     const result = await this.db.prepare(`
-      with input(account_id, cursor_id) as (values (?, ?))
+      with owned as (
+        select c.id from capsules c
+        where c.owner_account_id=? and c.id collate binary>? collate binary
+          and c.status<>'destroyed'
+        order by c.id collate binary asc limit ?
+      ), member as (
+        select c.id from capsule_members m
+        join capsules c on c.id=m.capsule_id
+        where m.account_id=? and m.status='active'
+          and c.owner_account_id is not null
+          and c.id collate binary>? collate binary and c.status<>'destroyed'
+        order by c.id collate binary asc limit ?
+      ), legacy as (
+        select c.id from capsules c
+        join workspaces w on w.id=c.space_id
+        where c.owner_account_id is null
+          and c.id collate binary>? collate binary and c.status<>'destroyed'
+          and coalesce(json_extract(w.record_json, '$.ownerUserId'), '')<>''
+          and (json_extract(w.record_json, '$.ownerUserId')=? or exists (
+            select 1 from workspace_members wm
+            where wm.workspace_id=c.space_id and wm.account_id=? and wm.status='active'
+              and json_extract(wm.record_json, '$.workspaceId')=wm.workspace_id
+              and json_extract(wm.record_json, '$.accountId')=wm.account_id
+              and json_extract(wm.record_json, '$.status')='active'
+              and json_type(wm.record_json, '$.roles')='array'
+              and exists (select 1 from json_each(wm.record_json, '$.roles')
+                where value in ('owner', 'admin'))))
+        order by c.id collate binary asc limit ?
+      ), candidate_ids as (
+        select id from owned union select id from member union select id from legacy
+      )
       select c.id as capsule_id,
-        case when c.owner_account_id=i.account_id or
-          (c.owner_account_id is null and json_extract(w.record_json, '$.ownerUserId')=i.account_id)
+        case when c.owner_account_id=? or
+          (c.owner_account_id is null and json_extract(w.record_json, '$.ownerUserId')=?)
           then 'owner' else 'member' end as role,
         coalesce(c.owner_account_id, json_extract(w.record_json, '$.ownerUserId')) as owner_account_id,
         case when c.owner_account_id is null then 0 else c.ownership_epoch end as ownership_epoch
-      from capsules c cross join input i
+      from candidate_ids candidates
+      join capsules c on c.id=candidates.id
       left join workspaces w on w.id=c.space_id
-      where c.status<>'destroyed' and c.id collate binary > i.cursor_id collate binary
-        and (c.owner_account_id=i.account_id
-          or (c.owner_account_id is not null and exists (
-            select 1 from capsule_members m
-            where m.capsule_id=c.id and m.account_id=i.account_id and m.status='active'))
-          or (c.owner_account_id is null and w.id is not null
-            and coalesce(json_extract(w.record_json, '$.ownerUserId'), '')<>'' and (
-            json_extract(w.record_json, '$.ownerUserId')=i.account_id
-            or exists (select 1 from workspace_members wm
-              where wm.workspace_id=c.space_id and wm.account_id=i.account_id and wm.status='active'
-                and json_extract(wm.record_json, '$.workspaceId')=wm.workspace_id
-                and json_extract(wm.record_json, '$.accountId')=wm.account_id
-                and json_extract(wm.record_json, '$.status')='active'
-                and json_type(wm.record_json, '$.roles')='array'
-                and exists (select 1 from json_each(wm.record_json, '$.roles')
-                  where value in ('owner', 'admin'))))))
-      order by c.id collate binary asc limit ?`).bind(accountId, page.cursor ?? "", limit + 1).all<AccessListRow>();
+      order by c.id collate binary asc limit ?`).bind(
+        accountId, page.cursor ?? "", limit + 1,
+        accountId, page.cursor ?? "", limit + 1,
+        page.cursor ?? "", accountId, accountId, limit + 1,
+        accountId, accountId, limit + 1,
+      ).all<AccessListRow>();
     return accessListPage(result.results ?? [], limit);
   }
   async getOwnership(id: string): Promise<CapsuleOwnership | undefined> {

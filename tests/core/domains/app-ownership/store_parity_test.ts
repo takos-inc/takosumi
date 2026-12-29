@@ -332,6 +332,59 @@ test("destroyed Capsules never resolve or appear in app access", async () => {
   }
 });
 
+test("D1 account inventory seeks owner and legacy candidates on a large unrelated catalog", async () => {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 84 });
+  const control = new CloudflareD1OpenTofuControlStore(db);
+  await control.putWorkspace(workspace());
+  await control.putWorkspaceMember({ id: "wm_target", workspaceId: workspace().id,
+    accountId: "target", roles: ["admin"], status: "active", createdAt: NOW, updatedAt: NOW });
+  await db.prepare(`with recursive n(value) as (
+      values (0) union all select value + 1 from n where value < 5999
+    ) insert into capsules (id, space_id, project_id, name, slug, install_config_id,
+      environment, status, record_json, created_at, updated_at, owner_account_id)
+    select printf('cap_%06d', value), ?, 'project', printf('app-%06d', value), printf('app-%06d', value),
+      'config', 'production', 'active', '{}', ?, ?, 'other'
+    from n`).bind(workspace().id, NOW, NOW).run();
+  for (const [id, owner, status] of [
+    ["cap_005980", "target", "active"],
+    ["cap_005995", null, "active"],
+    ["cap_005996", "target", "destroyed"],
+  ] as const) await db.prepare("update capsules set owner_account_id=?, status=? where id=?")
+    .bind(owner, status, id).run();
+  for (const [id, status] of [["cap_005990", "active"], ["cap_005997", "invited"]] as const)
+    await db.prepare(`insert into capsule_members
+      (capsule_id, account_id, status, created_at, updated_at) values (?, 'target', ?, ?, ?)`).bind(id, status, NOW, NOW).run();
+
+  let listSql = "";
+  const observed = new D1AppOwnershipStore({
+    prepare(sql: string) {
+      if (sql.includes("with owned as")) listSql = sql;
+      return db.prepare(sql);
+    },
+  }, control);
+  const before = await observed.listAccessibleApps("target", { cursor: "cap_005985", limit: 1 });
+  expect(before).toEqual({ apps: [{ capsuleId: "cap_005990", role: "member",
+    ownerAccountId: "other", ownershipEpoch: 0 }], nextCursor: "cap_005990" });
+  expect(await observed.listAccessibleApps("nobody")).toEqual({ apps: [] });
+  const page = await observed.listAccessibleApps("target", { limit: 1 });
+  expect(page.apps.map((row) => row.capsuleId)).toEqual(["cap_005980"]);
+  expect((await observed.listAccessibleApps("target", { cursor: "cap_005990", limit: 1 })).apps)
+    .toEqual([{ capsuleId: "cap_005995", role: "member", ownerAccountId: "legacy-owner", ownershipEpoch: 0 }]);
+  const argumentsForPlan = ["target", "cap_005985", 2, "target", "cap_005985", 2,
+    "cap_005985", "target", "target", 2, "target", "target", 2];
+  const explain = async () => (await db.prepare(`explain query plan ${listSql}`).bind(...argumentsForPlan)
+    .all<{ detail: string }>()).results?.map((row) => row.detail).join("\n") ?? "";
+  expect(await explain()).toContain("SCAN c");
+  await ensureD1OpenTofuLedgerSchema(db);
+  expect(await observed.listAccessibleApps("target", { cursor: "cap_005985", limit: 1 })).toEqual(before);
+  const indexed = await explain();
+  expect(indexed).toContain("SEARCH c USING INDEX capsules_owner_inventory_idx");
+  expect(indexed).not.toContain("SCAN c USING INDEX sqlite_autoindex_capsules_1");
+  expect((await db.prepare("select count(*) as count from capsules").first<{ count: number }>())?.count)
+    .toBe(6000);
+});
+
 test("pre-v77 D1 app inventory uses legacy access without missing-column errors", async () => {
   const db = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 75 });
