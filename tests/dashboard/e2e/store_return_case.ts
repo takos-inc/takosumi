@@ -1322,6 +1322,8 @@ export function registerStoreReturnCases(mode: string): void {
         await expect(older).toContainText(paths[1]!);
         await expect(older).toHaveAttribute("href", "/new?installPlan=" + ids[1]);
         await expect(page.getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Install as a separate app", exact: true })).toHaveCount(0);
+        await page.getByTestId("install-separate-toggle").click();
         await expect(page.getByRole("button", { name: "Install as a separate app", exact: true })).toBeEnabled();
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
         if (entry === "card") {

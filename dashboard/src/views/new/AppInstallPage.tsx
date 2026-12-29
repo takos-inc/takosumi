@@ -65,7 +65,7 @@ import {
   type createInstallActivityFeed, installActivityLabel, installActivityMatchesSource,
 } from "../../lib/install-activity-feed.ts";
 import { openRouteAnchor } from "../../lib/app-launch-link.ts";
-import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, parseInstallPrefill } from "../../lib/install-link.ts";
+import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, parseInstallPrefill, validStoreReturn } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill, providerConnectionsHrefForInstallReturn } from "../../lib/install-return-context.ts";
 import {
   appendAppHandoff,
@@ -99,6 +99,7 @@ import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
 import {
   activityPresentation,
+  cameFromGitForm,
   copyGitDraft,
   installHistoryState,
   useActivityVisit,
@@ -243,6 +244,14 @@ export default function AppInstallPage(props: {
   );
   const storeGit = createMemo(() => prefill()?.git);
   const fromStore = () => Boolean(store()) && !gitInstallEntry();
+  // A standalone Store link contains a Git prefill, but its visitor never
+  // filled out the Git form. Only navigation and presentation use this hint.
+  // Version, source, credentials and spend approval still follow the Git link.
+  const standaloneStoreLink = createMemo(() => {
+    const source = store();
+    return Boolean(gitInstallEntry() && source && validStoreReturn(source) && !cameFromGitForm(location, props));
+  });
+  const backToCatalogue = () => fromStore() || standaloneStoreLink();
   // Store-listing UI and category/provider labels load lazily ONLY when a
   // Store listing handoff is present so plain Git URL deep links stay free of
   // `StoreListingDetails`, `store-labels`, and `store-catalogue`.
@@ -376,7 +385,7 @@ export default function AppInstallPage(props: {
   };
   const selectedGitUrl = () => fromStore() ? listed()?.source.url ?? storeGit() : storeGit();
   const returnToSource = (event: MouseEvent) => {
-    if (fromStore()) return props.selection.backToStore(event);
+    if (backToCatalogue()) return props.selection.backToStore(event);
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
       event.metaKey || event.altKey || event.shiftKey) return;
     const state = copyGitDraft(location, props, selectedGitUrl());
@@ -595,8 +604,21 @@ export default function AppInstallPage(props: {
     return readInstallRunnerSettings(workspace || undefined, { isCurrent },
       preference.current() === "" ? "current" : "all");
   };
-  createEffect(on([stage, currentWorkspaceId, preference.key, preference.revision], () => {
+  // A Store visit with an existing installation can open that app without
+  // a price review. A new, deliberate setup always obtains a fresh quote.
+  const needsExecutionPreview = createMemo(() => {
+    if (showSeparateInstall()) return true;
+    if ((standaloneStoreLink() || transferredProjection) && installedApps.state === "pending") return false;
+    return !hasPreviousInstall() && !submitted();
+  });
+  createEffect(on([stage, currentWorkspaceId, preference.key, preference.revision, needsExecutionPreview], () => {
     if (stage() !== "candidate" || !sameSession()) return;
+    if (!needsExecutionPreview()) {
+      setCandidateRunnerSettings(undefined);
+      setRunnerSettingsLoading(true);
+      setRunnerReviewProblem(undefined);
+      return;
+    }
     const workspace = currentWorkspaceId();
     const key = preference.key();
     const revision = preference.revision();
@@ -850,6 +872,8 @@ export default function AppInstallPage(props: {
   // submit action that would just repeat the same incomplete recheck.
   const partialInventory = () => installedApps.state === "ready" && installedApps()?.complete === false;
   const checkingActivity = () => props.installActivity.loading(gitUrl());
+  const checkingStoreLink = () => standaloneStoreLink() && !attemptId() && installedApps.state === "pending";
+  const checkingInstall = () => checkingActivity() || checkingStoreLink();
   const runnerBlockReason = () => {
     const decision = candidateExecutionDecision();
     return runnerReviewProblem() ?? (runnerRetryFailed() ? "unavailable" :
@@ -1479,8 +1503,8 @@ export default function AppInstallPage(props: {
 
   // A source on its own fits beneath the name. Avoid a full-width strip
   // for a single host, especially when its label arrives after the form.
-  const hostOnly = () => !publisher() &&
-    !(fromStore() && listed()?.category?.trim()) ? sourceHostLabel(gitUrl()) : undefined;
+  const hostOnly = () => standaloneStoreLink() || (!publisher() && !(fromStore() && listed()?.category?.trim()))
+    ? sourceHostLabel(gitUrl()) : undefined;
   const metaStripItems = createMemo(() => {
     const items: { readonly label: string; readonly value: string }[] = [];
     const category = fromStore() ? listed()?.category?.trim() : undefined;
@@ -1492,7 +1516,7 @@ export default function AppInstallPage(props: {
       });
     }
     const pub = publisher();
-    if (pub) {
+    if (pub && !standaloneStoreLink()) {
       items.push({
         label: t("installStore.metaPublisher"),
         value: pub,
@@ -1533,8 +1557,8 @@ export default function AppInstallPage(props: {
     <HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>
       <div class="iv-page iv-configure-page" data-install-state={stage()}>
       <Show when={activityReturn(location)} fallback={
-        <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToSource}>
-          <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
+        <a class="iv-back-link" href={backToCatalogue() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToSource}>
+          <ArrowLeft size={18} aria-hidden="true" />{t(backToCatalogue() ? "installStore.back" : "installStore.backToGit")}
         </a>
       }>
         {(href) => <A class="iv-back-link" href={href()} state={visit() ? (href() === "/new" ? { browseTab: true, takosumiStoreActivityReturn: visit()!.key } : { browseTab: true }) : undefined}>
@@ -1604,6 +1628,9 @@ export default function AppInstallPage(props: {
 
         <Show when={!holdInitialStoreDetail() && listingUnavailable()}>
           <div class="iv-error" role="alert">{t("installStore.listingUnavailable")}</div>
+          <Show when={isListingCandidate() && gitUrl() && hasPreviousInstall() && !showSeparateInstall()}>
+            {sourceProvenance()}
+          </Show>
         </Show>
         <Show when={!holdInitialStoreDetail() && isListingCandidate() && (listingReadFailed() || retryingListing())}>
           <div class="iv-detail-retry">
@@ -1696,7 +1723,7 @@ export default function AppInstallPage(props: {
         <Show when={!holdInitialStoreDetail() && !runnerLoadError() && !sourceMismatch() && !completed()}>
           <Switch>
             <Match when={stage() === "candidate" && pendingStart() === undefined &&
-              (submitted() || activityUnavailable() || (!startingDirect() && checkingActivity()))}>
+              (submitted() || activityUnavailable() || (!startingDirect() && checkingInstall()))}>
               <section class="iv-workbench iv-start">
                 <Show when={!submitted() && !activityUnavailable()}>
                   <p class="iv-activity-check" role="status" data-testid="install-activity-pending">
@@ -2041,7 +2068,11 @@ export default function AppInstallPage(props: {
               </Show>
             )}
           </Show>
-          <Show when={!hasPreviousInstall() || showSeparateInstall()}>
+          <Show when={standaloneStoreLink() && listingMatchesCandidate() &&
+            resolvedListing()?.verifiedModulePath && description()}>
+            {(text) => <p class="iv-app-description">{text()}</p>}
+          </Show>
+          <Show when={(!standaloneStoreLink() || !checkingInstall()) && (!hasPreviousInstall() || showSeparateInstall())}>
             <details
               class="iv-disclosure iv-choice iv-version-choice iv-start-version"
               data-testid="install-source-fields"

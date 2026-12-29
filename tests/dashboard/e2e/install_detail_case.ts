@@ -1600,6 +1600,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         if (sourcePath !== undefined) search.set("sourcePath", sourcePath);
         await page.goto(`/new?${search}`);
         await expect(header.getByRole("heading", { name: "Takos on the Store", exact: true })).toBeVisible();
+        if (matchesListing) {
+          await expect(page.getByRole("button", { name: "Install another", exact: true })).toHaveCount(0);
+          await page.getByTestId("install-separate-toggle").click();
+        }
         await expect(page.getByTestId("install-start").getByRole("button", {
           name: matchesListing ? "Install another" : "Install", exact: true,
         })).toBeEnabled();
@@ -6343,6 +6347,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       // A new explicit attempt's own canonical P2 is valid, even though P1 could not adopt it.
       mode = "other_plan";
       await page.goto(sourceUrl);
+      await page.getByTestId("install-separate-toggle").click();
       await page.getByRole("button", { name: "Install another", exact: true }).click();
       await expect(installSheet(page)).toBeVisible();
       await expect((await waitForPlan(page)).getByRole("button", { name: "Install", exact: true })).toBeEnabled();
