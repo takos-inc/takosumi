@@ -20,7 +20,7 @@ import type {
   WorkspaceManagementAdmissionValidator,
   WorkspaceManagementAuthority,
 } from "../workspaces/management_admission.ts";
-import { deterministicInitialCapsuleId, deterministicPlanRunId } from "./source-reservation.ts";
+import { deterministicInitialCapsuleId, deterministicInstallSourceId, deterministicPlanRunId } from "./source-reservation.ts";
 
 export const GIT_INSTALL_PLAN_RECONCILE_LEASE_MS = 30_000;
 
@@ -150,6 +150,14 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
     readonly registrationRevision: number;
     readonly connectionId: string;
     readonly connectionRevision: `sha256:${string}`;
+  };
+  /** Private, bounded retry of a failed first-install inspection on the same snapshot. */
+  readonly customerInspectionRetry?: {
+    readonly generation: number;
+    readonly previousRunId: string;
+    readonly previousReportId: string;
+    readonly originalPreferenceRevision: number;
+    readonly archiveDigest: string;
   };
   /** The existing Install click approves this second work after input review. */
   readonly customerPlanApplyConsent?: {
@@ -399,6 +407,10 @@ export function assertTransitionGitInstallPlanInput(
   if (next.workspaceManagementAuthority !== undefined) {
     assertWorkspaceManagementAuthorityInput(next.workspaceManagementAuthority, next.workspaceId);
   }
+  if (customerInspectionRetryTransition(current, input)) return;
+  if (current.phase === "failed" && next.phase !== "failed" && next.phase !== "discarded") {
+    throw new TypeError("Git install plan immutable request scope changed");
+  }
   // Answers may change the app name, module and connection selection; the
   // admission, actor, request identity and Git address never change.
   if (
@@ -425,6 +437,7 @@ export function assertTransitionGitInstallPlanInput(
     !sameOrFirstOperatorPlanApplyApproval(current, next) ||
     current.customerApprovalRequired !== next.customerApprovalRequired ||
     canonicalJson(current.customerPreparationConsent) !== canonicalJson(next.customerPreparationConsent) ||
+    canonicalJson(current.customerInspectionRetry) !== canonicalJson(next.customerInspectionRetry) ||
     !sameOrFirstCustomerPlanApplyConsent(current, next) ||
     current.capsule?.environment !== next.capsule?.environment ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
@@ -432,6 +445,84 @@ export function assertTransitionGitInstallPlanInput(
   ) {
     throw new TypeError("Git install plan immutable request scope changed");
   }
+}
+
+/** Only a fresh, same-actor customer inspection review may re-open a failed
+ * pre-Capsule attempt. The caller proves the old Run, report and archive; this
+ * store limits the durable transition and requires the original admission. */
+function customerInspectionRetryTransition(
+  current: StoredGitInstallPlan,
+  input: TransitionGitInstallPlanInput,
+): boolean {
+  const next = input.plan;
+  const prior = current.customerPreparationConsent;
+  const updated = next.customerPreparationConsent;
+  const marker = next.customerInspectionRetry;
+  const previousMarker = current.customerInspectionRetry;
+  const oldRevision = prior?.runnerPreferenceRevision;
+  const newRevision = updated?.runnerPreferenceRevision;
+  const originalRevision = previousMarker?.originalPreferenceRevision ?? oldRevision;
+  if (input.expectedPhase !== "failed" || current.phase !== "failed" ||
+    next.phase !== "compiling_install" || input.lease !== undefined ||
+    input.expectedWorkspaceManagementAuthority === undefined ||
+    input.expectedWorkspaceManagementAuthority.managementState !== "active" ||
+    !sameWorkspaceManagementAuthority(current.workspaceManagementAuthority,
+      input.expectedWorkspaceManagementAuthority) ||
+    current.mode !== "attempt" || current.operation !== "install" ||
+    current.runnerComputeProvider !== "customer" || current.customerApprovalRequired !== true ||
+    current.delegateCapsuleId !== undefined || current.revision !== undefined ||
+    current.operatorExecutionReview !== undefined || current.operatorPlanApplyApproval !== undefined ||
+    current.operatorRevisionApproval !== undefined || current.backgroundPreparationCutoff !== undefined ||
+    current.backgroundPlanAccepted !== undefined || current.preflight !== undefined ||
+    current.initialConfiguration !== undefined || current.customerPlanApplyConsent !== undefined ||
+    current.capsuleId !== undefined || current.planRunId !== undefined ||
+    current.creationAttempted !== undefined || !current.sourceId ||
+    current.sourceId !== deterministicInstallSourceId(current.id) || !current.sourceSnapshotId ||
+    !current.sourceSyncRunId || !current.completedAt || !current.diagnostic ||
+    (current.diagnostic.code !== "install_module_inspection_failed" &&
+      current.diagnostic.code !== "generic_opentofu_compatibility_analysis_failed") ||
+    !current.expiresAt || !(Date.parse(current.expiresAt) > Date.parse(input.at)) ||
+    !prior || prior.phase !== "source_preparation" || !updated ||
+    prior.actorAccountId !== current.actorSubject || current.createdBy !== current.actorSubject ||
+    prior.workspaceId !== current.workspaceId || prior.runnerProfileId !== current.options.runnerProfileId ||
+    typeof oldRevision !== "number" || !Number.isSafeInteger(oldRevision) || oldRevision < 1 ||
+    typeof newRevision !== "number" || !Number.isSafeInteger(newRevision) || newRevision < oldRevision ||
+    canonicalJson(updated) !== canonicalJson({ ...prior, runnerPreferenceRevision: newRevision }) ||
+    !marker || !Number.isSafeInteger(marker.generation) || marker.generation !== next.generation ||
+    !Number.isSafeInteger(marker.originalPreferenceRevision) ||
+    marker.originalPreferenceRevision < 1 ||
+    marker.originalPreferenceRevision !== originalRevision ||
+    !/^ccr_[a-f0-9]{16}$/u.test(marker.previousRunId) ||
+    !/^caprep_[a-f0-9]{16}$/u.test(marker.previousReportId) ||
+    marker.previousRunId.slice(4) !== marker.previousReportId.slice(7) ||
+    !/^sha256:[a-f0-9]{64}$/u.test(marker.archiveDigest) ||
+    marker.previousRunId !== current.compatibilityCheckRunId ||
+    marker.previousReportId !== current.compatibilityReportId ||
+    !current.compatibilityRequestDigest ||
+    current.compatibilityRequestDigest.slice(7, 23) !== marker.previousRunId.slice(4) ||
+    !/^sha256:[a-f0-9]{64}$/u.test(current.compatibilityRequestDigest) ||
+    (previousMarker !== undefined &&
+      (!/^ccr_[a-f0-9]{16}$/u.test(previousMarker.previousRunId) ||
+        !/^caprep_[a-f0-9]{16}$/u.test(previousMarker.previousReportId) ||
+        previousMarker.previousRunId.slice(4) !== previousMarker.previousReportId.slice(7) ||
+        !/^sha256:[a-f0-9]{64}$/u.test(previousMarker.archiveDigest) ||
+        marker.archiveDigest !== previousMarker.archiveDigest ||
+        marker.previousRunId === previousMarker.previousRunId ||
+        marker.previousReportId === previousMarker.previousReportId ||
+        !Number.isSafeInteger(previousMarker.generation) ||
+        previousMarker.generation >= marker.generation))) return false;
+  const {
+    completedAt: _completedAt, diagnostic: _diagnostic,
+    compatibilityCheckRunId: _compatibilityCheckRunId,
+    compatibilityReportId: _compatibilityReportId,
+    compatibilityRequestDigest: _compatibilityRequestDigest,
+    ...retained
+  } = current;
+  return canonicalJson(next) === canonicalJson({
+    ...retained, phase: "compiling_install", updatedAt: input.at,
+    generation: current.generation + 1,
+    customerPreparationConsent: updated, customerInspectionRetry: marker,
+  });
 }
 
 /** Key-order independent JSON, because jsonb storage reorders object keys. */
@@ -1048,6 +1139,7 @@ export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan
     operatorPlanApplyApproval: _operatorPlanApplyApproval,
     operatorRevisionApproval: _operatorRevisionApproval,
     customerPreparationConsent: _customerPreparationConsent,
+    customerInspectionRetry: _customerInspectionRetry,
     customerPlanApplyConsent: _customerPlanApplyConsent,
     delegateCapsuleId: _delegateCapsuleId,
     idempotencyKeyHash: _idempotencyKeyHash,
@@ -1109,6 +1201,7 @@ export function assertImmutableScope(
     !sameOrFirstOperatorPlanApplyApproval(current, next) ||
     current.customerApprovalRequired !== next.customerApprovalRequired ||
     canonicalJson(current.customerPreparationConsent) !== canonicalJson(next.customerPreparationConsent) ||
+    canonicalJson(current.customerInspectionRetry) !== canonicalJson(next.customerInspectionRetry) ||
     !sameOrFirstCustomerPlanApplyConsent(current, next) ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision) ||

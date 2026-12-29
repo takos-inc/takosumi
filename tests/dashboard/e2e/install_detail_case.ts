@@ -4944,6 +4944,137 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(settingsReads).toBeGreaterThanOrEqual(3);
     });
 
+    test("failed customer compatibility inspection retries the same snapshot without creating another plan", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "customer", customerApprovalRequired: true,
+        failAt: { phase: "analyzing_compatibility", code: "install_module_inspection_failed" },
+        resources: [],
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_customer_inspection", displayName: "Cloudflare inspection destination", status: "verified" }],
+      });
+      await useWebBilling(page);
+      const connectionRevision = `sha256:${"f".repeat(64)}`;
+      await routeRunnerPreferenceRead(page, route => route.fulfill({ json: { installPlans: [],
+        runnerProfileIds: ["mine"], customerApprovalRequiredProfileIds: ["mine"],
+        runnerConnectionNames: { mine: "Customer cloud" }, runnerPreference: { revision: 2, runnerProfileId: "mine" },
+        customerExecutionRegistration: { runnerProfileId: "mine", runnerPreferenceRevision: 2,
+          registrationId: "customer-registration", registrationRevision: 7,
+          connectionId: "customer-connection", connectionRevision } } }));
+
+      let attemptId = "";
+      let current: any;
+      const retryPatches: unknown[] = [];
+      let createPosts = 0;
+      let itemDeletes = 0;
+      let retryReconciles = 0;
+      const decorateFailed = (json: any) => {
+        if (json.installPlan.phase !== "failed" ||
+          json.installPlan.diagnostic?.code !== "install_module_inspection_failed") return json;
+        attemptId = json.installPlan.id;
+        const plan = { ...json.installPlan, sourceSnapshotId: "snapshot-customer-inspection",
+          sourceId: "source-customer-inspection", sourceSyncRunId: "sync-customer-inspection",
+          compatibilityCheckRunId: "ccr-customer-inspection-old",
+          compatibilityReportId: "report-customer-inspection-old",
+          compatibilityRequestDigest: `sha256:${"a".repeat(64)}`,
+          installConfigBaseId: "cfg-default-opentofu-capsule",
+          installConfigBaseDigest: `sha256:${"b".repeat(64)}`,
+          installModulePath: ".", canRetryInspection: true as const };
+        current = { ...json, installPlan: plan };
+        return current;
+      };
+      await page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname === "/api/v1/install-plans" && request.method() === "POST") createPosts++;
+        if (url.pathname === `/api/v1/install-plans/${attemptId}` && request.method() === "DELETE") itemDeletes++;
+      });
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_[^/]+(?:\/reconcile)?$/u.test(url.pathname), async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (request.method() === "GET") {
+          const response = f.attempts.handle({ method: "GET", path });
+          if (!response) return route.fallback();
+          return route.fulfill({ status: response.status, json: decorateFailed(response.json) });
+        }
+        if (path.endsWith("/reconcile") && request.method() === "POST") {
+          if (current?.installPlan.phase === "compiling_install") {
+            retryReconciles++;
+            const plan = { ...current.installPlan, phase: "awaiting_input", awaitingInput: "inputs",
+              generation: current.installPlan.generation + 1,
+              compatibilityCheckRunId: "ccr-customer-inspection-new",
+              compatibilityReportId: "report-customer-inspection-new" };
+            current = { ...current, installPlan: plan, nextAction: "none", userAction: {
+              kind: "provide_inputs", modulePath: ".", resources: [], connections: [], interfaces: [],
+              variables: [{ name: "domain", type: "string", required: false, sensitive: false,
+                label: { en: "Domain" }, defaultValue: "default.example.com" }],
+              name: { current: "cloudflare-service", proposed: "cloudflare-service", conflict: false }, missing: [],
+            } };
+            return route.fulfill({ status: 200, json: current });
+          }
+          const response = f.attempts.handle({ method: "POST", path });
+          if (!response) return route.fallback();
+          return route.fulfill({ status: response.status, json: decorateFailed(response.json) });
+        }
+        if (request.method() === "PATCH") {
+          const body = request.postDataJSON() as Record<string, unknown>;
+          if (body.retryInspection === true) {
+            retryPatches.push(body);
+            expect(Object.keys(body).sort()).toEqual([
+              "customerExecutionConsent", "expectedGeneration", "retryInspection",
+            ]);
+            expect(body.customerExecutionConsent).toMatchObject({ runnerProfileId: "mine",
+              runnerPreferenceRevision: 2, registrationId: "customer-registration", registrationRevision: 7,
+              connectionId: "customer-connection", connectionRevision, acceptedCustomerComputeCost: true });
+            const generation = current.installPlan.generation + 1;
+            const plan = { ...current.installPlan, phase: "compiling_install", generation };
+            delete plan.diagnostic;
+            delete plan.completedAt;
+            delete plan.compatibilityCheckRunId;
+            delete plan.compatibilityReportId;
+            delete plan.compatibilityRequestDigest;
+            delete plan.canRetryInspection;
+            current = { ...current, installPlan: plan, nextAction: "reconcile",
+              userAction: { kind: "wait", phase: "compiling_install" } };
+            return route.fulfill({ status: 200, json: current });
+          }
+        }
+        if (request.method() === "DELETE") itemDeletes++;
+        return route.fallback();
+      });
+
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      const problem = page.getByTestId("install-attempt-problem");
+      await expect(problem).toHaveAttribute("data-install-stage", "failed");
+      const retry = problem.getByTestId("install-customer-retry");
+      await expect(retry).toBeVisible();
+      await expect(retry.getByRole("button", { name: "Retry compatibility check", exact: true })).toBeEnabled();
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(createPosts).toBe(1);
+      expect(f.attempts.latest()?.planRunId).toBeUndefined();
+      expect(f.attempts.log.answers).toHaveLength(0);
+
+      await retry.getByRole("button", { name: "Retry compatibility check", exact: true }).click();
+      const sheet = installSheet(page);
+      await expect(sheet.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      await expect(sheet.getByTestId("install-customer-plan-consent")).toContainText("Customer cloud");
+      await expandDetails(page, "install-customization");
+      await expect(sheet.getByRole("textbox", { name: domainField })).toHaveValue("default.example.com");
+      await expect.poll(() => retryPatches.length).toBe(1);
+      expect(retryPatches[0]).toMatchObject({ expectedGeneration: expect.any(Number), retryInspection: true });
+      expect(itemDeletes).toBe(0);
+      expect(createPosts).toBe(1);
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.answers).toHaveLength(0);
+      expect(retryReconciles).toBe(1);
+      expect(new URL(page.url()).searchParams.get("installPlan")).toBe(attemptId);
+      expect(current.installPlan.sourceSnapshotId).toBe("snapshot-customer-inspection");
+      expect(current.installPlan.compatibilityCheckRunId).toBe("ccr-customer-inspection-new");
+      expect(current.installPlan.compatibilityReportId).toBe("report-customer-inspection-new");
+      expect(current.installPlan.planRunId).toBeUndefined();
+      expect(f.mutations.some(entry => /\/apply$/u.test(entry))).toBe(false);
+    });
+
     test("legacy customer settings still use the same-scope registration catalog", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "customer", customerApprovalRequired: true,
@@ -6117,7 +6248,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const chooser = installSheet(page).getByTestId("install-module-chooser");
       await expect(chooser).toContainText("Cloud costs follow your connection's provider agreement");
-      await expect(chooser).toContainText("You choose where the app is hosted separately");
+      await expect(chooser).toContainText("Hosting is separate.");
       await expect(chooser).not.toContainText("No card is required");
       await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills your account for app hosting");
       await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).not.toContainText("Takoserver");

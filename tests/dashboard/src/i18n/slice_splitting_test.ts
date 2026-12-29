@@ -1595,9 +1595,12 @@ describe("browser i18n slice loader", () => {
       "installStore.executionConsentCap",
       "installStore.planExecutionConsentCap",
       "installStore.runnerCustomerApproval",
+      "installStore.runnerCustomerInspectionApproval",
       "installStore.runnerCustomerPlanApproval",
       "installStore.runnerCustomerRetryTitle",
       "installStore.runnerCustomerRetry",
+      "installStore.runnerCustomerRetryInspection",
+      "installStore.executionCheckSettings",
     ]));
     expect(installSliceKeys).toEqual(expect.arrayContaining([
       "installStore.error.managementNeeded",

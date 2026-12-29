@@ -1995,7 +1995,110 @@ async function discardInvalidAttempt(
   );
 }
 
-/** PATCH /api/v1/install-plans/:id — answer an `awaiting_input` attempt. */
+/** Retry the read of a pinned snapshot, never Git fetch, Plan or Apply.
+ * A revision, a paid host or an app that might already exist must use its
+ * own recovery workflow. A public display hint is never an admission. */
+function canRetryCustomerInspection(ctx: ControlDispatchContext, plan: StoredGitInstallPlan): boolean {
+  const prior = plan.customerPreparationConsent;
+  return plan.phase === "failed" && plan.mode === "attempt" && plan.operation === "install" &&
+    (plan.diagnostic?.code === "install_module_inspection_failed" ||
+      plan.diagnostic?.code === "generic_opentofu_compatibility_analysis_failed") &&
+    plan.runnerComputeProvider === "customer" && plan.customerApprovalRequired === true &&
+    prior?.phase === "source_preparation" && prior.actorAccountId === ctx.session.subject &&
+    prior.workspaceId === plan.workspaceId && prior.runnerProfileId === plan.options.runnerProfileId &&
+    canUseRunnerPreference(ctx) && plan.actorSubject === ctx.session.subject && plan.createdBy === ctx.session.subject &&
+    !plan.delegateCapsuleId && !plan.operatorExecutionReview && !plan.customerPlanApplyConsent &&
+    !plan.capsuleId && !plan.planRunId && !plan.creationAttempted && !plan.revision && !plan.preflight &&
+    !plan.backgroundPlanAccepted && !plan.backgroundPreparationCutoff && !!plan.workspaceManagementAuthority &&
+    !!plan.expiresAt && Date.parse(plan.expiresAt) > Date.now() &&
+    plan.sourceId === deterministicInstallSourceId(plan.id) && !!plan.sourceSyncRunId && !!plan.sourceSnapshotId &&
+    !!plan.compatibilityCheckRunId && !!plan.compatibilityReportId && !!plan.compatibilityRequestDigest &&
+    !!plan.installConfigBaseId && !!plan.installConfigBaseDigest && !!plan.installModulePath;
+}
+
+async function retryCustomerInspection(
+  ctx: ControlDispatchContext, plan: StoredGitInstallPlan, approval: GitInstallCustomerExecutionConsent,
+): Promise<Response> {
+  const refuse = () => errorJson("install_inspection_conflict",
+    "The saved source or the execution destination changed. Reload this install.", 409, ctx.request);
+  const prior = plan.customerPreparationConsent;
+  const authority = plan.workspaceManagementAuthority;
+  if (!canRetryCustomerInspection(ctx, plan) || !prior || !prior.runnerPreferenceRevision ||
+    !authority || !plan.sourceId || !plan.sourceSnapshotId || !plan.sourceSyncRunId ||
+    !plan.compatibilityCheckRunId || !plan.compatibilityReportId) return refuse();
+  const operations = ctx.operations;
+  const selected = prior.runnerProfileId;
+  try {
+    // Rebuild both identities before accepting another inspection. Neither
+    // the latest branch head nor an unrelated failed Run is a valid input.
+    const [sourceRead, sync, snapshot, base, reportRead, run] = await Promise.all([
+      operations.getSource(plan.sourceId), operations.getSourceSyncRun(plan.sourceSyncRunId),
+      sourceSnapshotById(operations, plan.sourceId, plan.sourceSnapshotId),
+      resolveStoreBaseInstallConfig(operations),
+      operations.getCompatibilityReport(plan.compatibilityReportId), operations.getRun(plan.compatibilityCheckRunId),
+    ]);
+    const source = sourceRead.source;
+    const origin = await installSourceSyncEvidence(plan, plan.sourceId);
+    if (!base.ok || !plan.installConfigBaseDigest || source.status !== "active" || !sourceMatchesPlan(source, plan) ||
+      sync.kind !== "source_sync" || sync.status !== "succeeded" || sync.id !== origin.runId ||
+      sync.workspaceId !== plan.workspaceId || sync.sourceId !== source.id || sync.runnerProfileId !== selected ||
+      sync.intent !== "manual_plan" || sync.url !== source.url || sync.ref !== plan.source.ref ||
+      sync.path !== plan.source.path || sync.snapshotId !== snapshot.id || origin.snapshotId !== snapshot.id ||
+      !snapshotMatchesPlan(snapshot, plan) || snapshot.fetchedByRunId !== sync.id ||
+      !snapshot.archiveDigest || snapshot.archiveDigest !== sync.archiveDigest ||
+      snapshot.archiveRef !== sync.archiveRef || snapshot.resolvedCommit !== sync.resolvedCommit ||
+      snapshot.archiveSizeBytes !== sync.archiveSizeBytes || !snapshot.archiveSizeBytes ||
+      run.status !== "failed" || !run.finishedAt || run.capsuleId !== undefined) return refuse();
+    const module = resolveRepoOwnedInstallModulePath({ sourceSnapshot: snapshot, modulePath: plan.options.modulePath });
+    if (!module.ok || module.modulePath !== plan.installModulePath || base.installConfig.id !== plan.installConfigBaseId ||
+      await stableJsonDigest(base.installConfig) !== plan.installConfigBaseDigest) return refuse();
+    const evidence = await installPlanCompatibilityEvidence({ plan, source, snapshot,
+      installConfigBaseId: base.installConfig.id, installConfigBaseDigest: plan.installConfigBaseDigest,
+      modulePath: module.modulePath, rootProviderRequirements: module.rootProviderRequirements });
+    if (evidence.requestDigest !== plan.compatibilityRequestDigest ||
+      evidence.runId !== plan.compatibilityCheckRunId || evidence.reportId !== plan.compatibilityReportId) return refuse();
+    assertCompatibilityEvidenceMatches({ compatibility: { report: reportRead.report, run },
+      plan, source, snapshot, modulePath: module.modulePath, evidence });
+    try {
+      await operations.capsules.getCapsule(deterministicInitialCapsuleId(plan.id));
+      return refuse();
+    } catch (cause) {
+      if (controllerErrorCode(cause) !== "not_found") throw cause;
+    }
+    await assertClaimableSourceConnection(source, plan, operations);
+    const catalog = await selectableRunners(ctx, plan.workspaceId, selected);
+    if (!catalog.ids.includes(selected) || catalog.operatorIds?.includes(selected)) return refuse();
+    const current = await customerPreparationAtCreate(ctx, plan.workspaceId,
+      customerPreferenceWorkspace(prior, plan.workspaceId) === undefined, selected, catalog, approval);
+    if (current instanceof Response) return current;
+    if (!current || !current.runnerPreferenceRevision || current.runnerPreferenceRevision < prior.runnerPreferenceRevision ||
+      current.scope !== prior.scope || current.preferenceScope !== prior.preferenceScope ||
+      current.connectionId !== prior.connectionId || current.connectionRevision !== prior.connectionRevision ||
+      current.registrationId !== prior.registrationId || current.registrationRevision !== prior.registrationRevision) return refuse();
+    const now = new Date().toISOString();
+    if (!(Date.parse(plan.expiresAt!) > Date.parse(now))) return refuse();
+    const { completedAt: _completed, diagnostic: _diagnostic, compatibilityCheckRunId: previousRunId,
+      compatibilityReportId: previousReportId, compatibilityRequestDigest: _digest, ...retained } = plan;
+    const generation = plan.generation + 1;
+    const result = await operations.gitInstallPlans.transitionUnleased({
+      id: plan.id, at: now, expectedGeneration: plan.generation, expectedPhase: "failed",
+      expectedWorkspaceManagementAuthority: authority,
+      plan: { ...retained, phase: "compiling_install", updatedAt: now, generation,
+        customerPreparationConsent: current,
+        customerInspectionRetry: { generation, previousRunId, previousReportId, archiveDigest: snapshot.archiveDigest,
+          originalPreferenceRevision: plan.customerInspectionRetry?.originalPreferenceRevision ?? prior.runnerPreferenceRevision } },
+    });
+    if (result.status === "conflict") return generationConflict(ctx);
+    if (result.status !== "updated") return refuse();
+    return await installPlanJson(ctx, result.plan);
+  } catch (error) {
+    if (error instanceof WorkspaceManagementAdmissionConflictError ||
+      error instanceof PermanentInstallPlanError || controllerErrorCode(error) === "not_found") return refuse();
+    throw error;
+  }
+}
+
+/** PATCH /api/v1/install-plans/:id — answer, or explicitly re-inspect a failed snapshot. */
 async function answerInstallAttempt(
   ctx: ControlDispatchContext,
   observed: StoredGitInstallPlan,
@@ -2028,6 +2131,9 @@ async function answerInstallAttempt(
   }
   if (observed.generation !== patch.expectedGeneration) {
     return generationConflict(ctx);
+  }
+  if (patch.retryInspection && patch.customerExecutionConsent) {
+    return retryCustomerInspection(ctx, observed, patch.customerExecutionConsent);
   }
   if (observed.phase !== "awaiting_input") {
     return errorJson(
@@ -3183,6 +3289,11 @@ async function prepareInstallCompilation(
     source.id,
     plan.sourceSnapshotId!,
   );
+  if (plan.customerInspectionRetry &&
+    (!sourceMatchesPlan(source, plan) || source.status !== "active" || !snapshotMatchesPlan(snapshot, plan) ||
+      snapshot.archiveDigest !== plan.customerInspectionRetry.archiveDigest)) {
+    throw permanent("source_snapshot_scope_mismatch", "The retained snapshot changed before inspection.");
+  }
   const base = await resolveStoreBaseInstallConfig(operations);
   if (!base.ok) {
     return failedPlan(plan, base.diagnostic);
@@ -3216,6 +3327,11 @@ async function prepareInstallCompilation(
     });
   }
 
+  if (plan.customerInspectionRetry &&
+    (moduleSelection.modulePath !== plan.installModulePath || plan.installConfigBaseId !== base.installConfig.id ||
+      await stableJsonDigest(base.installConfig) !== plan.installConfigBaseDigest)) {
+    throw permanent("install_compilation_identity_changed", "The installation scope changed before inspection.");
+  }
   const manifestPolicyFailure = requiredManifestVersionFailure(snapshot, base.installConfig);
   if (manifestPolicyFailure) return failedPlan(plan, manifestPolicyFailure);
   if (!declaredRepositoryManifestModulePath(snapshot, moduleSelection.modulePath)) {
@@ -3262,7 +3378,11 @@ async function prepareInstallCompilation(
       evidence,
     });
     if (compatibility.run?.status !== "succeeded") {
-      return failedPlan(plan, {
+      return failedPlan({
+        ...plan, installConfigBaseId: base.installConfig.id, installConfigBaseDigest,
+        installModulePath: moduleSelection.modulePath, compatibilityRequestDigest: evidence.requestDigest,
+        compatibilityCheckRunId: evidence.runId, compatibilityReportId: evidence.reportId,
+      }, {
         code: "generic_opentofu_compatibility_analysis_failed",
         message:
           "The generic OpenTofu compatibility analysis did not complete successfully.",
@@ -4972,6 +5092,13 @@ function canonicalModulePathAnswer(value: unknown): string | undefined {
 function parsePatchRequest(
   body: Record<string, unknown>,
 ): PatchGitInstallPlanRequest | undefined {
+  if (body.retryInspection !== undefined) {
+    const expectedGeneration = generationValue(body.expectedGeneration);
+    const customerExecutionConsent = parseCustomerExecutionConsent(body.customerExecutionConsent);
+    if (body.retryInspection !== true || expectedGeneration === undefined || !customerExecutionConsent ||
+      !hasOnlyKeys(body, ["expectedGeneration", "retryInspection", "customerExecutionConsent"])) return undefined;
+    return { expectedGeneration, retryInspection: true, customerExecutionConsent };
+  }
   if (
     !hasOnlyKeys(body, [
       "expectedGeneration",
@@ -5292,6 +5419,8 @@ async function installPlanCompatibilityEvidence(input: {
 }): Promise<InstallPlanCompatibilityEvidence> {
   const requestDigest = await stableJsonDigest({
     kind: "git_install_plan_compatibility_v1",
+    // No marker on original requests: their deterministic evidence remains valid.
+    ...(input.plan.customerInspectionRetry ? { inspectionRetry: input.plan.customerInspectionRetry } : {}),
     installPlanId: input.plan.id,
     installPlanRequestDigest: input.plan.requestDigest,
     workspaceId: input.plan.workspaceId,
@@ -5817,7 +5946,9 @@ async function installPlanResponseFor(
     ? await committedReviewSummary(ctx.operations, stored)
     : undefined;
   const response = installPlanResponse(
-    publicGitInstallPlan(stored),
+    direct && !invalidated && canRetryCustomerInspection(ctx, stored)
+      ? { ...publicGitInstallPlan(stored), canRetryInspection: true }
+      : publicGitInstallPlan(stored),
     invalidated
       ? { kind: "retry", code: invalidated, restart: true }
       : await userActionFor(ctx.operations, stored, personalInstallConnectionOwner(ctx, stored)),

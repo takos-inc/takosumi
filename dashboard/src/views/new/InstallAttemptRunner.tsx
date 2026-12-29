@@ -782,14 +782,16 @@ function CustomerRetry(props: {
   type Consent = NonNullable<Awaited<ReturnType<typeof currentCustomerRunnerConsent>>>;
   type Offer = { readonly label: string; readonly consent: Consent };
   const plan = () => props.attempt.response()?.installPlan;
+  const inspectionOnly = () => props.inline && plan()?.canRetryInspection === true;
   const identity = () => {
     const p = plan();
     return p && props.sameSession() && !billingReadOnly()
-      ? JSON.stringify([p.id, p.workspaceId, p.generation, p.options.runnerProfileId]) : undefined;
+      ? JSON.stringify([p.id, p.workspaceId, p.generation, p.options.runnerProfileId, p.canRetryInspection]) : undefined;
   };
   const [offer, setOffer] = createSignal<Offer>();
   const [problem, setProblem] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
+  let openedSettings = false;
   let sequence = 0;
   onCleanup(() => { sequence++; });
   const read = async (displayed?: Offer) => {
@@ -823,8 +825,12 @@ function CustomerRetry(props: {
       }
       if (!isCurrent() || props.attempt.mutating()) return;
       if (props.inline) {
-        if (props.attempt.view().primary !== "restart" || props.attempt.view().primaryBlocked) return;
-        await props.attempt.restart("original", undefined, consent);
+        if (props.attempt.view().primaryBlocked) return;
+        if (inspectionOnly()) {
+          await props.attempt.retryInspection(consent);
+        } else if (props.attempt.view().primary === "restart") {
+          await props.attempt.restart("original", undefined, consent);
+        }
       } else {
         await props.attempt.confirmCustomerReplacement(consent);
       }
@@ -841,12 +847,23 @@ function CustomerRetry(props: {
     setProblem(undefined);
     if (key) void read();
   }));
+  onMount(() => {
+    const returned = () => {
+      if (!openedSettings || busy() || props.attempt.mutating() || props.attempt.driving() || !props.sameSession() ||
+        billingReadOnly() || document.hidden) return;
+      openedSettings = false;
+      void read(); // Returning from Settings only refreshes the displayed offer.
+    };
+    window.addEventListener("focus", returned);
+    onCleanup(() => window.removeEventListener("focus", returned));
+  });
   return (
     <div class="iv-customer-retry" data-testid={props.inline ? "install-customer-retry" : undefined}>
       <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
         <Show when={offer()} fallback={busy() ? <p role="status">{t("installStore.executionChecking")}</p> : null}>
           {(current) => <p id="iv-customer-retry-note">
-            <strong><bdi>{current().label}</bdi></strong>{" "}{t("installStore.runnerCustomerApproval")}
+            <strong><bdi>{current().label}</bdi></strong>{" "}{t(inspectionOnly()
+              ? "installStore.runnerCustomerInspectionApproval" : "installStore.runnerCustomerApproval")}
           </p>}
         </Show>
         <Show when={problem()}>{(reason) =>
@@ -854,7 +871,7 @@ function CustomerRetry(props: {
         <div class="iv-action-row">
           <Show when={offer()} fallback={<Show when={problem()}>
             <Button type="button" variant="secondary" busy={busy()} onClick={() => void read()}>
-              {t("common.retry")}
+              {t("installStore.executionCheckSettings")}
             </Button>
           </Show>}>
             {(displayed) => <Button type="button" variant="primary" busy={busy()}
@@ -862,11 +879,12 @@ function CustomerRetry(props: {
               disabled={busy() || !props.sameSession() || props.attempt.mutating() !== undefined ||
                 (props.inline && props.attempt.view().primaryBlocked)}
               onClick={() => void read(displayed())}>
-              {t("installStore.runnerCustomerRetry")}
+              {t(inspectionOnly() ? "installStore.runnerCustomerRetryInspection" : "installStore.runnerCustomerRetry")}
             </Button>}
           </Show>
           <Show when={props.inline || problem()}>
-            <Button variant="ghost" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+            <Button variant="ghost" href="/account#runner-settings" target="_blank" rel="noopener noreferrer"
+              onClick={() => { openedSettings = true; }}>
               {t("installStore.runnerSettings")}
             </Button>
           </Show>
@@ -897,10 +915,12 @@ function AttemptProblem(props: {
   const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
   const customerRetry = () => {
     const plan = props.attempt.response()?.installPlan;
-    return view().stage === "failed" && view().primary === "restart" && plan?.phase === "failed" &&
+    return view().stage === "failed" && plan?.phase === "failed" &&
       plan.runnerComputeProvider === "customer" && plan.customerApprovalRequired && !plan.capsuleId &&
-      !plan.planRunId && ["source_sync_failed", "source_sync_runner_rejected",
-        "source_sync_runner_unavailable", "install_module_inspection_failed"].includes(code() ?? "");
+      !plan.planRunId && (plan.canRetryInspection === true
+        ? ["install_module_inspection_failed", "generic_opentofu_compatibility_analysis_failed"].includes(code() ?? "")
+        : view().primary === "restart" && ["source_sync_failed", "source_sync_runner_rejected",
+          "source_sync_runner_unavailable", "install_module_inspection_failed"].includes(code() ?? ""));
   };
   const planFailure = () => (view().stage === "failed" || view().stage === "retry") && code() === "plan_run_failed";
   const planRunId = () => props.attempt.response()?.installPlan.planRunId;
@@ -1028,7 +1048,7 @@ function AttemptProblem(props: {
       </Show>
       <div class="iv-action-row">
         <Switch>
-          <Match when={view().primary === "retry"}>
+          <Match when={view().primary === "retry" && !customerRetry()}>
             <Button
               type="button"
               variant="primary"

@@ -2441,6 +2441,149 @@ async ({ preference, registration }) => {
   expect(fixture.counts.plan).toBe(0);
 });
 
+test.each(["manifest", "generic"] as const)(
+  "customer registration can retry failed compatibility inspection against the adopted snapshot (%s)", async (inspectionMode) => {
+  let compatibilityRunStatus: "failed" | "succeeded" = "failed";
+  const fixture = attemptFixture({
+    repositoryManifest: inspectionMode === "manifest" ? repositoryManifest(["."]) : undefined,
+    compatibilityRootModuleVariableDeclarations: [],
+    compatibilityRunStatus: () => compatibilityRunStatus,
+  });
+  const profile = "customer-oci";
+  const digest = `sha256:${"a".repeat(64)}` as `sha256:${string}`;
+  let connectionRevision = digest;
+  let registrationWorkspace: string | undefined = WORKSPACE.id;
+  let staleRegistrationRead = false;
+  fixture.operations.customerRunnerApprovalRequired = (id) => id === profile;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    runnerConnectionNames: { [profile]: "Existing customer cloud" }, operatorRunnerProfileIds: [],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.workspaces.listWorkspacesByOwner = async (actor) =>
+    actor === WORKSPACE.ownerUserId ? [WORKSPACE] : [];
+  fixture.operations.runnerRegistrations = {
+    list: async (actor, workspaceId) => {
+      expect(actor).toBe(WORKSPACE.ownerUserId);
+      const entry = { id: "reg_customer_retry", profileId: profile, connectionId: "conn_customer_retry",
+        hostOptionId: "host_customer_retry", workspaceId: registrationWorkspace,
+        destinationLabel: "Container", imageDigest: digest,
+        revision: staleRegistrationRead && workspaceId ? 3 : 2, status: "active" as const };
+      return { options: workspaceId !== registrationWorkspace ? [] : [{ hostOptionId: entry.hostOptionId,
+        connectionId: entry.connectionId, connectionName: "Existing cloud", destinationLabel: "Container",
+        providerSource: "example/cloud", standardImageDigest: digest,
+        expectedConnectionRevision: connectionRevision, costOwner: "customer" }],
+      registrations: workspaceId !== undefined && workspaceId !== registrationWorkspace ? [] : [entry] };
+    },
+    register: async () => { throw new Error("not used"); },
+    remove: async () => { throw new Error("not used"); },
+  } satisfies RunnerRegistrationPort;
+
+  const endpoint = "/api/v1/install-plans";
+  await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  });
+  const consent = { runnerProfileId: profile, runnerPreferenceRevision: 1,
+    registrationId: "reg_customer_retry", registrationRevision: 2,
+    connectionId: "conn_customer_retry", connectionRevision: digest, acceptedCustomerComputeCost: true };
+  const created = await fixture.requestAsSession(endpoint, "POST", {
+    ...attemptBody({ modulePath: "." }), options: { modulePath: ".", runnerProfileId: profile },
+    customerExecutionConsent: consent,
+  }, undefined, undefined, "customer-compatibility-retry");
+  expect(created.status).toBe(201);
+  const id = (await created.json()).installPlan.id as string;
+  const reconcileAsCustomerUntilIdle = async () => {
+    // Workspace-PAT reconciliation is intentionally not authority for a
+    // customer-funded attempt; use the same signed-in actor as the consent.
+    let payload: any;
+    for (let step = 0; step < 8; step += 1) {
+      const response = await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST");
+      payload = await response.json();
+      if (payload.installPlan.sourceSyncRunId) fixture.succeedSourceSync();
+      if (payload.nextAction !== "reconcile") break;
+    }
+    return payload;
+  };
+  const failed = await reconcileAsCustomerUntilIdle();
+  expect(failed.installPlan.phase).toBe("failed");
+  expect(["install_module_inspection_failed", "generic_opentofu_compatibility_analysis_failed"])
+    .toContain(failed.installPlan.diagnostic?.code);
+  expect(failed.installPlan.sourceSnapshotId).toBeTruthy();
+  const priorRunId = failed.installPlan.compatibilityCheckRunId;
+  const priorReportId = failed.installPlan.compatibilityReportId;
+  const snapshotId = failed.installPlan.sourceSnapshotId;
+  expect(fixture.compatibilityEvidence()).toMatchObject([{ report: { id: priorReportId, sourceSnapshotId: snapshotId },
+    run: { id: priorRunId, status: "failed", sourceSnapshotId: snapshotId } }]);
+  expect((await (await fixture.requestAsSession(`${endpoint}/${id}`)).json()).installPlan.canRetryInspection).toBe(true);
+  expect(fixture.counts.source).toBe(1);
+  expect(fixture.counts.capsule).toBe(0);
+  expect(fixture.counts.plan).toBe(0);
+
+  await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 1, runnerProfileId: profile,
+  });
+  const base = { expectedGeneration: failed.installPlan.generation, retryInspection: true };
+  const oldPreference = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+    ...base, customerExecutionConsent: consent,
+  });
+  expect(oldPreference.status).not.toBe(200);
+  staleRegistrationRead = true;
+  const stale = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+    ...base, customerExecutionConsent: { ...consent, runnerPreferenceRevision: 2 },
+  });
+  expect(stale.status).not.toBe(200);
+  staleRegistrationRead = false;
+  registrationWorkspace = "ws_other";
+  const otherWorkspaceRegistration = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+    ...base, customerExecutionConsent: { ...consent, runnerPreferenceRevision: 2 },
+  });
+  expect(otherWorkspaceRegistration.status).not.toBe(200);
+  registrationWorkspace = WORKSPACE.id;
+  connectionRevision = `sha256:${"b".repeat(64)}` as `sha256:${string}`;
+  const changedConnection = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+    ...base, customerExecutionConsent: { ...consent, runnerPreferenceRevision: 2 },
+  });
+  expect(changedConnection.status).not.toBe(200);
+  connectionRevision = digest;
+  const otherActor = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+    ...base, customerExecutionConsent: { ...consent, runnerPreferenceRevision: 2 },
+  }, "sub_other_actor");
+  expect(otherActor.status).toBe(403);
+  for (const extra of [{ continue: true }, { installWhenReady: true }, { variables: {} }]) {
+    const invalid = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+      ...base, customerExecutionConsent: { ...consent, runnerPreferenceRevision: 2 }, ...extra,
+    });
+    expect(invalid.status).toBe(400);
+  }
+
+  const freshConsent = { ...consent, runnerPreferenceRevision: 2 };
+  const retried = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+    ...base, customerExecutionConsent: freshConsent,
+  });
+  expect(retried.status).toBe(200);
+  const retryResponse = await retried.json();
+  expect(retryResponse.installPlan).toMatchObject({ id, phase: "compiling_install",
+    generation: failed.installPlan.generation + 1, sourceSnapshotId: snapshotId });
+  expect(retryResponse.installPlan.diagnostic).toBeUndefined();
+  expect(retryResponse.installPlan.compatibilityCheckRunId).toBeUndefined();
+  const staleGeneration = await fixture.requestAsSession(`${endpoint}/${id}`, "PATCH", {
+    ...base, customerExecutionConsent: freshConsent,
+  });
+  expect(staleGeneration.status).toBe(409);
+  compatibilityRunStatus = "succeeded";
+  const input = await reconcileAsCustomerUntilIdle();
+  expect(input.installPlan).toMatchObject({ id, phase: "awaiting_input", sourceSnapshotId: snapshotId });
+  expect(input.userAction.kind).toBe("provide_inputs");
+  expect(fixture.counts.source).toBe(1);
+  expect(fixture.counts.capsule).toBe(0);
+  expect(fixture.counts.plan).toBe(0);
+  expect(fixture.compatibilityMutationCount).toBe(2);
+  const evidence = fixture.compatibilityEvidence();
+  expect(evidence).toHaveLength(2);
+  expect(evidence.find(({ run }) => run.id === priorRunId)?.run.status).toBe("failed");
+  expect(input.installPlan.compatibilityCheckRunId).not.toBe(priorRunId);
+  expect(input.installPlan.compatibilityReportId).not.toBe(priorReportId);
+});
+
 test("unlisted module keeps the ordinary attempt input and confirmation flow", async () => {
   const fixture = installFixture({ repositoryManifest: repositoryManifest(["other/module"]) });
   const id = await startAttempt(fixture, attemptBody({ modulePath: "." }), "unlisted-attempt");
@@ -7168,7 +7311,7 @@ function installFixture(
     readonly repositoryModules?: SourceSnapshot["repositoryModules"];
     readonly installConfigs?: readonly InstallConfig[];
     readonly providerConnections?: readonly ProviderConnection[];
-    readonly compatibilityRunStatus?: "succeeded" | "failed";
+  readonly compatibilityRunStatus?: "succeeded" | "failed" | (() => "succeeded" | "failed");
     readonly compatibilityReportLevel?: CapsuleCompatibilityReport["level"];
     readonly compatibilityRootModuleVariableDeclarations?: CapsuleCompatibilityReport["rootModuleVariableDeclarations"];
     readonly compatibilityRootProviderRequirements?: CapsuleCompatibilityReport["rootProviderRequirements"];
@@ -7725,7 +7868,9 @@ function installFixture(
         workspaceId: WORKSPACE.id,
         sourceId,
         type: "compatibility_check",
-        status: options.compatibilityRunStatus ?? "succeeded",
+        status: typeof options.compatibilityRunStatus === "function"
+          ? options.compatibilityRunStatus()
+          : options.compatibilityRunStatus ?? "succeeded",
         sourceSnapshotId: request.sourceSnapshotId,
         compatibilityReportId: report.id,
         createdBy: identity.createdBy,

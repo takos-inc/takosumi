@@ -258,8 +258,9 @@ export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
 }
 
 /**
- * Answer an `awaiting_input` attempt. Every field except
- * `expectedGeneration` is optional; omitted fields keep their current answer.
+ * Answer an `awaiting_input` attempt or retry a failed inspection. Normal
+ * answers require `expectedGeneration` and retain omitted values. A retry
+ * uses only the generation, retry flag and current customer consent.
  *
  * - `modulePath` selects one scanned module and restarts analysis for it
  *   (previous connection answers are cleared because they are module-bound).
@@ -280,11 +281,14 @@ export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
  * - While the attempt waits for re-sent values (`resubmitVariables`), only
  *   `continue: true` with exactly those variable names is accepted; other
  *   answers are refused with `install_inputs_resubmission_only`.
- * - An invalidated attempt is discarded by its creator's PATCH, which then
- *   answers 409 `install_attempt_invalid`.
+ * - An ordinary answer to an invalidated attempt discards it and returns
+ *   409 `install_attempt_invalid`. A rejected inspection retry keeps it.
  */
 export interface PatchGitInstallPlanRequest {
   readonly expectedGeneration: number;
+  /** Reinspect an already captured snapshot after a failed customer-cloud
+   * inspection. Only a fresh customerExecutionConsent may accompany this flag. */
+  readonly retryInspection?: true;
   readonly modulePath?: string;
   readonly capsuleName?: string;
   readonly providerBindings?: readonly GitInstallPlanProviderBindingRequest[];
@@ -299,7 +303,7 @@ export interface PatchGitInstallPlanRequest {
   readonly continue?: boolean;
   /** A second explicit confirmation for operator-funded Plan and Apply work. */
   readonly planExecutionReview?: GitInstallPlanApplyReviewAcknowledgment;
-  /** Existing Install click confirms the second customer-cloud work phase. */
+  /** Current consent for the requested inspection or the second customer-cloud work phase. */
   readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
   /**
    * This confirmation only. Asks the Run service to continue the initial
@@ -392,6 +396,8 @@ export interface GitInstallPlan {
   readonly runnerComputeProvider?: "customer" | "operator";
   /** Display only: this registered customer destination needs action-level consent. */
   readonly customerApprovalRequired?: true;
+  /** Display-only hint for a failed, pre-creation customer inspection. */
+  readonly canRetryInspection?: true;
   /** Implicit Interface answers in `options`, so restart keeps only choices the person made. */
   readonly implicitInterfaceKeys?: readonly string[];
   /** Exact value-free preflight identity, when supplied by an installer. */

@@ -2343,6 +2343,47 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       : await restart(pending.scope, undefined, customerExecutionConsent);
   };
 
+  /** A new, explicit consent retries only inspection of the captured source.
+   * Re-read the attempt before the one PATCH; an uncertain reply is only read,
+   * never submitted again or converted into a new install. */
+  const retryInspection = async (
+    customerExecutionConsent: NonNullable<CreateGitInstallAttemptRequest["customerExecutionConsent"]>,
+  ): Promise<boolean> => {
+    const current = response();
+    if (!current || mutating() || billingReadOnly() || reviewHeld() ||
+      current.installPlan.canRetryInspection !== true || current.installPlan.phase !== "failed") return false;
+    const expected = epoch;
+    const session = currentSessionCheck();
+    const isCurrent = () => !disposed && expected === epoch && session() && response() === current &&
+      (!legacyWorkspaceContext || currentWorkspaceId() === legacyWorkspaceSelection);
+    let fresh: GitInstallPlanResponse;
+    try {
+      fresh = await getGitInstallPlan(current.installPlan.id, { isCurrent });
+    } catch {
+      if (isCurrent()) setError(t("installStore.executionUnavailable"));
+      return false;
+    }
+    if (!isCurrent() || billingReadOnly()) return false;
+    if (fresh.invalidated || fresh.installPlan.id !== current.installPlan.id ||
+      fresh.installPlan.workspaceId !== current.installPlan.workspaceId ||
+      fresh.installPlan.generation !== current.installPlan.generation ||
+      fresh.installPlan.sourceSnapshotId !== current.installPlan.sourceSnapshotId ||
+      fresh.installPlan.options.runnerProfileId !== current.installPlan.options.runnerProfileId ||
+      fresh.installPlan.phase !== "failed" || fresh.installPlan.canRetryInspection !== true ||
+      fresh.installPlan.customerApprovalRequired !== true || fresh.userAction.kind !== "retry") {
+      accept(fresh, expected);
+      setError(t("installStore.executionReviewChanged"));
+      return false;
+    }
+    setArmed(false);
+    setAutoApplyArmed(false);
+    setDirectInstallId(undefined);
+    const next = await answer({ retryInspection: true, customerExecutionConsent }, "answer");
+    if (!next) return false;
+    drive();
+    return true;
+  };
+
   const reload = async (): Promise<void> => {
     const attemptId = options.attemptId();
     if (!attemptId || mutating()) return;
@@ -2628,6 +2669,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     confirmPaidReplacement,
     customerReplacementPending,
     confirmCustomerReplacement,
+    retryInspection,
     resume,
     chooseModule,
     chooseConnection,

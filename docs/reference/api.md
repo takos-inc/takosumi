@@ -1230,6 +1230,28 @@ cannot confer creation authority or choose an executable revision.
 Use `GET /api/v1/install-plans/{installPlanId}?summary=0` for status only.
 This skips settings and connection enrichment. No status read advances a Run.
 
+#### Recheck a saved source after an interrupted inspection
+
+A signed-in installer may see `installPlan.canRetryInspection` on a failed
+first install. The source was fetched successfully, the compatibility check
+failed, and no app was created. To retry on the same registered customer
+destination, send a single PATCH to the same plan with exactly
+`expectedGeneration`, `retryInspection: true` and the current
+`customerExecutionConsent`. This action uses the customer's cloud. Do not
+send variables, `continue`, a different module, or a creation approval.
+
+The server checks the original Workspace admission, installer, source,
+snapshot, module, base configuration, failed Run and report, registration
+and connection. If the installer selected the same destination again,
+the consent must cover the current preference revision. The old generation
+cannot start more work. Read the same plan after a conflict or lost response.
+
+The accepted attempt returns to `compiling_install`. Reconcile the same ID
+until it reaches its next user action. The previous report is retained and a
+new inspection has its own Run ID. No Git fetch, app creation, Plan or Apply
+is authorized by this request. This option is unavailable for revisions,
+an expired attempt, and execution billed by the operator.
+
 Once an attempt has created its Capsule and reached `planning` or `reviewable`,
 GET and the open-attempt list normally include `reviewSummary`. Direct reads
 omit it while background preparation is pending or when `summary=0` is requested. It reconstructs the
