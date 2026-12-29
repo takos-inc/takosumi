@@ -67,6 +67,13 @@ export default function ManagementUsage(props: {
         <details class="web-billing-management">
           <summary>{t("billing.management.freeHeadline")}</summary>
           <p>{t("billing.management.free")}</p>
+          <Show when={inventory().length}>
+            <dl class="usage-capacities">
+              <For each={inventory()}>{row => (
+                <div><dt>{t(row.label)}</dt><dd>{formatBillingNumber(row.count)}</dd></div>
+              )}</For>
+            </dl>
+          </Show>
           <p>{t("billing.cloudCosts")}</p>
           <nav aria-label={t("billing.management.title")}>
             <A href="/account#runner-settings">{t("account.runner.title")}</A>

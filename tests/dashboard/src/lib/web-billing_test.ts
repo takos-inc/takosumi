@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  webBillingCapMicros, webBillingMoney, webBillingPaymentUrl,
+  recordedBillingTotal, webBillingCapMicros, webBillingMoney, webBillingPaymentUrl,
   webBillingRequest, WebBillingError,
 } from "../../../../dashboard/src/lib/web-billing.ts";
 
@@ -16,6 +16,20 @@ test("money preserves decimal precision and never renders invalid sums as zero",
   expect(webBillingMoney("0.00000001")).toBe("$0.00000001");
   expect(webBillingMoney("1234.5")).toBe("$1,234.50");
   expect(webBillingMoney("NaN")).toBeUndefined();
+});
+
+test("the current total includes the base once and excludes every unspent reservation", () => {
+  const plan = {
+    basePaidMicros: 2_000_000, usage: "0.13198716", projected: "2.16997441", reserved: "0.03798725",
+  };
+  expect(recordedBillingTotal(plan)).toEqual({ headline: "$2.13", exact: "$2.13198716" });
+  expect(recordedBillingTotal({ ...plan, usage: "0.99999999" }))
+    .toEqual({ headline: "$2.99", exact: "$2.99999999" });
+  expect(recordedBillingTotal({ basePaidMicros: 0, usage: "0.00000001" })?.headline).toBe("< $0.01");
+  expect(recordedBillingTotal({ basePaidMicros: 0, usage: "0" })?.headline).toBe("$0.00");
+  expect(recordedBillingTotal({ basePaidMicros: 500, usage: "0.0095" })?.headline).toBe("$0.01");
+  expect(recordedBillingTotal({ basePaidMicros: 2_000_000, usage: "NaN" })).toBeUndefined();
+  expect(recordedBillingTotal({ basePaidMicros: -1, usage: "0.01" })).toBeUndefined();
 });
 
 test("payment destinations are exact Account or Stripe Checkout URLs", () => {

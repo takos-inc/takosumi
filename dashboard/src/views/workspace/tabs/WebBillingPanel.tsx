@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { formatDate, formatDateTime, t, type MessageKey } from "../../../i18n/index.ts";
 import { formatUsdMicros } from "../../../lib/billing-format.ts";
 import {
-  WebBillingError, webBillingCapInput, webBillingCapMicros, webBillingMoney,
+  WebBillingError, recordedBillingTotal, webBillingCapInput, webBillingCapMicros, webBillingMoney,
   webBillingPaymentUrl, webBillingRequest, webBillingRequestId,
   type WebBillingPlan, type WebBillingQuote, type WebBillingRate, type WebBillingService,
 } from "../../../lib/web-billing.ts";
@@ -342,6 +342,10 @@ export default function WebBillingPanel(props: {
   };
   const resumeName = (name: string, hostname: string) =>
     /^app-[0-9a-z]{8,}$/iu.test(name) ? hostname : name;
+  const recorded = () => {
+    const current = plan();
+    return current && recordedBillingTotal(current);
+  };
   const isNew = (value: WebBillingPlan) => value.state === "unstarted" &&
     value.maximumMicros === null && value.basePaidMicros === 0 &&
     !value.breakdown?.payments.length &&
@@ -370,33 +374,51 @@ export default function WebBillingPanel(props: {
               <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
                 <div class="web-billing-primary">
                   <span>{t("billing.web.projected")}</span>
-                  <strong>{money(current().projected)}</strong>
-                  <Show when={current().periodEnd}>{end => (
-                    <small>{t("billing.web.period")} · {formatDate(end())}</small>
-                  )}</Show>
+                  <strong>{recorded()?.headline ?? t("billing.web.unknown")}</strong>
                 </div>
                 <div class="web-billing-cap-current">
                   <span>{t("billing.web.cap")}</span>
                   <strong>{current().maximumMicros === null ? t("billing.web.notSet") : formatUsdMicros(current().maximumMicros!)}</strong>
                 </div>
+                <Show when={current().periodEnd}>{end => (
+                  <p class="web-billing-period">{t("billing.web.period", { date: formatDate(end()) })}</p>
+                )}</Show>
                 <Show when={current().breakdown || current().basePaidMicros > 0 || current().usage !== "0"}>
                   <details class="web-billing-breakdown">
                     <summary>{t("billing.web.breakdown")}</summary>
                     <dl>
-                      <Show when={current().breakdown}>{lines => (<>
+                      <Show when={current().basePaidMicros > 0}>
+                        <div><dt>{t("billing.web.basePaid")}</dt><dd>{formatUsdMicros(current().basePaidMicros)}</dd></div>
+                      </Show>
+                      <Show when={current().breakdown} fallback={
+                        <div><dt>{t("billing.web.used")}</dt><dd>{money(current().usage)}</dd></div>
+                      }>{lines => (<>
                         <div><dt>{t("billing.web.breakdownManagement")}</dt><dd>{money(lines().management)}</dd></div>
                         <div><dt>{t("billing.web.breakdownRuntime")}</dt><dd>{money(lines().runtime)}</dd></div>
-                        <Show when={lines().paidUsage !== "0"}><div><dt>{t("billing.web.paidUsage")}</dt><dd>{money(lines().paidUsage)}</dd></div></Show>
                       </>)}</Show>
-                      <Show when={current().usage !== "0"}><div><dt>{t("billing.web.used")}</dt><dd>{money(current().usage)}</dd></div></Show>
-                      <Show when={current().reserved !== "0"}><div><dt>{t("billing.web.reserved")}</dt><dd>{money(current().reserved)}</dd></div></Show>
-                      <Show when={current().basePaidMicros > 0}><div><dt>{t("billing.web.basePaid")}</dt><dd>{formatUsdMicros(current().basePaidMicros)}</dd></div></Show>
-                      <For each={current().breakdown?.payments ?? []}>{payment => (
-                        <div><dt>{t(paymentKind[payment.kind])}
-                          <small>{formatDate(payment.date)} · {t(paymentStatus[payment.status])}</small>
-                        </dt><dd>{money(payment.amount)}</dd></div>
-                      )}</For>
+                      <div class="web-billing-total">
+                        <dt>{t("billing.web.total")}</dt>
+                        <dd>{recorded()?.exact ?? t("billing.web.unknown")}</dd>
+                      </div>
                     </dl>
+                    <Show when={current().reserved !== "0"}>
+                      <p class="web-billing-muted web-billing-hold">{t("billing.web.reserved", {
+                        amount: money(current().reserved),
+                      })}</p>
+                    </Show>
+                    <Show when={current().breakdown?.payments.length}>
+                      <h3 class="web-billing-history">{t("billing.web.payments")}</h3>
+                      <dl>
+                        <For each={current().breakdown?.payments ?? []}>{payment => (
+                          <div><dt>{t(paymentKind[payment.kind])}
+                            <small>{formatDate(payment.date)} · {t(paymentStatus[payment.status])}</small>
+                          </dt><dd>{money(payment.amount)}</dd></div>
+                        )}</For>
+                      </dl>
+                    </Show>
+                    <Show when={current().breakdown && current().breakdown!.paidUsage !== "0"}>
+                      <p class="web-billing-muted">{t("billing.web.paidUsage", { amount: money(current().breakdown!.paidUsage) })}</p>
+                    </Show>
                   </details>
                 </Show>
               </div>

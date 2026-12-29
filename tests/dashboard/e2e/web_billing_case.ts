@@ -68,7 +68,7 @@ export function registerWebBillingCase(mode: string): void {
         if (command.kind === "approve") {
           waitingForReceipt = true;
           current = plan({ state: "current", maximumMicros: 12_000_000,
-            basePaidMicros: 2_000_000, usage: "0.032", projected: "2.032",
+            basePaidMicros: 2_000_000, usage: "0.032", reserved: "0.03798725", projected: "2.06998725",
             active: { management: true, runtime: false },
             available: ["runtime"], cancelReviews: { management: "opaque_cancel" },
             breakdown: { management: "0.032", runtime: "0", paidUsage: "0",
@@ -114,7 +114,11 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands[0]?.maximumMicros).toBe(12_000_000);
       await panel.getByRole("button", { name: "この内容で契約" }).click();
       await expect(panel.locator(".web-billing-status")).toHaveAttribute("data-status", "current");
+      await expect(panel.getByText("$2.03", { exact: true })).toBeVisible();
+      await expect(panel.getByText("$2.06998725", { exact: true })).toHaveCount(0);
       await panel.getByText("明細と支払い履歴").click();
+      await expect(panel.getByText("$0.03798725", { exact: false })).toBeVisible();
+      await expect(panel.getByText("$2.032", { exact: true })).toBeVisible();
       await expect(panel.getByText("実行の利用額")).toBeVisible();
       await expect(panel.getByText("契約開始")).toBeVisible();
       if (shotsDir) {
@@ -124,6 +128,13 @@ export function registerWebBillingCase(mode: string): void {
         await page.setViewportSize({ width: 1440, height: 1000 });
       }
       expect(commands[1]).toMatchObject({ kind: "approve", orderId: "opaque_order", review });
+      const connected = page.getByRole("button", { name: "接続先ごとの利用状況" });
+      await expect(connected).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator("#connected-cloud-usage")).toHaveCount(0);
+      await connected.click();
+      await expect(page.locator("#connected-cloud-usage")).toHaveCount(1);
+      await connected.click();
+      await expect(connected).toHaveAttribute("aria-expanded", "false");
       await panel.getByText("契約内容と解約").click();
       await panel.getByRole("button", { name: "実行を解約" }).click();
       await expect(panel.getByText("新しいインストールや更新には、別の実行先が必要です。", { exact: false })).toBeVisible();

@@ -323,6 +323,11 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const webBillingEnabled = () => !readOnly && !props.workspaceId && !commercialBillingEnabled() &&
     hasPlatformExtensionCapability("takosumi.web-billing.v1") &&
     !!runtimeStandaloneAccountOrigin();
+  const nativeAccount = () => webBillingEnabled() && nativeBillingState() !== "absent";
+  const [showCloudUsage, setShowCloudUsage] = createSignal(
+    typeof window !== "undefined" && window.location.hash === "#cloud-usage",
+  );
+  const needsCloudRead = () => !nativeAccount() || showCloudUsage();
   const webBillingIntent = (): "management" | "runtime" | "both" | undefined => {
     if (typeof window === "undefined") return undefined;
     const hint = new URLSearchParams(window.location.search).get("intent");
@@ -620,7 +625,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     commercialBillingPending() ||
     (Boolean(props.workspaceId) && billing.loading) ||
     !historySettled();
-  const routePending = () => aboveHistoryPending() || !cloudsSettled();
+  const routePending = () => aboveHistoryPending() || (needsCloudRead() && !cloudsSettled());
 
   // Start the history now. Preload optional commercial billing and cloud usage
   // chunks in parallel while online so mounting adds zero extra waterfall.
@@ -1019,8 +1024,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
           <ManagementUsage
             quota={runQuota()}
             readOnly={readOnly}
-            webBillingActive={webBillingEnabled() && nativeBillingState() !== "absent"}
-            accountGateway={webBillingEnabled() && nativeBillingState() !== "absent" ? undefined : accountGateway()}
+            webBillingActive={nativeAccount()}
+            accountGateway={nativeAccount() ? undefined : accountGateway()}
             ownedWorkspace={readyOrUndefined(hostedBillingWorkspace)}
             current={() => isCurrent() && isKnownSharedAuthRoutePresent()}
           />
@@ -1117,13 +1122,16 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         </section>
       </Show>
 
-      <Show when={!props.workspaceId && usageUnsupported()}>
+      <Show when={!props.workspaceId && !nativeAccount() && usageUnsupported()}>
         <p class="usage-note" role="status">{t("billing.usage.unsupported")}</p>
       </Show>
-      <Show when={(!props.workspaceId || !forbidden()) && !usageUnsupported()}>
-        <section class="acct-list-section acct-usage-history" aria-label={t("billing.usage.title")}>
+      <Show when={(!props.workspaceId || !forbidden()) && !usageUnsupported() &&
+        (!nativeAccount() || usageRows().length > 0 || usageError())}>
+        <section class="acct-list-section acct-usage-history" aria-labelledby="app-usage-history-heading">
           <div class="tg-settings-section-head acct-usage-heading">
-            <h2 ref={usageHeadingRef} tabindex="-1" class="acct-list-title">{t("billing.usage.title")}</h2>
+            <h2 id="app-usage-history-heading" ref={usageHeadingRef} tabindex="-1" class="acct-list-title">
+              {t(nativeAccount() ? "billing.web.activity" : "billing.usage.title")}
+            </h2>
             <Show when={cloudsVisible() && usageRows().length > 3}>
               <button type="button" class="acct-quota-compact-link acct-usage-jump" aria-controls="cloud-usage"
                 aria-label={t("billing.providerUsage.title")}
@@ -1227,27 +1235,50 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
           </Switch>
         </section>
       </Show>
-      <ErrorBoundary
-        fallback={(err, reset) => (
-          <CloudUsageLoadError
-            err={err}
-            reset={reset}
-            onSettled={() => setCloudsSettled(true)}
-          />
-        )}
-      >
-        <Suspense>
-          <BillingCloudUsageSection
-            workspaceId={props.workspaceId}
-            signal={workspaceReadOwner.signal}
-            isCurrent={isCurrent}
-            getAnchorBottom={() => stackRef?.getBoundingClientRect().bottom}
-            onHeadingRef={(el) => { cloudHeading = el; }}
-            onVisibilityChange={setCloudsVisible}
-            onInitialSettled={() => setCloudsSettled(true)}
-          />
-        </Suspense>
-      </ErrorBoundary>
+      <Show when={nativeAccount()}>
+        <section class="web-billing-cloud-jump">
+          <button type="button" class="web-billing-cloud-button"
+            aria-expanded={showCloudUsage()} aria-controls={showCloudUsage() ? "connected-cloud-usage" : undefined}
+            onClick={() => {
+              if (showCloudUsage()) setCloudsSettled(false);
+              setShowCloudUsage(!showCloudUsage());
+            }}>
+            {t("billing.web.clouds")}
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+          <Show when={showCloudUsage()}>
+            <p class="usage-note">{t("billing.web.separateLimits")}</p>
+            <Show when={cloudsSettled() && !cloudsVisible()}>
+              <A href="/connections">{t("billing.management.connections")}</A>
+            </Show>
+          </Show>
+        </section>
+      </Show>
+      <Show when={needsCloudRead()}>
+        <div id="connected-cloud-usage">
+          <ErrorBoundary
+            fallback={(err, reset) => (
+              <CloudUsageLoadError
+                err={err}
+                reset={reset}
+                onSettled={() => setCloudsSettled(true)}
+              />
+            )}
+          >
+            <Suspense>
+              <BillingCloudUsageSection
+                workspaceId={props.workspaceId}
+                signal={workspaceReadOwner.signal}
+                isCurrent={isCurrent}
+                getAnchorBottom={() => stackRef?.getBoundingClientRect().bottom}
+                onHeadingRef={(el) => { cloudHeading = el; }}
+                onVisibilityChange={setCloudsVisible}
+                onInitialSettled={() => setCloudsSettled(true)}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        </div>
+      </Show>
       </Show>
     </div>
   );

@@ -63,6 +63,21 @@ export function webBillingMoney(value: string): string | undefined {
   const [whole, fraction = ""] = value.split(".");
   return `$${BigInt(whole).toLocaleString("en-US")}.${fraction.padEnd(2, "0")}`;
 }
+/** Usage is measured in hundred-millionths of USD. An admission hold is
+ * neither usage nor a card payment. Keep the exact value in the statement
+ * and truncate only the combined headline, once, at whole cents. */
+export function recordedBillingTotal(plan: Pick<WebBillingPlan, "basePaidMicros" | "usage">) {
+  if (!micros(plan.basePaidMicros) || !decimal(plan.usage)) return undefined;
+  const [dollars, fraction = ""] = plan.usage.split(".");
+  const atoms = BigInt(plan.basePaidMicros) * 100n +
+    BigInt(dollars) * 100_000_000n + BigInt(fraction.padEnd(8, "0"));
+  const prefix = `$${(atoms / 100_000_000n).toLocaleString("en-US")}.`;
+  const digits = (atoms % 100_000_000n).toString().padStart(8, "0");
+  return {
+    headline: atoms > 0n && atoms < 1_000_000n ? "< $0.01" : prefix + digits.slice(0, 2),
+    exact: prefix + digits.replace(/0+$/u, "").padEnd(2, "0"),
+  };
+}
 export { reviewedPaymentSetupUrl as webBillingPaymentUrl } from "takosumi-contract";
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
