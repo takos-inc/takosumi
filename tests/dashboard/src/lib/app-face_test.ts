@@ -16,6 +16,9 @@ describe("appMonogram", () => {
     expect(appMonogram("takos storage")).toBe("TS");
     expect(appMonogram("road_to_me")).toBe("RT");
     expect(appMonogram("takos.office")).toBe("TO");
+    expect(appMonogram("takosumi のサンプル")).toBe("Tサ");
+    expect(appMonogram("桜 の教室")).toBe("桜教");
+    expect(appMonogram("森 のどか")).toBe("森の");
   });
 
   test("a single word gives up two letters rather than one lonely initial", () => {

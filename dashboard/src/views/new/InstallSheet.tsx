@@ -586,14 +586,10 @@ function PlanPreview(props: {
                   <Show when={customerApproval()} fallback={
                     <Show when={visibleDestination() || !destination.loading} fallback={<p role="status">{t("installStore.executionChecking")}</p>}>
                       <p role="status">
-                        <Show when={visibleDestination()?.label}>{(label) => <strong><bdi>{label()}</bdi>{" "}</strong>}</Show>
-                        {t(visibleDestination()?.state === "changed" ? "installStore.restorePreparedDestination" : "installStore.executionUnavailable")}
+                        <Show when={visibleDestination()?.label} fallback={t("installStore.executionUnavailable")}>
+                          {(label) => t("installStore.restorePreparedDestination", { name: label() })}
+                        </Show>
                       </p>
-                      <Show when={!billingReadOnly()}>
-                        <Button variant="ghost" size="sm" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
-                          {t("installStore.runnerSettings")}
-                        </Button>
-                      </Show>
                     </Show>
                   }>
                     {(approved) => <>
@@ -624,31 +620,39 @@ function PlanPreview(props: {
                 </Show>
                 <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
               </Show>
-              <Button
-                type="button"
-                variant="primary"
-                size="lg"
-                busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
-                aria-describedby={installDescription()}
-                disabled={
-                  props.composing ||
-                  !view().readyToConfirm ||
-                  (Boolean(customerApprovalScope()) && (destination.loading || !customerApproval() || billingReadOnly())) ||
-                  (props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
-                    (props.attempt.response()?.planExecutionReview?.status !== "ready" || billingReadOnly())) ||
-                  (props.attempt.mutating() !== undefined &&
-                    props.attempt.mutating() !== "continue" &&
-                    props.attempt.mutating() !== "answer")
-                }
-                onClick={() => void props.attempt.submitInstall(undefined, customerApproval()?.consent).finally(() => {
-                  if (props.attempt.error() && customerApprovalScope()) void refetchCustomerApproval();
-                })}
-              >
-                {t(included() && handoff()
-                  ? "installStore.allowInstall" : included() ? "installStore.reviewInputs" :
-                  props.attempt.response()?.installPlan.runnerComputeProvider === "operator"
-                    ? "installStore.planExecutionConsentButton" : "installStore.allowInstall")}
-              </Button>
+              <Show when={customerApprovalScope() && visibleDestination() && !customerApproval() && !billingReadOnly()}
+                fallback={
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
+                    aria-describedby={installDescription()}
+                    disabled={
+                      props.composing ||
+                      !view().readyToConfirm ||
+                      (Boolean(customerApprovalScope()) && (destination.loading || !customerApproval() || billingReadOnly())) ||
+                      (props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+                        (props.attempt.response()?.planExecutionReview?.status !== "ready" || billingReadOnly())) ||
+                      (props.attempt.mutating() !== undefined &&
+                        props.attempt.mutating() !== "continue" &&
+                        props.attempt.mutating() !== "answer")
+                    }
+                    onClick={() => void props.attempt.submitInstall(undefined, customerApproval()?.consent).finally(() => {
+                      if (props.attempt.error() && customerApprovalScope()) void refetchCustomerApproval();
+                    })}
+                  >
+                    {t(included() && handoff()
+                      ? "installStore.allowInstall" : included() ? "installStore.reviewInputs" :
+                      props.attempt.response()?.installPlan.runnerComputeProvider === "operator"
+                        ? "installStore.planExecutionConsentButton" : "installStore.allowInstall")}
+                  </Button>
+                }>
+                <Button variant="primary" size="lg" href="/account#runner-settings" target="_blank" rel="noopener noreferrer"
+                  aria-describedby="iv-customer-plan-consent">
+                  {t("installStore.runnerSettings")}
+                </Button>
+              </Show>
             </Show>
             <StopButton attempt={props.attempt} />
           </div>
@@ -2121,8 +2125,8 @@ export function InstallScreen(props: {
                 </div>
               </div>
               <section data-testid="install-name-settings">
-                <FormField label={t("installStore.name")} hint={t(generatedNameHidden()
-                  ? "installStore.nameAutomaticHint" : "installStore.nameHint")} error={nameError()} required={!generatedNameHidden()}>
+                <FormField label={t("installStore.name")} hint={generatedNameHidden() ? undefined : t("installStore.nameHint")}
+                  error={nameError()} required={!generatedNameHidden()}>
                   <Input
                     value={nameText()}
                     placeholder={generatedNameHidden() ? t("installStore.nameAutomatic") : undefined}
