@@ -1,5 +1,5 @@
 import { closedD1Template, withD1Cleanup } from "../../helpers/closed_d1_template.ts";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { verifyGeneratedTransfer, type AppliedFiles } from "../../helpers/deploy-control/generated_transfer.ts";
 import { verifyStockTransfer, type VerifyDestination } from "../../helpers/deploy-control/stock_transfer.ts";
@@ -93,15 +93,17 @@ const schema = closedD1Template("state-export", async directory => {
   }, () => runtime.dispose());
 });
 afterAll(() => schema.close());
-let script: string;
-beforeAll(async () => {
+// Native D1 schema setup can take longer than Bun's per-hook deadline under
+// concurrent workerd load. Finish the closed template before registering tests;
+// case runtimes still receive isolated copies of the same current schema.
+const script = await (async () => {
   const built = await Bun.build({ entrypoints: [entry], files: { [entry]: fixture },
     target: "browser", format: "esm", external: ["cloudflare:workers"] });
   if (!built.success) throw Error(built.logs.map(l => l.message).join("\n"));
-  script = await built.outputs[0]!.text();
   const initial = await schema.open();
   await initial.close();
-});
+  return built.outputs[0]!.text();
+})().catch(async error => { await schema.close(); throw error; });
 
 async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDestination, bundle?: AppliedFiles) {
   const identity = await generateIdentity();
