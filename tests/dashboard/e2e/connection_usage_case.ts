@@ -25,7 +25,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
   test.describe("Connection provider usage recovery", () => {
     test.skip(mode !== "portable", "uses the read-only portable API fixture");
 
-    test("a stopped app review is read-only and keeps precise spend behind the summary", async ({ page }) => {
+    test("a stopped app review shows held capacity and estimated monthly spend without changing the collapsed row", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const url = "https://host.example.com/account/resume/" + "A".repeat(24) + "." + "B".repeat(43);
       const writes: string[] = [];
@@ -40,7 +40,8 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
           status: "available", provider: "takoform-v1", asOf: "2026-12-29T00:00:00Z",
           periodStart: "2026-12-01T00:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
           budgets: [{
-            asset: "USD", limit: "10.00", remaining: "9.95453429", spent: "0.04546571",
+            asset: "USD", limit: "10.00", remaining: "9.95448015", spent: "0.00194053",
+            spentIsEstimate: true, held: "0.04357932",
             periodStart: "2026-12-27T12:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
           }],
           resumeUrl: url,
@@ -48,10 +49,17 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       );
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       const row = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
-      await expect(row.getByTestId("conn-usage-inline")).toContainText("$9.95 of $10.00 remaining");
+      const inline = row.getByTestId("conn-usage-inline");
+      await expect(inline).toContainText("$9.95 of $10.00 remaining");
+      await expect(inline).not.toContainText("reserved");
+      await expect(inline).not.toContainText("Estimated spend");
       await row.locator("summary").click();
       const usage = row.getByTestId("connection-usage-summary");
-      await expect(usage).toContainText("$9.95453429");
+      await expect(usage).toContainText("$9.95448015");
+      await expect(usage).toContainText("Estimated spend this month $0.00194053");
+      await expect(usage).toContainText(
+        "$0.04357932 reserved. This is already deducted from the available balance. Charges depend on actual usage.",
+      );
       await expect(usage).toContainText("Reporting period");
       await expect(usage).toContainText("Allowance period");
       const link = usage.getByRole("link", { name: "Review stopped apps on host.example.com" });

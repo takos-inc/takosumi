@@ -4855,6 +4855,7 @@ function sanitizeConnectionUsageSummary(
       const asset = isSafeText(entry.asset, 16);
       if (!asset) continue;
       const spent = safeDecimal(entry.spent);
+      const held = safeDecimal(entry.held);
       const remaining = safeDecimal(entry.remaining);
       const limit = safeDecimal(entry.limit);
       const activeAllowances =
@@ -4869,6 +4870,10 @@ function sanitizeConnectionUsageSummary(
       budgets.push({
         asset,
         ...(spent !== undefined ? { spent } : {}),
+        ...(spent !== undefined && entry.spentIsEstimate === true
+          ? { spentIsEstimate: true }
+          : {}),
+        ...(held !== undefined ? { held } : {}),
         ...(remaining !== undefined ? { remaining } : {}),
         ...(limit !== undefined ? { limit } : {}),
         ...(activeAllowances !== undefined ? { activeAllowances } : {}),

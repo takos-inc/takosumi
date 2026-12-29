@@ -65,7 +65,9 @@ export function formatUsageAmount(rawAmount: string | undefined, asset?: string)
 export function budgetUsagePercent(budget: ConnectionUsageBudget): number | undefined {
   const limit = budget.limit !== undefined ? Number(budget.limit) : NaN;
   if (!Number.isFinite(limit) || limit <= 0) return undefined;
-  if (budget.spent !== undefined) {
+  // Monthly estimates and the allowance can cover different periods. Draw
+  // the utilization of the allowance from the available balance when given.
+  if (budget.spent !== undefined && !budget.spentIsEstimate && budget.remaining === undefined) {
     const spent = Number(budget.spent);
     if (Number.isFinite(spent)) {
       return Math.max(0, Math.min(100, Math.round((spent / limit) * 100)));

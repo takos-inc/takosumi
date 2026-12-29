@@ -23,7 +23,7 @@ export function budgetHeadline(budget: ConnectionUsageBudget): string {
     });
   }
   if (budget.spent !== undefined) {
-    return t("conn.usage.spent", {
+    return t(budget.spentIsEstimate === true ? "conn.usage.monthlyEstimatedSpend" : "conn.usage.spent", {
       amount: formatUsageAmount(budget.spent, budget.asset),
     });
   }

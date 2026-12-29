@@ -61,6 +61,10 @@ describe("billing-format defensive NaN guards & usage formatting", () => {
     expect(budgetUsagePercent({ asset: "USD", remaining: "3", limit: "10" })).toBe(70);
     expect(budgetUsagePercent({ asset: "USD", spent: "15", limit: "10" })).toBe(100);
     expect(budgetUsagePercent({ asset: "USD", remaining: "5" })).toBeUndefined();
+    expect(budgetUsagePercent({
+      asset: "USD", spent: "9", spentIsEstimate: true, remaining: "8", held: "1.5", limit: "10",
+    })).toBe(20);
+    expect(budgetUsagePercent({ asset: "USD", spent: "9", spentIsEstimate: true, limit: "10" })).toBeUndefined();
   });
 
   test("friendlyError surfaces resetsAt timing on quota errors", () => {

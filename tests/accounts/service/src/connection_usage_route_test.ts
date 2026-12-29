@@ -126,7 +126,8 @@ describe("GET /api/v1/connections/:id/usage", () => {
                 status: "active",
                 asset: "USD",
                 maxAmount: "5.00",
-                chargedAmount: "0.40",
+                chargedAmount: "0.30",
+                heldAmount: "0.10",
                 availableAmount: "4.60",
               },
             ],
@@ -176,12 +177,15 @@ describe("GET /api/v1/connections/:id/usage", () => {
     const body = JSON.parse(rawBody) as {
       usage: {
         status: string;
-        budgets?: { asset: string; remaining?: string; limit?: string }[];
+        budgets?: { asset: string; spent?: string; spentIsEstimate?: boolean; held?: string; remaining?: string; limit?: string }[];
         resumeUrl?: string;
       };
     };
     expect(body.usage.status, JSON.stringify(body.usage)).toBe("available");
     expect(body.usage.budgets?.[0]?.asset).toBe("USD");
+    expect(body.usage.budgets?.[0]?.spent).toBe("0.40");
+    expect(body.usage.budgets?.[0]?.spentIsEstimate).toBe(true);
+    expect(body.usage.budgets?.[0]?.held).toBe("0.10");
     expect(body.usage.budgets?.[0]?.remaining).toBe("4.60");
     expect(body.usage.budgets?.[0]?.limit).toBe("5.00");
     expect(body.usage.resumeUrl).toBe(
@@ -319,6 +323,8 @@ describe("GET /api/v1/connections/:id/usage", () => {
                 {
                   asset: "USD",
                   remaining: "10.00",
+                  held: secretToken,
+                  spentIsEstimate: true,
                   label: `Plan with ${secretToken}`,
                 },
               ],
@@ -367,13 +373,15 @@ describe("GET /api/v1/connections/:id/usage", () => {
       expect(raw).not.toContain(secretToken);
       const parsed = JSON.parse(raw) as {
         usage: {
-          budgets?: { label?: string; remaining?: string }[];
+          budgets?: { label?: string; remaining?: string; held?: string; spentIsEstimate?: boolean }[];
           manageUrl?: string;
           resumeUrl?: string;
           reason?: string;
         };
       };
       expect(parsed.usage.budgets?.[0]?.remaining).toBe("10.00");
+      expect(parsed.usage.budgets?.[0]?.held).toBeUndefined();
+      expect(parsed.usage.budgets?.[0]?.spentIsEstimate).toBeUndefined();
       expect(parsed.usage.budgets?.[0]?.label).toBeUndefined();
       expect(parsed.usage.manageUrl).toBeUndefined();
       expect(parsed.usage.resumeUrl).toBeUndefined();

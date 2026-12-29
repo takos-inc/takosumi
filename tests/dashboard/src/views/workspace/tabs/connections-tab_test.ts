@@ -424,11 +424,24 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     try {
       applyLocale("en", en, false);
       expect(connectionUsageInlineSummary(tinyBalance)).toContain("less than");
+      expect(budgetHeadline({ asset: "USD", spent: "1.009", spentIsEstimate: true })).toBe("Estimated spend this month $1.009");
       applyLocale("ja", ja, false);
       expect(connectionUsageInlineSummary(tinyBalance)).toContain("未満");
     } finally {
       applyLocale(previous, previous === "ja" ? ja : en, false);
     }
+  });
+
+  test("expanded connection usage labels provider estimates and pending held capacity without calculating a balance", () => {
+    expect(usageBlockSource).toContain("budget.spentIsEstimate === true");
+    expect(usageBlockSource).toContain("budget.held !== undefined");
+    expect(usageBlockSource).toContain('formatUsageAmount(budget.held, budget.asset)');
+    expect(jaConnectionUsage["conn.usage.monthlyEstimatedSpend"]).toBe("今月の利用見込み {amount}");
+    expect(enConnectionUsage["conn.usage.monthlyEstimatedSpend"]).toBe("Estimated spend this month {amount}");
+    expect(jaConnectionUsage["conn.usage.pendingReservation"]).toContain("予約中");
+    expect(jaConnectionUsage["conn.usage.pendingReservation"]).toContain("料金は利用後に確定します");
+    expect(enConnectionUsage["conn.usage.pendingReservation"]).toContain("deducted from the available balance");
+    expect(enConnectionUsage["conn.usage.pendingReservation"]).toContain("Charges depend on actual usage");
   });
 
   test("ConnectionsTab passes readable provider fallbacks to providerConnectionDisplayName everywhere", () => {

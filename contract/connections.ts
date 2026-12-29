@@ -582,6 +582,10 @@ export interface TestConnectionResponse {
 export interface ConnectionUsageBudget {
   readonly asset: string;
   readonly spent?: string;
+  /** True when spent is a provider estimate rather than settled allowance charges. */
+  readonly spentIsEstimate?: boolean;
+  /** Provider-reported amount held for pending operations. */
+  readonly held?: string;
   readonly remaining?: string;
   readonly limit?: string;
   readonly activeAllowances?: number;

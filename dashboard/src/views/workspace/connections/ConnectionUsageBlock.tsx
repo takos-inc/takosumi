@@ -130,8 +130,17 @@ export default function ConnectionUsageBlock(props: {
                   <Show when={budget.spent !== undefined && (budget.remaining !== undefined || budget.limit !== undefined)}>
                     <div class="conn-usage-meta">
                       <span>{budget.remaining !== undefined
-                        ? t("conn.usage.spent", { amount: formatUsageAmount(budget.spent, budget.asset) })
+                        ? t(budget.spentIsEstimate === true ? "conn.usage.monthlyEstimatedSpend" : "conn.usage.spent", {
+                            amount: formatUsageAmount(budget.spent, budget.asset),
+                          })
                         : t("conn.usage.limit", { amount: formatUsageAmount(budget.limit, budget.asset) })}</span>
+                    </div>
+                  </Show>
+                  <Show when={budget.held !== undefined}>
+                    <div class="conn-usage-meta">
+                      <span>{t("conn.usage.pendingReservation", {
+                        amount: formatUsageAmount(budget.held, budget.asset),
+                      })}</span>
                     </div>
                   </Show>
                   <Show when={dates() && datesDiffer()}>
