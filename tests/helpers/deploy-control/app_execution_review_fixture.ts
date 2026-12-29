@@ -64,9 +64,10 @@ export async function appExecutionFixture(installed = true, provider: "operator"
     customerRunnerApprovalRequired: () => provider === "customer",
     runnerRegistrations: { list: async () => ({
       registrations: [{ id: "reg", profileId: profile, status: "active", hostOptionId: "host", workspaceId,
-        connectionId: "my-cloud", revision: selection.generation, destinationLabel: "My Cloud" }],
+        connectionId: "my-cloud", revision: selection.generation, destinationLabel: "My Cloud",
+        imageDigest: "sha256:" + "a".repeat(64) }],
       options: [{ hostOptionId: "host", connectionId: "my-cloud", costOwner: "customer",
-        expectedConnectionRevision: selection.connection }],
+        standardImageDigest: "sha256:" + "a".repeat(64), expectedConnectionRevision: selection.connection }],
     }) },
   } as unknown as ControlPlaneOperations;
   async function call(suffix: string, reviewId?: string, opts: {

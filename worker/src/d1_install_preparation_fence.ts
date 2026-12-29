@@ -1,4 +1,7 @@
-import { GIT_INSTALL_ATTEMPT_IDLE_TTL_MS } from "../../core/domains/install-plans/store.ts";
+import {
+  GIT_INSTALL_ATTEMPT_IDLE_TTL_MS,
+  GIT_INSTALL_PLAN_RECONCILE_LEASE_MS,
+} from "../../core/domains/install-plans/store.ts";
 
 /**
  * Polling advances the coordinator generation while a Run is starting.
@@ -16,6 +19,11 @@ export function installPreparationMatches(
 ): string {
   const source = phase === "source_sync";
   const fields = "'$.generation','$.updatedAt','$.expiresAt'" + (source ? ",'$.sourceSyncRunId'" : "");
+  // A completed poll refreshes idle expiry. Its successor moves updated_at
+  // first and carries the preceding expiry until completion. Only a live,
+  // correctly bounded reconcile lease may explain that intermediate pair.
+  const idleCeiling = `strftime('%Y-%m-%dT%H:%M:%fZ',g.updated_at,'+${GIT_INSTALL_ATTEMPT_IDLE_TTL_MS / 1000} seconds')`;
+  const leaseEnd = `strftime('%Y-%m-%dT%H:%M:%fZ',g.updated_at,'+${GIT_INSTALL_PLAN_RECONCILE_LEASE_MS / 1000} seconds')`;
   return `exists (select 1 from (select ${parameter} as prior)
     where json_extract(g.record_json,'$.phase')=g.phase
       ${source ? `and (json_type(g.record_json,'$.sourceSyncRunId') is null
@@ -35,8 +43,12 @@ export function installPreparationMatches(
         and json_extract(prior,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now')
         and (json_extract(g.record_json,'$.expiresAt')=json_extract(prior,'$.expiresAt')
           or (json_extract(g.record_json,'$.expiresAt')>=json_extract(prior,'$.expiresAt')
-            and json_extract(g.record_json,'$.expiresAt')=
-              strftime('%Y-%m-%dT%H:%M:%fZ',g.updated_at,'+${GIT_INSTALL_ATTEMPT_IDLE_TTL_MS / 1000} seconds')))
+            and (json_extract(g.record_json,'$.expiresAt')=${idleCeiling}
+              or (g.generation>json_extract(prior,'$.generation')
+                and typeof(g.reconcile_lease_token)='text' and length(g.reconcile_lease_token)>0
+                and g.reconcile_lease_expires_at=${leaseEnd}
+                and g.reconcile_lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                and json_extract(g.record_json,'$.expiresAt')<${idleCeiling}))))
         and json_remove(g.record_json,${fields})=json_remove(prior,${fields})
       )))`;
 }
