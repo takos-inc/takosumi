@@ -15,6 +15,7 @@ import {
   hasHostedDiscovery,
   hasFederatedAssertionHandler,
   hasExecutionHostEntrypoint,
+  hasWebBillingEntrypoint,
   injectPlatformExecutionEvidencePins,
   matchesHostedRenewableEnvDescriptor,
   inspectPlatformWorkerStatus,
@@ -44,6 +45,8 @@ import {
   runPlatformCapsuleOwnerSubjectActivation,
   runPlatformFederatedAssertionActivation,
   runPlatformExecutionHostActivation,
+  runPlatformWebBillingActivation,
+  webBillingPredecessorSource,
   runPlatformCustomerRunnerActivation,
   customerRunnerPredecessorSource,
   runPlatformRunnerBillingActivation,
@@ -2432,6 +2435,165 @@ function executionHostFixture() {
   return { previous, target: previous.replace(oldImage, reviewedImage) + service, reviewedImage, service };
 }
 
+function webBillingFixture() {
+  const previous = executionHostFixture().target.replace("[vars]\n",
+    '[vars]\nTAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://account-staging.takoserver.com"\n');
+  const service = '\n[[services]]\nbinding = "TAKOSUMI_WEB_BILLING"\nservice = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"\n';
+  return { previous, target: previous + service, service };
+}
+
+test("Web billing opt-in changes only the exact private staging service", async () => {
+  const { previous, target, service } = webBillingFixture();
+  assertConfigTargetsSource(previous, "staging");
+  assertConfigTargetsSource(target, "staging");
+  expect(webBillingPredecessorSource(target, previous)).toBe(previous);
+  for (const invalid of [
+    target.replace('service = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"',
+      'service = "takoserver-control"\nentrypoint = "TakosumiWebBilling"'),
+    target.replace('entrypoint = "TakosumiWebBilling"', 'entrypoint = "Other"'),
+    target.replace('binding = "TAKOSUMI_WEB_BILLING"', 'binding = "TAKOSUMI_EXECUTION_HOST"'),
+    target.replace('TAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"', 'TAKOSUMI_SHARED_AUTH_PROFILE = "other"'),
+    target.replace('TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://account-staging.takoserver.com"',
+      'TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://app-staging.takosumi.com"'),
+    target.replace('TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://account-staging.takoserver.com"',
+      'TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://other.example"'),
+    target.replace('[vars]\n', '[vars]\nTAKOSUMI_SHARED_AUTH_CLIENT_ID = "other-client"\n'),
+    target.replace('[vars]\n', '[vars]\nTAKOSUMI_SHARED_AUTH_CLIENT_AUTH_METHOD = "none"\n'),
+    target.replace('fixture@example.test', 'changed@example.test'),
+    target + service,
+  ]) expect(() => webBillingPredecessorSource(invalid, previous)).toThrow();
+  expect(() => webBillingPredecessorSource(target, target)).toThrow();
+  expect(hasWebBillingEntrypoint({ id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
+    { name: "TakosumiWebBilling", handlers: ["webBilling"] },
+  ] } } }, STATUS_VERSION_ID)).toBe(true);
+  for (const handlers of [["fetch"], ["webBilling", "other"]]) {
+    expect(hasWebBillingEntrypoint({ id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
+      { name: "TakosumiWebBilling", handlers },
+    ] } } }, STATUS_VERSION_ID)).toBe(false);
+  }
+  await expect(runPlatformWebBillingActivation(["apply"], "production"))
+    .rejects.toThrow("arguments_invalid");
+});
+
+test("Web billing activation checks the private Control RPC and reads the sole serving binding back", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-web-billing-"));
+  const configPath = join(directory, "wrangler.staging.toml");
+  const priorPath = join(directory, "wrangler.previous.toml");
+  const dashboardPath = join(directory, "dashboard/dist");
+  mkdirSync(dashboardPath, { recursive: true });
+  writeFileSync(join(dashboardPath, "index.html"), "staging dashboard");
+  const fixture = webBillingFixture();
+  const account = `name = "takosumi-staging"\naccount_id = "${"a".repeat(32)}"\n`;
+  const previous = fixture.previous.replace('name = "takosumi-staging"\n', account);
+  const target = fixture.target.replace('name = "takosumi-staging"\n', account);
+  writeFileSync(priorPath, previous, { mode: 0o600 });
+  writeFileSync(configPath, target, { mode: 0o600 });
+  const entryDigest = `sha256:${Bun.CryptoHasher.hash("sha256", CODE_BUNDLE, "hex")}`;
+  const dashboardDigest = dashboardAssetTreeSeal(dashboardPath).digest;
+  const version = (text: string, id: string, tag: string) => {
+    const value = JSON.parse(codeVersionSource(text, id, { tag,
+      message: `takosumi-platform-staging-code ${entryDigest}` }));
+    value.resources.script_runtime.containers = [];
+    value.resources.bindings = value.resources.bindings.filter((binding: { name: string }) =>
+      !["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST",
+        "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name));
+    value.resources.bindings.push(
+      { name: "HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111401", simple: { limit: 60, period: 60 } },
+      { name: "HOSTED_OIDC_LOGIN_IP_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111402", simple: { limit: 10, period: 60 } },
+    );
+    return value;
+  };
+  const predecessor = version(previous, CODE_PREDECESSOR_ID, "predecessor");
+  const candidate = version(target, CODE_DEPLOYED_ID, `tks-stg-code-${"1".repeat(32)}`);
+  const native = codeNativeRead(previous, { omitScriptContainers: true });
+  let uploaded = 0;
+  let activated = false;
+  let rpcPresent = true;
+  let controlServing = true;
+  const command: PlatformReleaseCommand = async (argv) => {
+    if (argv[1] === "versions" && argv[2] === "upload" && argv.includes("--dry-run")) {
+      writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "upload") {
+      uploaded++;
+      return { exitCode: 0, stdout: `Worker Version ID: ${CODE_DEPLOYED_ID}\n`, stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "deploy") {
+      activated = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "view") return {
+      exitCode: 0, stdout: JSON.stringify(argv[3] === CODE_DEPLOYED_ID ? candidate : predecessor), stderr: "",
+    };
+    if (argv[1] === "deployments" && argv[2] === "status") return {
+      exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: activated ? CODE_DEPLOYED_ID : CODE_PREDECESSOR_ID, percentage: 100 }] }), stderr: "",
+    };
+    if (argv[1] === "secret" && argv[2] === "list") return {
+      exitCode: 0, stdout: JSON.stringify(CODE_SECRETS.map((name) => ({ name }))), stderr: "",
+    };
+    throw new Error(`unexpected command ${argv.slice(1).join(" ")}`);
+  };
+  const runtime = {
+    repositoryRoot: directory, command, assertSelectedSource: () => "fixture-source",
+    runScopedGate: async () => {}, buildDashboard: async () => dashboardAssetTreeSeal(dashboardPath),
+    nonce: () => "1".repeat(32),
+    nativeRead: async (path: string) => {
+      if (path.endsWith(`/takoserver-control-staging/versions/${STATUS_VERSION_ID}`)) return {
+        result: { id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
+          { name: "TakosumiWebBilling", handlers: rpcPresent ? ["webBilling"] : ["fetch"] },
+        ] } } }, resultInfo: null,
+      };
+      if (path.endsWith("/takoserver-control-staging/deployments")) return {
+        result: { deployments: [{ versions: [{ version_id: controlServing ? STATUS_VERSION_ID : CODE_DEPLOYED_ID, percentage: 100 }] }] }, resultInfo: null,
+      };
+      if (path.includes("versions?page=1&per_page=2")) return {
+        result: { items: uploaded
+          ? [{ id: CODE_DEPLOYED_ID, number: 2 }, { id: CODE_PREDECESSOR_ID, number: 1 }]
+          : [{ id: CODE_PREDECESSOR_ID, number: 1 }] }, resultInfo: null,
+      };
+      if (path.endsWith("/subdomain")) return { result: { enabled: false, previews_enabled: false }, resultInfo: null };
+      return native(path);
+    },
+    publicReadback: async () => {}, loginStartReadback: async () => {},
+  };
+  const common = ["--config", configPath, "--previous-config", priorPath,
+    "--predecessor", CODE_PREDECESSOR_ID, "--control-version", STATUS_VERSION_ID];
+  try {
+    await runPlatformWebBillingActivation(["plan", ...common], "staging", runtime);
+    expect(uploaded).toBe(0);
+    rpcPresent = false;
+    await expect(runPlatformWebBillingActivation(["apply", ...common,
+      "--entry-digest", entryDigest, "--dashboard-digest", dashboardDigest,
+      "--reviewer", "agent:reviewer"], "staging", runtime))
+      .rejects.toThrow("issuer_handler_invalid");
+    expect(uploaded).toBe(0);
+    rpcPresent = true;
+    controlServing = false;
+    await expect(runPlatformWebBillingActivation(["apply", ...common,
+      "--entry-digest", entryDigest, "--dashboard-digest", dashboardDigest,
+      "--reviewer", "agent:reviewer"], "staging", runtime))
+      .rejects.toThrow("control_changed");
+    expect(uploaded).toBe(0);
+    controlServing = true;
+    await runPlatformWebBillingActivation(["apply", ...common,
+      "--entry-digest", entryDigest, "--dashboard-digest", dashboardDigest,
+      "--reviewer", "agent:reviewer"], "staging", runtime);
+    expect(uploaded).toBe(1);
+    expect(activated).toBe(true);
+    expect(assertPlatformWorkerStatusVersion(JSON.stringify(candidate), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
+      .toContainEqual({ name: "TAKOSUMI_WEB_BILLING", type: "service" });
+    expect(assertPlatformWorkerStatusVersion(JSON.stringify(candidate), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
+      .toContainEqual({ name: "TAKOSUMI_EXECUTION_HOST", type: "service" });
+    const altered = structuredClone(candidate);
+    altered.resources.bindings.find((entry: { name: string }) => entry.name === "TAKOSUMI_WEB_BILLING").service = "other";
+    expect(() => assertPlatformWorkerStatusVersion(JSON.stringify(altered), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
+      .toThrow("web_billing_mismatch");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function customerRunnerFixture() {
   const profileId = `oci-${"a".repeat(64)}`;
   const pin = { kind: "cloudflare", launchAuthority: "private-container-host-v1",
@@ -2892,6 +3054,17 @@ function productionExecutionHostFixture() {
     `TAKOSUMI_TAKOFORM_RUNNER_IMAGE = "${reviewedImage}"`) + service;
   return { previous, target, reviewedImage, service };
 }
+
+test("production Web billing mapping validates offline but cannot activate through staging", async () => {
+  const previous = productionExecutionHostFixture().target.replace("[vars]\n",
+    '[vars]\nTAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"\nTAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://account.takoserver.com"\n');
+  const target = previous + '\n[[services]]\nbinding = "TAKOSUMI_WEB_BILLING"\nservice = "takoserver-control"\nentrypoint = "TakosumiWebBilling"\n';
+  expect(() => assertConfigTargetsSource(target, "production")).not.toThrow();
+  expect(() => assertConfigTargetsSource(target.replace('service = "takoserver-control"\nentrypoint = "TakosumiWebBilling"',
+    'service = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"'), "production")).toThrow();
+  await expect(runPlatformWebBillingActivation(["apply"], "production"))
+    .rejects.toThrow("arguments_invalid");
+});
 
 test("offline production accepts only the exact inactive execution Host target", async () => {
   const { previous, target, reviewedImage, service } = productionExecutionHostFixture();

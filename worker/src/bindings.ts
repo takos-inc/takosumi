@@ -265,6 +265,15 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * handoff links (no billing HTML proxying or client-certificate mTLS).
    */
   readonly TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN?: string;
+  /** Private, explicit Takoserver Account billing RPC for the current browser RP session. */
+  readonly TAKOSUMI_WEB_BILLING?: {
+    webBilling(input: {
+      v: 1;
+      subject: string;
+      sid: string;
+      command: import("../../deploy/platform/web-billing.ts").WebBillingCommand;
+    }): Promise<Response>;
+  };
   /** Dedicated AES-GCM/HKDF state secret for Takoform v1 Direct Login flows. */
   readonly TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET?: string;
   /**

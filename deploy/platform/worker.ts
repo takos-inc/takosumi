@@ -139,6 +139,7 @@ import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/stor
 import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/source_ownership_migration_operator.ts";
 import { fenceControlDatabase } from "./fenced-control-database.ts";
 import { handlePlatformAppLinksRequest } from "./app-links.ts";
+import { handlePlatformWebBillingRequest, WEB_BILLING_CAPABILITY, webBillingAccountOrigin } from "./web-billing.ts";
 import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
 import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
@@ -844,6 +845,8 @@ const platformWorker = {
     env: CloudflareWorkerEnv,
     context?: PlatformExecutionContext,
   ): Promise<Response> {
+    const webBillingResponse = await handlePlatformWebBillingRequest(request, env);
+    if (webBillingResponse) return webBillingResponse;
     const sharedIngressFailure = sharedAuthRequestFailure(request, env);
     if (sharedIngressFailure) return sharedIngressFailure;
     const exportPage = await handleStateExport(request, env);
@@ -1500,7 +1503,8 @@ function platformDiscoveryOptions(
     operator,
     extensions: [
       ...new Set([
-        ...extensionDiscovery.extensions,
+        ...extensionDiscovery.extensions.filter(token => token !== WEB_BILLING_CAPABILITY),
+        ...(webBillingAccountOrigin(origin, env) ? [WEB_BILLING_CAPABILITY] : []),
         ...(stateExport ? [STATE_EXPORT_CAPABILITY] : []),
         ...(operatorControlMcp ? ["mcp.operator-control.v1"] : []),
         ...(storeEndpoint ? ["takosumi.tcs-store.v1"] : []),
@@ -1510,7 +1514,7 @@ function platformDiscoveryOptions(
     ],
     endpoints: Object.fromEntries(
       [
-        ...Object.entries(extensionDiscovery.endpoints),
+        ...Object.entries(extensionDiscovery.endpoints).filter(([token]) => token !== WEB_BILLING_CAPABILITY),
         ...(stateExport ? ([[STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH]] as const) : []),
         ...(operatorControlMcp
           ? ([["mcp.operator-control.v1", OPERATOR_CONTROL_MCP_PATH]] as const)

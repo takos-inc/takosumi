@@ -1,0 +1,161 @@
+import { expect, test } from "bun:test";
+import { handlePlatformWebBillingRequest, WEB_BILLING_PATH } from "../../../deploy/platform/web-billing.ts";
+import platformWorker from "../../../deploy/platform/worker.ts";
+import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
+import type { SharedAuthIdentity } from "../../../worker/src/shared_auth_rpc.ts";
+
+const origin = "https://app-staging.takosumi.com";
+const path = origin + WEB_BILLING_PATH;
+const id = "550e8400-e29b-41d4-a716-446655440000";
+const identity: SharedAuthIdentity = { kind: "authenticated", accountId: "tsub_current", sid: "grant_current" };
+const plan = {
+  sandbox: true, state: "unstarted", baseMicros: 2_000_000, thresholdMicros: 10_000_000,
+  cardMinimumMicros: 0, maximumMicros: null, basePaidMicros: 0, usage: "0", reserved: "0",
+  projected: "0", periodEnd: null, active: { management: false, runtime: false },
+  available: ["management", "runtime"], hasPaymentMethod: false, canRegisterPayment: true, cancelReviews: {},
+};
+function fixture() {
+  const calls: unknown[] = [];
+  const env = {
+    TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+    TAKOSUMI_SHARED_AUTH_ORIGIN: origin, TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth-staging.takos.jp",
+    TAKOSUMI_SHARED_AUTH_CLIENT_SECRET: "fixture", TAKOSUMI_SHARED_AUTH_SESSION_SECRET: "x".repeat(32),
+    TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: "https://account-staging.takoserver.com",
+    TAKOSUMI_CONTROL_WRITE_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    TAKOSUMI_WEB_BILLING: { webBilling: async (input: unknown) => {
+      calls.push(input);
+      return Response.json({ kind: "state", plan }, { headers: { "cache-control": "no-store" } });
+    } },
+  } as unknown as CloudflareWorkerEnv;
+  const authenticate = async () => identity;
+  const get = (headers: Record<string, string> = {}) => new Request(path, { headers: {
+    cookie: "__Host-takosumi_rp_session=opaque", "sec-fetch-site": "same-origin",
+    "x-takosumi-billing": "1", ...headers,
+  } });
+  const post = (body: unknown, headers: Record<string, string> = {}) => new Request(path, {
+    method: "POST", headers: { cookie: "__Host-takosumi_rp_session=opaque", origin,
+      "sec-fetch-site": "same-origin", "x-takosumi-billing": "1", "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  return { env, calls, authenticate, get, post };
+}
+
+test("current browser session projects only subject, sid and exact state command", async () => {
+  const f = fixture();
+  const response = await handlePlatformWebBillingRequest(f.get(), f.env, f.authenticate);
+  expect(response?.status).toBe(200);
+  expect(response?.headers.get("cache-control")).toBe("no-store");
+  expect(await response?.json()).toEqual({ kind: "state", plan });
+  expect(f.calls).toEqual([{ v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "state" } }]);
+});
+
+test("dashboard billing is discoverable only on a matched first-party RP with the private binding", async () => {
+  const f = fixture();
+  const read = async (env: CloudflareWorkerEnv) => {
+    const response = await platformWorker.fetch(new Request(origin + "/.well-known/takosumi?include=capabilities"), env);
+    expect(response.status).toBe(200);
+    return (await response.json() as { capabilities: { extensions: string[] } }).capabilities.extensions;
+  };
+  expect(await read(f.env)).toContain("takosumi.web-billing.v1");
+  expect(await read({ ...f.env, TAKOSUMI_WEB_BILLING: undefined })).not.toContain("takosumi.web-billing.v1");
+  expect(await read({ ...f.env, TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: "https://example.test" })).not.toContain("takosumi.web-billing.v1");
+  expect(f.calls).toHaveLength(0);
+});
+
+test("platform ingress reserves the exact route before generic handlers", async () => {
+  const f = fixture();
+  const response = await platformWorker.fetch(f.get(), { ...f.env, TAKOSUMI_WEB_BILLING: undefined });
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ code: "not_found" });
+});
+
+test("only exact browser command shape reaches the private billing method", async () => {
+  const f = fixture();
+  const invalid = [
+    f.post({ kind: "quote", requestId: id, services: ["runtime", "management"], maximumMicros: 12_000_000 }),
+    f.post({ kind: "payment", requestId: id, subject: "tsub_forged" }),
+    f.post({ kind: "approve", orderId: "order", review: "review" }, { origin: "https://evil.example" }),
+    f.post({ kind: "approve", orderId: "order", review: "review" }, { authorization: "Bearer x" }),
+    f.post({ kind: "resume", review: "r", handoff: "h" }, { "sec-fetch-site": "cross-site" }),
+    new Request(path + "?subject=tsub_forged", { headers: { cookie: "c=v", "sec-fetch-site": "same-origin", "x-takosumi-billing": "1" } }),
+  ];
+  for (const request of invalid) expect((await handlePlatformWebBillingRequest(request, f.env, f.authenticate))?.ok).toBe(false);
+  expect(f.calls).toHaveLength(0);
+  const valid = await handlePlatformWebBillingRequest(f.post({ kind: "payment-confirm", requestId: id }), f.env, f.authenticate);
+  expect(valid?.status).toBe(503); // The fixture's state reply is the wrong command kind.
+  expect(f.calls).toEqual([{ v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "payment-confirm", requestId: id } }]);
+});
+
+test("missing grant, binding, rate limiter, or account profile fails closed", async () => {
+  const f = fixture();
+  const noGrant = await handlePlatformWebBillingRequest(f.get(), f.env, async () => ({ kind: "authenticated", accountId: "tsub_current" }));
+  expect(noGrant?.status).toBe(401);
+  const absent = await handlePlatformWebBillingRequest(f.get(), { ...f.env, TAKOSUMI_WEB_BILLING: undefined }, f.authenticate);
+  expect(absent?.status).toBe(404);
+  const wrongAccount = await handlePlatformWebBillingRequest(f.get(), { ...f.env, TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: "https://example.com" }, f.authenticate);
+  expect(wrongAccount?.status).toBe(404);
+  const noLimit = await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), { ...f.env, TAKOSUMI_CONTROL_WRITE_RATE_LIMITER: undefined }, f.authenticate);
+  expect(noLimit?.status).toBe(503);
+  expect(f.calls).toHaveLength(0);
+});
+
+test("private response cannot smuggle fields, HTML, cookies or unsafe checkout URLs", async () => {
+  const f = fixture();
+  const reply = async (body: unknown, headers: Record<string, string> = {}) => {
+    const env = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json(body, { headers: { "cache-control": "no-store", ...headers } }) } };
+    return await handlePlatformWebBillingRequest(f.get(), env, f.authenticate);
+  };
+  const row = { kind: "activation", status: "paid", amount: "2", date: "2026-12-29T00:00:00.000Z" };
+  const history = (payments: unknown[]) => reply({ kind: "state", plan: { ...plan,
+    breakdown: { management: "0.00000001", runtime: "0.04", paidUsage: "0", payments } } });
+  expect((await history([row]))?.status).toBe(200);
+  for (const bad of [{ ...row, customer: "cus_external" }, { ...row, status: ["paid"] }, { ...row, amount: "-4" }]) {
+    expect((await history([bad]))?.status).toBe(503);
+  }
+  expect((await history(Array(21).fill(row)))?.status).toBe(503);
+  expect((await reply({ kind: "state", plan: { ...plan, secret: "leak" } }))?.status).toBe(503);
+  expect((await reply({ kind: "state", plan }, { "set-cookie": "secret=1" }))?.status).toBe(503);
+  const env = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json({ kind: "payment", url: "https://evil.example/pay" }, { headers: { "cache-control": "no-store" } }) } };
+  expect((await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), env, f.authenticate))?.status).toBe(503);
+});
+
+test("bounded Stripe fragment and a full offer quote survive the safe projection", async () => {
+  const f = fixture();
+  const url = "https://checkout.stripe.com/c/pay/cs_test_abc123#fidkdWxOYHwnPyd1blpx";
+  const payment = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json({ kind: "payment", url }, { headers: { "cache-control": "no-store" } }) } };
+  const paymentResponse = await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), payment, f.authenticate);
+  expect(paymentResponse?.status).toBe(200);
+  expect(await paymentResponse?.json()).toEqual({ kind: "payment", url });
+  const quote = { kind: "quote", quote: { orderId: id, review: "review", expiresAt: "2026-12-29T04:00:00Z",
+    services: ["management", "runtime"], maximumMicros: 12_000_000, baseMicros: 2_000_000,
+    thresholdMicros: 10_000_000, cardMinimumMicros: 0, basePaid: false, priceVersion: "v1",
+    rates: Array.from({ length: 200 }, (_, i) => ({ service: i % 2 ? "runtime" : "management",
+      label: `料金項目 ${i} ${"x".repeat(100)}`, unit: "100万回", amount: "0.55" })) } };
+  const quotes = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json(quote, { headers: { "cache-control": "no-store" } }) } };
+  const quoted = await handlePlatformWebBillingRequest(f.post({ kind: "quote", requestId: id, services: ["management", "runtime"], maximumMicros: 12_000_000 }), quotes, f.authenticate);
+  expect(quoted?.status).toBe(200);
+  expect(await quoted?.json()).toEqual(quote);
+});
+
+test("resume choices require a handoff only when choices exist", async () => {
+  const f = fixture();
+  const run = (reply: unknown) => handlePlatformWebBillingRequest(
+    f.post({ kind: "resume-options" }),
+    { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json(reply, { headers: { "cache-control": "no-store" } }) } },
+    f.authenticate,
+  );
+  expect((await run({ kind: "resume-options", handoff: null, items: [] }))?.status).toBe(200);
+  expect((await run({ kind: "resume-options", handoff: "proof", items: [] }))?.status).toBe(503);
+  expect((await run({ kind: "resume-options", handoff: null, items: [{ name: "app", hostname: "example.com", resources: 1, review: "r" }] }))?.status).toBe(503);
+});
+
+test("private failures expose only fixed status codes, never provider text", async () => {
+  const f = fixture();
+  const env = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json(
+    { code: "provider_private_reference", secret: "do_not_expose" },
+    { status: 409, headers: { "cache-control": "no-store" } },
+  ) } };
+  const response = await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), env, f.authenticate);
+  expect(response?.status).toBe(409);
+  expect(await response?.json()).toEqual({ code: "conflict" });
+});
