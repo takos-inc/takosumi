@@ -186,7 +186,8 @@ describe("attempt-driven install page", () => {
     expect(preview).toContain('? "iv-background-note"');
     expect(sheet).toContain("autoApplyArmed={!props.attempt.response()?.backgroundInstall && props.attempt.autoApplyArmed()}");
     expect(preview).not.toContain('data-testid="install-apply-reason"');
-    expect(preview).toContain("props.attempt.submitInstall()");
+    expect(preview).toContain("onClick={() => void props.attempt.submitInstall(undefined, customerApproval()?.consent)");
+    expect(controller).toContain("!displayedCustomerConsent || JSON.stringify(approved) !== JSON.stringify(displayedCustomerConsent)");
     expect(preview).not.toContain(".confirm(");
   });
 
