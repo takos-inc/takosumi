@@ -65,3 +65,64 @@ execution consent still match. The authority Worker only reads that approval;
 withdrawal of consent, registration, Connection or lease closes the private
 task. Registration itself does not approve a Run or change its deployment
 destination. Supply no Cloudflare API credential to the guest Container.
+
+## Optional link between different Cloudflare accounts
+
+The private Service Binding arrangement above is for **one Cloudflare account**.
+A successful launch there does not prove that a different account can run a job.
+Connecting a Cloudflare Provider for deployments neither enrolls a Runner nor
+grants permission to start Containers.
+
+For separate accounts the repository includes a **disabled, opt-in transport**
+in [customer-runner-link-entry.ts](customer-runner-link-entry.ts). The normal
+Platform deployment does not install these gateways, publish the private
+Workers, or select a customer from a request. The current release tooling
+recognizes only the original same-account staging topology. Validate an
+independently provisioned pair before enabling this transport in any release.
+
+Use two dedicated HTTPS hostnames. Protect each entire hostname with its own
+[Access Service Auth application](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+allowing only the opposite side's dedicated service token. Disable workers.dev,
+preview URLs, caching, request-body logging and any authentication bypass.
+Only `POST /v1/runner-link` on the pinned hostname is an HTTP receiver.
+Never give either gateway a D1, R2, account API token or Container binding.
+
+| Local gateway | Private caller of named `RunnerLinkSender` | `RUNNER_LINK_PRIVATE` for incoming requests |
+| --- | --- | --- |
+| Control | The Platform and RunOwner's host service binding | An authority Worker scoped to the paired customer |
+| Customer | The host's `CUSTOMER_RUNNER_OWNER` binding | The customer's dedicated Container host |
+
+The receiver validates the [Access application JWT](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)
+against the pinned issuer's public keys, audience and exact service identity.
+The two local origins and the private Run, account, image, approval and lease
+checks above stay in effect. The control side checks the account in a successful
+owner reply before releasing it to the peer. Neither gateway retries a job.
+A missing submit response leaves the mutation for the existing recovery flow.
+A confirmed provider failure can carry evidence for saving partial State.
+
+### Pairing and reversal
+
+1. Each owner independently prepares a non-secret JSON description with
+   `local` (`control` or `customer`), `accountId`, `origin`, `access`,
+   `peerAccountId`, `peerOrigin`, `peerAccess`, and the same random 32-hex
+   `linkId`. Each Access descriptor has `issuer`, `audience`, and the allowed
+   inbound service token's `clientId`. Verify both account IDs, domains and
+   Access applications from the respective accounts. Keep the files private.
+2. Before adding credentials, pass the two JSON strings in control, customer
+   order to `runnerLinkPin` in [customer-runner-link.ts](customer-runner-link.ts).
+   Both operators must verify the same result. Store that approved value as
+   `RUNNER_LINK_PIN`, separately from each local `RUNNER_LINK_CONFIG` string.
+   Mismatched descriptions fail before the sender uses the credential. A pin
+   detects unintended configuration changes. It does not prove domain ownership.
+3. Install only the outbound service token secret for `peerAccess.clientId`
+   as the local Worker secret `RUNNER_LINK_SECRET`. Never put it in a URL, the
+   config JSON, a log, a test, a customer catalog, or the Runner. Verify the
+   actual issuer, service token claim shape, denial of browser sessions, and
+   both private service bindings with a disposable test job. Require proof of
+   retirement, revocation, partial-state recovery and no duplicate submission
+   before opening enrollment.
+4. On a mismatch, stop new admissions, keep outstanding tasks fenced, and
+   reconcile submitted work against its original Run. Revoke the two service
+   tokens and remove the gateway bindings and endpoints after the tasks are
+   accounted for. Keep all private Workers private. Do not change execution
+   destination or replay a submission as part of recovery.
