@@ -70,6 +70,24 @@ test("remaining cap uses the larger of posted plus reserved and projected totals
   expect(webBillingRemaining({ ...usage, projected: "1e3" })).toBeUndefined();
 });
 
+test("limit review, apply and read replies cannot be interchanged or change the amount", async () => {
+  const command = { kind: "cap-review", maximumMicros: 12_000_000 } as const;
+  const decision = { ...command, review: "limit_review", previousMaximumMicros: 2_000_000,
+    periodEnd: "2027-01-01T00:00:00.000Z" };
+  const apply = { kind: "cap-apply", maximumMicros: command.maximumMicros, review: decision.review } as const;
+  const done = { kind: "accepted", action: "cap-apply" };
+  const reply = (data: unknown) => (async () => Response.json(data)) as typeof fetch;
+  expect(await webBillingRequest(command, reply(decision))).toEqual(decision);
+  expect(await webBillingRequest(apply, reply(done))).toEqual(done);
+  for (const value of [{ ...decision, previousMaximumMicros: 12_000_000 }, { ...decision, previousMaximumMicros: 2_000_001 },
+    { ...decision, maximumMicros: 21_000_000 }, { ...decision, periodEnd: "2027-02-30T00:00:00Z" },
+    { ...decision, organization: "private" }, { ...decision, review: "" }, done,
+  ]) await expect(webBillingRequest(command, reply(value))).rejects.toMatchObject({ code: "invalid_response" });
+  await expect(webBillingRequest(apply, reply(decision))).rejects.toMatchObject({ code: "invalid_response" });
+  await expect(webBillingRequest(undefined, reply(decision))).rejects.toMatchObject({ code: "invalid_response" });
+  await expect(webBillingRequest(apply, reply({ ...done, action: "approve" }))).rejects.toMatchObject({ code: "invalid_response" });
+});
+
 test("Web quote cap is whole cents and finite", () => {
   expect(webBillingCapMicros("12")).toBe(12_000_000);
   expect(webBillingCapMicros("12.34")).toBe(12_340_000);

@@ -14,6 +14,8 @@ export type WebBillingCommand =
   | { kind: "cancel"; requestId: string; service: Service; review: string }
   | { kind: "payment"; requestId: string }
   | { kind: "payment-confirm"; requestId: string }
+  | { kind: "cap-review"; maximumMicros: number }
+  | { kind: "cap-apply"; maximumMicros: number; review: string }
   | { kind: "payment-review"; setupRequestId: string | null }
   | { kind: "payment-apply"; setupRequestId: string | null; review: string }
   | { kind: "resume-options" }
@@ -37,6 +39,8 @@ const requestId = (value: unknown): value is string =>
 const setupRequestId = (value: unknown): value is string | null => value === null || requestId(value);
 const service = (value: unknown): value is Service => value === "management" || value === "runtime";
 const micros = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const positiveCents = (value: unknown): value is number =>
+  micros(value) && value > 0 && value % 10_000 === 0;
 const money = (value: unknown): value is string => typeof value === "string" && /^(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,8})?$/u.test(value);
 const date = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/u.test(value) && Number.isFinite(Date.parse(value));
 const services = (value: unknown): value is Service[] => Array.isArray(value) && value.length > 0 && value.length <= 2 && value.every(service) && [...value].sort().join() === value.join() && new Set(value).size === value.length;
@@ -55,6 +59,11 @@ function command(value: unknown): WebBillingCommand | undefined {
       ? { kind: "payment", requestId: value.requestId } : undefined;
     case "payment-confirm": return keys(value, ["kind", "requestId"]) && requestId(value.requestId)
       ? { kind: "payment-confirm", requestId: value.requestId } : undefined;
+    case "cap-review": return keys(value, ["kind", "maximumMicros"]) && positiveCents(value.maximumMicros)
+      ? { kind: "cap-review", maximumMicros: value.maximumMicros } : undefined;
+    case "cap-apply": return keys(value, ["kind", "maximumMicros", "review"]) &&
+      positiveCents(value.maximumMicros) && opaque(value.review)
+      ? { kind: "cap-apply", maximumMicros: value.maximumMicros, review: value.review } : undefined;
     case "payment-review": return keys(value, ["kind", "setupRequestId"]) && setupRequestId(value.setupRequestId)
       ? { kind: "payment-review", setupRequestId: value.setupRequestId } : undefined;
     case "payment-apply": return keys(value, ["kind", "setupRequestId", "review"]) && setupRequestId(value.setupRequestId) && opaque(value.review)
@@ -77,7 +86,17 @@ function safeBreakdown(value: unknown): boolean {
 }
 
 function safePlan(value: unknown): boolean {
-  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown", "previewRates", "runtimeCap"])) return false;
+  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown", "previewRates", "runtimeCap", "capChange"])) return false;
+  if (value.capChange !== undefined) {
+    const change = value.capChange;
+    if (!object(change) || !keys(change, ["minimumMicros", "maximumMicros"]) ||
+      !positiveCents(value.maximumMicros) || !positiveCents(value.baseMicros) ||
+      !positiveCents(change.minimumMicros) || change.minimumMicros < value.baseMicros ||
+      (change.maximumMicros !== null && (!positiveCents(change.maximumMicros) ||
+        change.maximumMicros < change.minimumMicros)) ||
+      !date(value.periodEnd) || !object(value.active) || value.active.runtime !== false ||
+      (value.state !== "current" && value.state !== "stopped")) return false;
+  }
   if (value.runtimeCap !== undefined) {
     const range = value.runtimeCap;
     if (!object(range) || !keys(range, ["minimumMicros", "maximumMicros"]) ||
@@ -119,7 +138,12 @@ function safeReply(value: unknown, requested: WebBillingCommand, accountOrigin: 
   if (!object(value)) return false;
   if (value.kind === "state") return requested.kind === "state" && keys(value, ["kind", "plan"]) && safePlan(value.plan);
   if (value.kind === "quote") return requested.kind === "quote" && keys(value, ["kind", "quote"]) && safeQuote(value.quote);
-  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm", "payment-apply"].includes(requested.kind) && keys(value, ["kind", "action"]) && value.action === requested.kind;
+  if (value.kind === "cap-review") return requested.kind === value.kind &&
+    keys(value, ["kind", "review", "previousMaximumMicros", "maximumMicros", "periodEnd"]) &&
+    opaque(value.review) && positiveCents(value.previousMaximumMicros) &&
+    value.maximumMicros === requested.maximumMicros && value.previousMaximumMicros !== value.maximumMicros &&
+    date(value.periodEnd);
+  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm", "payment-apply", "cap-apply"].includes(requested.kind) && keys(value, ["kind", "action"]) && value.action === requested.kind;
   if (value.kind === "payment-review") return requested.kind === "payment-review" && keys(value, ["kind", "review", "charge"]) && opaque(value.review) &&
     (value.charge === null
       ? requested.setupRequestId !== null

@@ -7,6 +7,7 @@ import {
   WebBillingError, recordedBillingShare, recordedBillingTotal, webBillingCapInput, webBillingCapMicros, webBillingMoney,
   webBillingPaymentUrl, webBillingRequest, webBillingRequestId,
   type WebBillingPlan, type WebBillingQuote, type WebBillingRate, type WebBillingService, type WebPaymentReview,
+  type WebCapReview,
 } from "../../../lib/web-billing.ts";
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import "./WebBillingPanel.css";
@@ -118,7 +119,7 @@ function errorKey(error: unknown): string {
 }
 
 /** Shared amounts, without checkout controls or service links. */
-function BillingTotals(props: { usage: WebBillingUsage }) {
+function BillingTotals(props: { usage: WebBillingUsage; canChangeCap?: boolean; onCapChange?: () => void; capChangeBusy?: boolean }) {
   const share = () => recordedBillingShare(props.usage);
   return (
     <>
@@ -129,6 +130,11 @@ function BillingTotals(props: { usage: WebBillingUsage }) {
       <div class="web-billing-cap-current">
         <span>{t("billing.web.cap")}</span>
         <strong>{props.usage.maximumMicros === null ? t("billing.web.notSet") : formatUsdMicros(props.usage.maximumMicros)}</strong>
+        <Show when={props.canChangeCap}>
+          <button type="button" class="web-billing-text-button web-billing-cap-edit"
+            disabled={props.capChangeBusy} aria-label={t("billing.web.changeCapAccessible")}
+            onClick={props.onCapChange}>{t("billing.web.changeCapShort")}</button>
+        </Show>
       </div>
       <Show when={share() !== undefined}>
         <div class="web-billing-meter" aria-hidden="true">
@@ -140,6 +146,10 @@ function BillingTotals(props: { usage: WebBillingUsage }) {
       )}</Show>
     </>
   );
+}
+
+function capInputValue(micros: number): string {
+  return webBillingCapInput(micros).replace(/(\.\d*?[1-9])0+$/u, "$1").replace(/\.0+$/u, "");
 }
 
 /** The store app never mounts checkout or processes a payment return. */
@@ -230,6 +240,12 @@ export default function WebBillingPanel(props: {
   const [changingCard, setChangingCard] = createSignal(false);
   const [paymentReview, setPaymentReview] = createSignal<WebPaymentReview & { setupRequestId: string | null }>();
   const [cardUpdated, setCardUpdated] = createSignal(false);
+  const [capEditorOpen, setCapEditorOpen] = createSignal(false);
+  const [capDraft, setCapDraft] = createSignal("");
+  const [capReview, setCapReview] = createSignal<WebCapReview>();
+  const [capChanged, setCapChanged] = createSignal(false);
+  const canEditCap = () => !!plan()?.capChange && !quote() && !paymentReview() &&
+    !cancelChoice() && !changingCard() && !paymentPendingId() && !capEditorOpen();
   const stillCurrent = currentSessionCheck();
   let alive = true;
   let resumeReadId = 0;
@@ -331,7 +347,10 @@ export default function WebBillingPanel(props: {
       if (!alive || !stillCurrent()) return false;
       if (reply.kind !== "state") throw new WebBillingError(503, "invalid_response");
       setPlan(reply.plan);
+      if (!reply.plan.capChange) setCapEditorOpen(false);
       setPaymentReview(undefined);
+      setCapReview(undefined);
+      setCapChanged(false);
       setQuote(undefined);
       setCancelChoice(undefined);
       if (reply.plan.state !== "pending") settlementReads = 0;
@@ -354,10 +373,12 @@ export default function WebBillingPanel(props: {
       if (!alive || !stillCurrent()) return false;
       if (reason instanceof WebBillingError && reason.status === 404) {
         setAbsent(true);
+        setCapReview(undefined);
         props.onAvailability?.(false);
       } else {
         setPlan(undefined);
         setQuote(undefined);
+        setCapReview(undefined);
         setResumeOptions(undefined);
         setError(errorKey(reason));
       }
@@ -371,6 +392,107 @@ export default function WebBillingPanel(props: {
     setError(undefined);
     settlementReads = 0;
     void readState(!plan());
+  }
+
+  function openCapEditor() {
+    const current = plan();
+    if (!canEditCap() || !current?.capChange || current.maximumMicros === null || busy() || loading()) return;
+    setCapDraft(capInputValue(current.maximumMicros));
+    setCapReview(undefined);
+    setCapChanged(false);
+    setError(undefined);
+    setCapEditorOpen(true);
+  }
+
+  function cancelCapEditor() {
+    setCapEditorOpen(false);
+    setCapReview(undefined);
+    setError(undefined);
+  }
+
+  const capChangeRange = () => {
+    const available = plan()?.capChange;
+    if (!available) return;
+    const hosting = runtimeCap();
+    if (!hosting) return available;
+    // Keep a pending hosting selection usable after changing a limit.
+    return {
+      minimumMicros: Math.max(available.minimumMicros, hosting.minimumMicros),
+      maximumMicros: Math.min(available.maximumMicros ?? hosting.maximumMicros, hosting.maximumMicros),
+    };
+  };
+  const parsedCapDraft = () => webBillingCapMicros(capDraft());
+  const validCapChange = () => {
+    const current = plan();
+    const cap = parsedCapDraft();
+    const range = capChangeRange();
+    return !!current && !!range && cap !== undefined && cap !== current.maximumMicros &&
+      cap >= range.minimumMicros && (range.maximumMicros === null || cap <= range.maximumMicros);
+  };
+
+  async function reviewCapChange() {
+    const current = plan();
+    const maximumMicros = parsedCapDraft();
+    if (busy() || !alive || !stillCurrent() || !current?.capChange || current.maximumMicros === null ||
+      maximumMicros === undefined || !validCapChange()) return;
+    setBusy(true);
+    setError(undefined);
+    setCapReview(undefined);
+    try {
+      const reply = await webBillingRequest({ kind: "cap-review", maximumMicros });
+      if (!alive || !stillCurrent()) return;
+      if (reply.kind !== "cap-review" || reply.previousMaximumMicros !== current.maximumMicros ||
+        reply.maximumMicros !== maximumMicros || reply.periodEnd !== current.periodEnd ||
+        typeof reply.review !== "string" || !reply.review) {
+        throw new WebBillingError(409, "changed");
+      }
+      setCapReview(reply);
+    } catch (reason) {
+      if (alive) {
+        setError(errorKey(reason));
+        // A stale or uncertain review is never retried. Return to the current
+        // authoritative cap before allowing another review.
+        await readState(false);
+      }
+    } finally {
+      if (alive) setBusy(false);
+    }
+  }
+
+  async function applyCapChange() {
+    const review = capReview();
+    const current = plan();
+    if (busy() || !alive || !stillCurrent() || !review || !current?.capChange ||
+      current.maximumMicros !== review.previousMaximumMicros || parsedCapDraft() !== review.maximumMicros ||
+      current.periodEnd !== review.periodEnd) return;
+    setBusy(true);
+    setError(undefined);
+    setCapChanged(false);
+    try {
+      const reply = await webBillingRequest({
+        kind: "cap-apply", maximumMicros: review.maximumMicros, review: review.review,
+      });
+      if (reply.kind !== "accepted" || reply.action !== "cap-apply") {
+        throw new WebBillingError(503, "invalid_response");
+      }
+    } catch (reason) {
+      if (alive) setError(errorKey(reason));
+    } finally {
+      if (alive && stillCurrent()) {
+        // A lost response can follow a successful change. Confirm only from
+        // fresh state; never submit the review again automatically.
+        const refreshed = await readState(false);
+        if (refreshed && plan()?.maximumMicros === review.maximumMicros) {
+          setError(undefined);
+          setCapChanged(true);
+          setCapEditorOpen(false);
+        } else if (refreshed) {
+          setError("billing.web.error.changed");
+          setCapReview(undefined);
+        }
+        setBusy(false);
+      }
+    }
   }
 
   function toggle(service: WebBillingService) {
@@ -550,7 +672,7 @@ export default function WebBillingPanel(props: {
               <Show when={current().sandbox}> · {t("billing.web.sandbox")}</Show>
             </span>
           )}</Show>
-          <Show when={plan() && !isNew(plan()!) && !quote() && !cancelChoice() && !paymentReview()}>
+          <Show when={plan() && !isNew(plan()!) && !quote() && !cancelChoice() && !paymentReview() && !capEditorOpen()}>
             <button type="button" class="web-billing-refresh" disabled={busy() || loading()}
               title={t("billing.web.refresh")} aria-label={t("billing.web.refresh")}
               onClick={refresh}>
@@ -566,7 +688,9 @@ export default function WebBillingPanel(props: {
           <>
             <Show when={!quote() && !isNew(current())}>
               <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
-                <BillingTotals usage={current()} />
+                <BillingTotals usage={current()} capChangeBusy={busy() || loading()}
+                  canChangeCap={canEditCap() && validCap()}
+                  onCapChange={openCapEditor} />
                 <Show when={current().breakdown || current().basePaidMicros > 0 || current().usage !== "0"}>
                   <details class="web-billing-breakdown">
                     <summary>{t("billing.web.breakdown")}<ChevronDown size={17} aria-hidden="true" /></summary>
@@ -609,6 +733,60 @@ export default function WebBillingPanel(props: {
                   </details>
                 </Show>
               </div>
+            </Show>
+            <Show when={capChanged()}>
+              <p class="web-billing-muted" role="status">{t("billing.web.capChanged")}</p>
+            </Show>
+            <Show when={capEditorOpen() && current().capChange && current().maximumMicros !== null}>
+              <section class="web-billing-cap-editor" aria-label={t("billing.web.capReviewTitle")} data-testid="web-billing-cap-editor">
+                <h3 tabindex="-1" ref={node => queueMicrotask(() => { if (node.isConnected) node.focus(); })}>
+                  {t("billing.web.capReviewTitle")}
+                </h3>
+                <Show when={capReview()} fallback={<>
+                  <Show when={capChangeRange()}>{range => (
+                    <p class="web-billing-muted" id="web-billing-cap-change-range">
+                      {range().maximumMicros === null
+                        ? t("billing.web.capChangeMinimum", { minimum: formatUsdMicros(range().minimumMicros) })
+                        : t("billing.web.capChangeRange", {
+                          minimum: formatUsdMicros(range().minimumMicros), maximum: formatUsdMicros(range().maximumMicros!),
+                        })}
+                    </p>
+                  )}</Show>
+                  <label class="web-billing-cap" for="web-billing-cap-change">
+                    <span>{t("billing.web.capChangeInput")}</span>
+                    <span><b>$</b><input id="web-billing-cap-change" type="text" inputmode="decimal"
+                      autocomplete="off" value={capDraft()} disabled={busy() || loading()}
+                      onInput={event => { setCapDraft(event.currentTarget.value); setCapReview(undefined); setCapChanged(false); }}
+                      aria-invalid={!!capDraft() && parsedCapDraft() !== current().maximumMicros && !validCapChange()}
+                      aria-describedby="web-billing-cap-change-range web-billing-cap-change-help" /></span>
+                  </label>
+                  <p id="web-billing-cap-change-help" class="web-billing-muted" classList={{
+                    "web-billing-error": !!capDraft() && parsedCapDraft() !== current().maximumMicros && !validCapChange(),
+                  }}>{t("billing.web.capChangeHelp")}</p>
+                </>}>{review => <>
+                  <div class="web-billing-cap-delta">
+                    <div><span>{t("billing.web.currentAmount")}</span><strong>{formatUsdMicros(review().previousMaximumMicros)}</strong></div>
+                    <span aria-hidden="true">→</span>
+                    <div><span>{t("billing.web.newAmount")}</span><strong>{formatUsdMicros(review().maximumMicros)}</strong></div>
+                  </div>
+                  <dl class="web-billing-cap-totals">
+                    <div><dt>{t("billing.web.projected")}</dt><dd>{recorded()?.exact ?? t("billing.web.unknown")}</dd></div>
+                    <div><dt>{t("billing.web.heldSeparately")}</dt><dd>{money(current().reserved)}</dd></div>
+                  </dl>
+                  <p class="web-billing-muted">{t("billing.web.capChangeEffect")}</p>
+                </>}</Show>
+                <div class="web-billing-actions">
+                  <button type="button" class="tg-btn tg-btn-secondary" disabled={busy() || loading()}
+                    onClick={cancelCapEditor}>{t("billing.web.stopEditing")}</button>
+                  <Show when={capReview()} fallback={
+                    <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || loading() || !validCapChange()}
+                      onClick={() => void reviewCapChange()}>{busy() ? t("billing.web.submitting") : t("billing.web.reviewCapChange")}</button>
+                  }>
+                    <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || loading() || !validCapChange()}
+                      onClick={() => void applyCapChange()}>{busy() ? t("billing.web.submitting") : t("billing.web.applyCapChange")}</button>
+                  </Show>
+                </div>
+              </section>
             </Show>
             <Show when={!quote() && isNew(current())}>
               <div class="web-billing-intro">
@@ -689,7 +867,7 @@ export default function WebBillingPanel(props: {
                 </div>
               </div>
             </Show>
-            <Show when={!quote() && !paymentReview() && (current().active.management || current().active.runtime)}>
+            <Show when={!capEditorOpen() && !quote() && !paymentReview() && (current().active.management || current().active.runtime)}>
               <details class="web-billing-details">
                 <summary>{t("billing.web.activeServices")}<ChevronDown size={17} aria-hidden="true" /></summary>
                 <div class="web-billing-services">
@@ -725,7 +903,7 @@ export default function WebBillingPanel(props: {
               </div>
             )}</Show>
             <Show when={quote()} fallback={
-              <Show when={current().available.length > 0 && !paymentReview() && !cancelChoice()}>
+              <Show when={current().available.length > 0 && !paymentReview() && !cancelChoice() && !capEditorOpen()}>
                 <div class="web-billing-order">
                   <h3>{t("billing.web.startTitle")}</h3>
                   <div class="web-billing-choices">
@@ -745,8 +923,15 @@ export default function WebBillingPanel(props: {
                       amount: formatUsdMicros(current().maximumMicros ?? 0),
                     })}</p>
                     <Show when={!validCap()}>
-                      <p class="web-billing-error" role="alert">{rangeHint()} {t("billing.web.existingCapUnavailable")}</p>
-                      <a href="/connections" class="web-billing-text-button">{t("billing.providerUsage.openConnections")}</a>
+                      <Show when={canEditCap() && capChangeRange()!.minimumMicros <= (capChangeRange()!.maximumMicros ?? Infinity)}
+                        fallback={<>
+                          <p class="web-billing-error" role="alert">{rangeHint()} {t("billing.web.existingCapUnavailable")}</p>
+                          <a href="/connections" class="web-billing-text-button">{t("billing.providerUsage.openConnections")}</a>
+                        </>}>
+                        <p class="web-billing-muted">{rangeHint()}</p>
+                        <button type="button" class="web-billing-text-button" disabled={busy() || loading()}
+                          onClick={openCapEditor}>{t("billing.web.changeCapAccessible")}</button>
+                      </Show>
                     </Show>
                   </>}>
                     <label class="web-billing-cap">

@@ -94,6 +94,55 @@ test("usage mode and known webviews fail closed before authentication or private
   expect(f.calls).toHaveLength(0);
 });
 
+test("monthly limit review has one exact owner and never accepts change fields from a viewer", async () => {
+  const f = fixture();
+  const reply = (data: unknown) => ({ ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async (input: unknown) => {
+    f.calls.push(input);
+    return Response.json(data, { headers: { "cache-control": "no-store" } });
+  } } });
+  const change = { kind: "cap-review", maximumMicros: 12_000_000 };
+  const apply = { ...change, kind: "cap-apply", review: "signed_limit" };
+  const reviewed = { ...change, previousMaximumMicros: 2_000_000, periodEnd: "2027-02-01T00:00:00.000Z",
+    review: apply.review };
+  const accepted = { kind: "accepted", action: "cap-apply" };
+  for (const invalid of [
+    { ...change, maximumMicros: 2_000_001 }, { ...change, maximumMicros: "12000000" },
+    { ...apply, review: "" }, { ...apply, previousMaximumMicros: 0 }, { ...apply, actor: "other" },
+    { ...change, maximumMicros: 0 }, { ...apply, maximumMicros: -2_000_000 },
+  ]) {
+    expect((await handlePlatformWebBillingRequest(f.post(invalid), reply(accepted), f.authenticate)).status).toBe(400);
+  }
+  for (const headers of [
+    { "x-takosumi-billing": "usage" }, { "user-agent": "App WebView" },
+    { authorization: "Bearer viewer" }, { "sec-fetch-site": "cross-site" },
+  ]) {
+    expect((await handlePlatformWebBillingRequest(f.post(apply, headers), reply(accepted), f.authenticate)).status).toBe(401);
+  }
+  expect(f.calls).toHaveLength(0);
+  expect(await (await handlePlatformWebBillingRequest(f.post(change), reply(reviewed), f.authenticate)).json())
+    .toEqual(reviewed);
+  expect(await (await handlePlatformWebBillingRequest(f.post(apply), reply(accepted), f.authenticate)).json())
+    .toEqual(accepted);
+  expect(f.calls).toEqual([change, apply].map(command => ({
+    v: 1, subject: "tsub_current", sid: "grant_current", command,
+  })));
+  for (const bad of [
+    accepted, { ...reviewed, previousMaximumMicros: change.maximumMicros },
+    { ...reviewed, maximumMicros: 13_000_000 }, { ...reviewed, periodEnd: "tomorrow" },
+    { ...reviewed, sessionId: "must_not_reach_browser" },
+  ]) expect((await handlePlatformWebBillingRequest(f.post(change), reply(bad), f.authenticate)).status).toBe(503);
+  const current = { ...plan, maximumMicros: 2_000_000, state: "current", basePaidMicros: 2_000_000,
+    active: { management: true, runtime: false }, periodEnd: reviewed.periodEnd,
+    capChange: { minimumMicros: 2_000_000, maximumMicros: null } };
+  const read = (item: object) => handlePlatformWebBillingRequest(f.get(), reply({ kind: "state", plan: item }), f.authenticate);
+  expect((await read(current)).status).toBe(200);
+  for (const item of [{ ...current, state: "pending" }, { ...current, active: { management: true, runtime: true } },
+    { ...current, capChange: { minimumMicros: 1_000_000, maximumMicros: null } },
+    { ...current, capChange: { minimumMicros: 2_000_000, maximumMicros: 2_000_001 } },
+    { ...current, capChange: { ...current.capChange, review: "private" } },
+  ]) expect((await read(item)).status).toBe(503);
+});
+
 test("dashboard billing is discoverable only on a matched first-party RP with the private binding", async () => {
   const f = fixture();
   const read = async (env: CloudflareWorkerEnv) => {

@@ -426,6 +426,123 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands).toEqual(["quote"]);
     });
 
+    test("an execution-only customer can change the limit before adding hosting without buying automatically", async ({ page }) => {
+      await discovery(page);
+      await phone(page, iphoneBrowser);
+      const calls: Record<string, unknown>[] = [];
+      let maximumMicros = 2_000_000;
+      const periodEnd = "2027-02-01T00:00:00.000Z";
+      let reads = 0;
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", async route => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          reads++;
+          return route.fulfill({ json: { kind: "state", plan: plan({
+            state: "current", maximumMicros, periodEnd, basePaidMicros: 2_000_000, projected: "2",
+            active: { management: true, runtime: false }, available: ["runtime"], canRegisterPayment: true,
+            cancelReviews: { management: "cancel_execution" }, capChange: { minimumMicros: 2_000_000, maximumMicros: null },
+            runtimeCap: { minimumMicros: 3_000_000, maximumMicros: 1_002_000_000 },
+          }) } });
+        }
+        const command = request.postDataJSON();
+        calls.push(command);
+        if (command.kind === "cap-review") return route.fulfill({ json: {
+          ...command, previousMaximumMicros: maximumMicros, periodEnd, review: "grant_cap_once",
+        } });
+        if (command.kind === "cap-apply" && command.review === "grant_cap_once") {
+          maximumMicros = command.maximumMicros;
+          // The provider already applied it. Force a read-back, never a second write.
+          return route.abort("failed");
+        }
+        return route.fulfill({ status: 409 });
+      });
+      await page.goto("/account/usage?intent=runtime");
+      const panel = page.getByTestId("web-billing");
+      const change = panel.getByRole("button", { name: "月間上限を変更", exact: true });
+      await expect(panel.getByRole("button", { name: "料金を確認" })).toBeDisabled();
+      await expect(panel.getByRole("link", { name: "接続先を開く" })).toHaveCount(0);
+      await change.click();
+      const editor = panel.getByTestId("web-billing-cap-editor");
+      const amount = editor.getByLabel("新しい月間上限（USD）");
+      const review = editor.getByRole("button", { name: "変更内容を確認" });
+      await expect(amount).toHaveValue("2");
+      await expect(review).toBeDisabled();
+      await expect(panel.getByText("支払い方法・契約・解約")).toHaveCount(0);
+      for (const invalid of ["2.99", "1e3", "1002.01", "3.999"]) {
+        await amount.fill(invalid);
+        await expect(review).toBeDisabled();
+      }
+      await amount.fill("12");
+      await expect(review).toBeEnabled();
+      await editor.getByRole("button", { name: "やめる" }).click();
+      expect(calls).toEqual([]);
+      await change.click();
+      await amount.fill("12");
+      await review.click();
+      await expect(editor.getByText("$12.00", { exact: true })).toBeVisible();
+      await expect(editor.getByText("今期の利用額")).toBeVisible();
+      await expect(editor.getByText("別途確保中")).toBeVisible();
+      await expect(editor.getByText("上限の変更だけで課金や実行は始まりません。", { exact: false })).toBeVisible();
+      expect(calls).toEqual([{ kind: "cap-review", maximumMicros: 12_000_000 }]);
+      const shots = process.env.TAKOSUMI_WEB_BILLING_SHOTS_DIR;
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        await page.screenshot({ path: join(shots, "web-limit-390.png") });
+      }
+      await page.setViewportSize({ width: 320, height: 680 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await editor.getByRole("button", { name: "上限を変更", exact: true }).click();
+      await expect(panel.getByText("月間上限を変更しました。")).toBeVisible();
+      await expect(editor).toHaveCount(0);
+      await expect(panel.getByRole("checkbox", { name: "アプリの稼働" })).toBeChecked();
+      await expect(panel.getByRole("button", { name: "料金を確認" })).toBeEnabled();
+      await expect(panel.getByText("$12.00", { exact: true })).toBeVisible();
+      expect(reads).toBe(2);
+      expect(calls).toEqual([
+        { kind: "cap-review", maximumMicros: 12_000_000 },
+        { kind: "cap-apply", maximumMicros: 12_000_000, review: "grant_cap_once" },
+      ]);
+    });
+
+    test("a stale monthly limit review cannot change a different contract or leave the view stuck", async ({ page }) => {
+      await discovery(page);
+      const calls: string[] = [];
+      let hosting = false;
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", async route => {
+        const request = route.request();
+        if (request.method() === "GET") return route.fulfill({ json: { kind: "state", plan: plan({
+          state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+          active: { management: true, runtime: hosting }, available: hosting ? [] : ["runtime"],
+          usage: "0.10000001", reserved: "0.3", projected: "2.40000001",
+          ...(hosting ? {} : { capChange: { minimumMicros: 2_410_000, maximumMicros: null } }),
+        }) } });
+        const command = request.postDataJSON();
+        calls.push(command.kind);
+        if (command.kind === "resume-options")
+          return route.fulfill({ json: { kind: "resume-options", handoff: null, items: [] } });
+        hosting = true;
+        return route.fulfill({ json: {
+          kind: "cap-review", maximumMicros: 2_410_000, previousMaximumMicros: 12_000_000,
+          periodEnd: "2027-02-01T00:00:00.000Z", review: "wrong_period",
+        } });
+      });
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      const change = panel.getByRole("button", { name: "月間上限を変更" });
+      await change.click();
+      const editor = panel.getByTestId("web-billing-cap-editor");
+      const input = editor.getByLabel("新しい月間上限（USD）");
+      await input.fill("2.40");
+      await expect(editor.getByRole("button", { name: "変更内容を確認" })).toBeDisabled();
+      await input.fill("2.41");
+      await editor.getByRole("button", { name: "変更内容を確認" }).click();
+      await expect(panel.getByText("状態が変わりました。", { exact: false })).toBeVisible();
+      await expect(editor).toHaveCount(0);
+      await expect(change).toHaveCount(0);
+      await expect(panel.getByText("支払い方法・契約・解約")).toBeVisible();
+      await expect.poll(() => calls).toEqual(["cap-review", "resume-options"]);
+    });
+
     test("iPhone Safari shows the quoted renewal, all rates and the shared base fee before accepting", async ({ page }) => {
       await phone(page, iphoneBrowser);
       await discovery(page);

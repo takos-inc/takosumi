@@ -7,6 +7,8 @@ export type WebBillingRate = { service: WebBillingService; label: string; unit: 
 export type WebBillingPlan = {
   /** Combined limit, including the base fee, when the Host runs an app. */
   runtimeCap?: { minimumMicros: number; maximumMicros: number };
+  /** Offered explicitly by the Account for an amendable agreement. */
+  capChange?: { minimumMicros: number; maximumMicros: number | null };
   previewRates?: WebBillingRate[];
   checkoutOrigin?: string;
   sandbox: boolean; state: WebBillingStatus; baseMicros: number; thresholdMicros: number;
@@ -32,16 +34,21 @@ export type WebBillingQuote = {
   cardMinimumMicros: number; basePaid: boolean; priceVersion: string;
   rates: WebBillingRate[];
 };
+export type WebCapReview = {
+  kind: "cap-review"; review: string;
+  previousMaximumMicros: number; maximumMicros: number; periodEnd: string;
+};
 export type WebPaymentReview = {
   kind: "payment-review";
   review: string;
   charge: { kind: "activation" | "threshold" | "renewal" | "final"; amount: string } | null;
 };
 export type WebBillingReply =
+  | WebCapReview
   | WebPaymentReview
   | { kind: "state"; plan: WebBillingPlan }
   | { kind: "quote"; quote: WebBillingQuote }
-  | { kind: "accepted"; action: "approve" | "cancel" | "resume" | "payment-confirm" | "payment-apply" }
+  | { kind: "accepted"; action: "approve" | "cancel" | "resume" | "payment-confirm" | "payment-apply" | "cap-apply" }
   | { kind: "payment"; url: string }
   | { kind: "resume-options"; handoff: string | null; items: { name: string; hostname: string; resources: number; review: string }[] };
 export type WebBillingCommand =
@@ -50,6 +57,8 @@ export type WebBillingCommand =
   | { kind: "cancel"; requestId: string; service: WebBillingService; review: string }
   | { kind: "payment"; requestId: string }
   | { kind: "payment-confirm"; requestId: string }
+  | { kind: "cap-review"; maximumMicros: number }
+  | { kind: "cap-apply"; maximumMicros: number; review: string }
   | { kind: "payment-review"; setupRequestId: string | null }
   | { kind: "payment-apply"; setupRequestId: string | null; review: string }
   | { kind: "resume-options" }
@@ -117,6 +126,9 @@ function token(value: unknown): value is string {
 function micros(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
+function positiveCents(value: unknown): value is number {
+  return micros(value) && value > 0 && value % 10_000 === 0;
+}
 function decimal(value: unknown): value is string {
   return typeof value === "string" && webBillingMoney(value) !== undefined;
 }
@@ -131,6 +143,16 @@ function date(value: unknown): value is string {
 function validPlan(value: unknown): value is WebBillingPlan {
   if (!object(value) || !object(value.active) || !object(value.cancelReviews) ||
     !Array.isArray(value.available)) return false;
+  if (value.capChange !== undefined) {
+    const change = value.capChange;
+    if (!object(change) || Object.keys(change).length !== 2 || !positiveCents(value.maximumMicros) ||
+      !positiveCents(value.baseMicros) || !positiveCents(change.minimumMicros) ||
+      change.minimumMicros < value.baseMicros ||
+      (change.maximumMicros !== null && (!positiveCents(change.maximumMicros) ||
+        change.maximumMicros < change.minimumMicros)) ||
+      !canonicalIsoDate(value.periodEnd) || value.active.runtime !== false ||
+      (value.state !== "current" && value.state !== "stopped")) return false;
+  }
   const range = value.runtimeCap;
   if (range !== undefined && (!object(range) || Object.keys(range).length !== 2 ||
     !micros(value.baseMicros) || !micros(range.minimumMicros) || !micros(range.maximumMicros) ||
@@ -184,7 +206,11 @@ function validReply(value: unknown): value is WebBillingReply {
   if (!object(value)) return false;
   if (value.kind === "state") return validPlan(value.plan);
   if (value.kind === "quote") return validQuote(value.quote);
-  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm", "payment-apply"].includes(String(value.action));
+  if (value.kind === "cap-review") return Object.keys(value).length === 5 &&
+    token(value.review) && positiveCents(value.previousMaximumMicros) && positiveCents(value.maximumMicros) &&
+    value.previousMaximumMicros !== value.maximumMicros && canonicalIsoDate(value.periodEnd);
+  if (value.kind === "accepted") return Object.keys(value).length === 2 && typeof value.action === "string" &&
+    ["approve", "cancel", "resume", "payment-confirm", "payment-apply", "cap-apply"].includes(value.action);
   if (value.kind === "payment-review") {
     const charge = value.charge;
     return token(value.review) && Object.keys(value).length === 3 &&
@@ -261,6 +287,10 @@ export async function webBillingRequest(command?: WebBillingCommand, fetchImpl: 
     { "X-Takosumi-Billing": "1", ...(command ? { "Content-Type": "application/json" } : {}) }, command);
   const value: unknown = await response.json();
   if (!validReply(value) ||
+    (command?.kind === "cap-apply" && value.kind !== "accepted") ||
+    (command?.kind === "cap-review" && value.kind !== "cap-review") ||
+    (value.kind === "cap-review" && (command?.kind !== value.kind ||
+      value.maximumMicros !== command.maximumMicros)) ||
     (value.kind === "payment-review" && (command?.kind !== value.kind ||
       (value.charge === null && command.setupRequestId === null))) ||
     (value.kind === "accepted" && value.action !== command?.kind))
