@@ -9,6 +9,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
+import { applyLocale, locale } from "../../../../../../dashboard/src/i18n/runtime.ts";
+import { enConnectionUsage } from "../../../../../../dashboard/src/i18n/connection-usage/en.ts";
+import { jaConnectionUsage } from "../../../../../../dashboard/src/i18n/connection-usage/ja.ts";
 import { startTakoformV1DirectLogin } from "../../../../../../dashboard/src/lib/control-api-connections.ts";
 import {
   completeDirectLoginReconnect,
@@ -18,7 +21,10 @@ import {
   ProviderOAuthPopupError,
   reconnectErrorKey,
 } from "../../../../../../dashboard/src/lib/connection-oauth-popup.ts";
-import { connectionUsageInlineSummary } from "../../../../../../dashboard/src/lib/connection-usage-summary.ts";
+import {
+  budgetHeadline,
+  connectionUsageInlineSummary,
+} from "../../../../../../dashboard/src/lib/connection-usage-summary.ts";
 import { isUninstallReplacementReady } from "../../../../../../dashboard/src/lib/uninstall-replacement-ready.ts";
 import { isUninstallReplacementReady as reExportedReplacementReady } from "../../../../../../dashboard/src/lib/capsule-uninstall.ts";
 
@@ -399,6 +405,32 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(autoUsageIdx).toBeGreaterThan(openCheckIdx);
   });
 
+  test("Takoform resume action is a validated external owner link with its destination named", () => {
+    expect(usageBlockSource).toContain("safeTakoformResumeUrl(props.usage.resumeUrl)");
+    expect(usageBlockSource).toContain('from "takosumi-contract"');
+    expect(usageBlockSource).toContain('t("conn.usage.resumeApps", { host: resumeHost() ?? "" })');
+    expect(usageBlockSource).toContain('target="_blank" rel="noreferrer noopener"');
+    expect(usageBlockSource).toContain('props.usage.status !== "unsupported" || resumeHref()');
+    expect(jaConnectionUsage["conn.usage.resumeApps"]).toBe("停止中のアプリを確認（{host}）");
+    expect(enConnectionUsage["conn.usage.resumeApps"]).toBe("Review stopped apps on {host}");
+  });
+
+  test("sub-cent USD headroom is visibly marked below one cent in English and Japanese", () => {
+    const previous = locale();
+    const tinyBalance = {
+      status: "available" as const,
+      budgets: [{ asset: "USD", remaining: "0.004", limit: "10.00" }],
+    };
+    try {
+      applyLocale("en", en, false);
+      expect(connectionUsageInlineSummary(tinyBalance)).toContain("less than");
+      applyLocale("ja", ja, false);
+      expect(connectionUsageInlineSummary(tinyBalance)).toContain("未満");
+    } finally {
+      applyLocale(previous, previous === "ja" ? ja : en, false);
+    }
+  });
+
   test("ConnectionsTab passes readable provider fallbacks to providerConnectionDisplayName everywhere", () => {
     expect(source).not.toContain("providerConnectionDisplayName(connection) ||");
     expect(source).not.toContain("providerConnectionDisplayName(connection()) ||");
@@ -663,7 +695,7 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).not.toContain("pollTakoformV1DirectLogin");
     expect(source).toContain("<Show when={rowDetailsMounted()}>");
     expect(source).toContain("<RowDetailsLoadError error={error} retry={retry} />");
-    expect(rowDetailsSource).toContain('<Show when={props.usageSummary?.status !== "unsupported" ? props.usageSummary : undefined}>');
+    expect(rowDetailsSource).toContain('props.usageSummary?.status !== "unsupported" || props.usageSummary.resumeUrl');
     expect(rowDetailsSource).toContain("<UsageBlockLoadError error={error} retry={retry} />");
     expect(rowDetailsSource).toContain("if (!unrequested && !staleAsset) throw props.error;");
     expect(source).toContain("onPointerEnter={preloadRowDetails}");
@@ -683,6 +715,55 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
       status: "available",
       budgets: [{ asset: "USD", remaining: "12.50", limit: "25.00" }],
     })).toContain("$12.50");
+    const usdInline = connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "9.95453429", limit: "10.00" }],
+    });
+    expect(usdInline).toContain("9.95");
+    expect(usdInline).not.toContain("9.95453429");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "0.004", limit: "10.00" }],
+    })).toContain("0.01");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "9.00", limit: "10.00" }],
+    })).toContain("9.00");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "9.00", limit: "10.00" }],
+    })).not.toContain("9.01");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "9.0000001", limit: "10.00" }],
+    })).toContain("9.00");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "0", limit: "10.00" }],
+    })).toContain("0.00");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "0.0199", limit: "10.00" }],
+    })).toContain("0.01");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "-9.95453429", limit: "10.00" }],
+    })).toContain("9.95453429");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "EUR", remaining: "9.95453429", limit: "10.00" }],
+    })).toContain("9.95453429");
+    expect(budgetHeadline({ asset: "USD", remaining: "9.95453429", limit: "10.00" }))
+      .toContain("9.95453429");
+    expect(usageBlockSource).toContain("periodLabel(budget.periodStart, budget.periodEnd, true)");
+    expect(usageBlockSource).toContain("const datesDiffer = () =>");
+    expect(usageBlockSource).toContain("<Show when={dates() && datesDiffer()}>");
+    expect(jaConnectionUsage["conn.usage.period"]).toContain("集計期間");
+    expect(jaConnectionUsage["conn.usage.budgetPeriod"]).toContain("利用枠の期間");
+    expect(jaConnectionUsage["conn.usage.lessThan"]).toBe("{amount} 未満");
+    expect(enConnectionUsage["conn.usage.period"]).toContain("Reporting period");
+    expect(enConnectionUsage["conn.usage.budgetPeriod"]).toContain("Allowance period");
+    expect(enConnectionUsage["conn.usage.lessThan"]).toBe("less than {amount}");
 
     // 3. reconnectErrorKey maps both OAuth popup and Direct Login typed errors to localized keys.
     expect(reconnectErrorKey(new ProviderOAuthPopupError("cancelled"))).toBe("conn.oauth.cancelled");

@@ -786,6 +786,7 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
         account: empty("ja", "account"),
         usage: empty("ja", "usage"),
         "commercial-billing": empty("ja", "commercial-billing"),
+        "connection-usage": empty("ja", "connection-usage"),
         notifications: empty("ja", "notifications"),
         connections: makeLoader("ja", "connections", jaConnections),
         "run-errors": empty("ja", "run-errors"),
@@ -803,6 +804,7 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
         account: empty("en", "account"),
         usage: empty("en", "usage"),
         "commercial-billing": empty("en", "commercial-billing"),
+        "connection-usage": empty("en", "connection-usage"),
         notifications: empty("en", "notifications"),
         connections: makeLoader("en", "connections", enConnections),
         "run-errors": empty("en", "run-errors"),
@@ -847,6 +849,7 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
     expect(requested.filter((id) => id.startsWith("en:")).sort()).toEqual([
       "en:app-manage",
       "en:app-overview",
+      "en:connection-usage",
       "en:connections",
       "en:error-copy",
       "en:home",

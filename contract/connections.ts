@@ -7,6 +7,7 @@ import type {
 } from "./credential-recipes.ts";
 import type { SourceGitConnectionKind } from "./sources.ts";
 import { INTERNAL_V1_PREFIX } from "./api-surface.ts";
+import { assertHostNotBlocked } from "./reference/host-blocklist.ts";
 
 // INTERNAL deploy-control seam — Connections surface under `/internal/v1`
 // (reached in-process / by the account plane, NOT edge-public). Provider-owned
@@ -611,7 +612,66 @@ export interface ConnectionUsageSummary {
   readonly budgets?: readonly ConnectionUsageBudget[];
   readonly quotas?: readonly ConnectionUsageQuotaItem[];
   readonly manageUrl?: string;
+  /** A Host-owned, read-only link to review restarting stopped applications. */
+  readonly resumeUrl?: string;
   readonly reason?: string;
+}
+
+/**
+ * Validate the read-only Takoform Host application-resume reference shared by
+ * the provider driver, Vault projection and Web usage card. This is only a
+ * destination reference; callers must still rely on Host authentication and
+ * explicit service consent when the page is opened.
+ */
+export function safeTakoformResumeUrl(
+  value: unknown,
+  options: {
+    readonly trustedOrigin?: string;
+    readonly sensitiveValues?: readonly string[];
+  } = {},
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const raw = value;
+  const match =
+    /^https:\/\/([^/?#@:]+)\/account\/resume\/([A-Za-z0-9_-]{1,160}\.[A-Za-z0-9_-]{43})$/u.exec(raw);
+  if (!match || raw !== raw.trim() || /[\s\\]/u.test(raw) || raw.length > 512) {
+    return undefined;
+  }
+  if (
+    containsSecretLikeString(raw) ||
+    (options.sensitiveValues ?? []).some((secret) => secret.length >= 6 && raw.includes(secret))
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.pathname !== `/account/resume/${match[2]}` ||
+      parsed.toString() !== raw ||
+      (options.trustedOrigin !== undefined && parsed.origin !== options.trustedOrigin) ||
+      host.length === 0 ||
+      host.endsWith(".") ||
+      !host.includes(".") ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host.endsWith(".home.arpa")
+    ) {
+      return undefined;
+    }
+    assertHostNotBlocked(host, "Takoform resume URL");
+    return raw;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface ConnectionUsageResponse {

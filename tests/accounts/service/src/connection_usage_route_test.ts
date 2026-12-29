@@ -111,6 +111,11 @@ describe("GET /api/v1/connections/:id/usage", () => {
             currencies: [
               { asset: "USD", estimatedSpend: "0.40", availableBalance: "4.60" },
             ],
+          }, {
+            headers: {
+              "x-takoform-resume-url":
+                `https://host.example/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+            },
           });
         }
         if (url === "https://host.example/takoform/v1/allowances?status=active") {
@@ -169,12 +174,34 @@ describe("GET /api/v1/connections/:id/usage", () => {
     const rawBody = await okRes!.text();
     expect(rawBody).not.toContain(secretToken);
     const body = JSON.parse(rawBody) as {
-      usage: { status: string; budgets?: { asset: string; remaining?: string; limit?: string }[] };
+      usage: {
+        status: string;
+        budgets?: { asset: string; remaining?: string; limit?: string }[];
+        resumeUrl?: string;
+      };
     };
-    expect(body.usage.status).toBe("available");
+    expect(body.usage.status, JSON.stringify(body.usage)).toBe("available");
     expect(body.usage.budgets?.[0]?.asset).toBe("USD");
     expect(body.usage.budgets?.[0]?.remaining).toBe("4.60");
     expect(body.usage.budgets?.[0]?.limit).toBe("5.00");
+    expect(body.usage.resumeUrl).toBe(
+      `https://host.example/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+    );
+
+    for (const credential of ["oauth-access-token", "personal-access-token"] as const) {
+      const url = new URL(`https://app.example.test/api/v1/connections/${created.connection.id}/usage`);
+      const apiRead = await handleConnections({
+        request: new Request(url),
+        url,
+        operations,
+        store,
+        session: { subject: "tsub_usage_owner_1", credential },
+      }, ["connections", created.connection.id, "usage"], "GET");
+      expect(apiRead?.status).toBe(200);
+      const details = await apiRead!.json() as { usage: Record<string, unknown> };
+      expect(details.usage.status).toBe("available");
+      expect(details.usage).not.toHaveProperty("resumeUrl");
+    }
 
     // Non-owner receives non-disclosing 404.
     const bobRes = await callUsageRoute({
@@ -269,7 +296,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
   });
 
   test("vault strips secret echoes and internal/SSRF manageUrls from driver usage summaries", async () => {
-    const secretToken = "synthetic-leaked-secret-value-123456";
+    const secretToken = "A".repeat(32);
     for (const unsafeUrl of [
       "javascript:alert(1)",
       "https://localhost/billing",
@@ -296,6 +323,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
                 },
               ],
               manageUrl: unsafeUrl,
+              resumeUrl: `https://host.example/account/resume/${secretToken}.${"B".repeat(43)}`,
               reason: `token=${secretToken}`,
             };
           },
@@ -338,11 +366,17 @@ describe("GET /api/v1/connections/:id/usage", () => {
       const raw = await res!.text();
       expect(raw).not.toContain(secretToken);
       const parsed = JSON.parse(raw) as {
-        usage: { budgets?: { label?: string; remaining?: string }[]; manageUrl?: string; reason?: string };
+        usage: {
+          budgets?: { label?: string; remaining?: string }[];
+          manageUrl?: string;
+          resumeUrl?: string;
+          reason?: string;
+        };
       };
       expect(parsed.usage.budgets?.[0]?.remaining).toBe("10.00");
       expect(parsed.usage.budgets?.[0]?.label).toBeUndefined();
       expect(parsed.usage.manageUrl).toBeUndefined();
+      expect(parsed.usage.resumeUrl).toBeUndefined();
       expect(parsed.usage.reason).toBeUndefined();
     }
   });

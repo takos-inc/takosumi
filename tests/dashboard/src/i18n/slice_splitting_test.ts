@@ -25,6 +25,8 @@ import { enAppPhone } from "../../../../dashboard/src/i18n/app-phone/en.ts";
 import { jaAppPhone } from "../../../../dashboard/src/i18n/app-phone/ja.ts";
 import { enCommercialBilling } from "../../../../dashboard/src/i18n/commercial-billing/en.ts";
 import { jaCommercialBilling } from "../../../../dashboard/src/i18n/commercial-billing/ja.ts";
+import { enConnectionUsage } from "../../../../dashboard/src/i18n/connection-usage/en.ts";
+import { jaConnectionUsage } from "../../../../dashboard/src/i18n/connection-usage/ja.ts";
 import { enConnections } from "../../../../dashboard/src/i18n/connections/en.ts";
 import { jaConnections } from "../../../../dashboard/src/i18n/connections/ja.ts";
 import { enErrorCopy } from "../../../../dashboard/src/i18n/error-copy/en.ts";
@@ -75,6 +77,7 @@ const SLICES: Readonly<
   account: { ja: jaAccount, en: enAccount },
   usage: { ja: jaUsage, en: enUsage },
   "commercial-billing": { ja: jaCommercialBilling, en: enCommercialBilling },
+  "connection-usage": { ja: jaConnectionUsage, en: enConnectionUsage },
   notifications: { ja: jaNotifications, en: enNotifications },
   connections: { ja: jaConnections, en: enConnections },
   "run-errors": { ja: jaRunErrors, en: enRunErrors },
@@ -412,6 +415,7 @@ describe("i18n dictionary slice partitioning", () => {
       "commercial-billing",
       "notifications",
       "connections",
+      "connection-usage",
       "run-errors",
       "error-copy",
       "runs",
@@ -1011,6 +1015,7 @@ describe("browser i18n slice loader", () => {
         account: makeLoader("ja", "account"),
         usage: makeLoader("ja", "usage"),
         "commercial-billing": makeLoader("ja", "commercial-billing"),
+        "connection-usage": makeLoader("ja", "connection-usage"),
         notifications: makeLoader("ja", "notifications"),
         connections: makeLoader("ja", "connections"),
         "run-errors": makeLoader("ja", "run-errors"),
@@ -1028,6 +1033,7 @@ describe("browser i18n slice loader", () => {
         account: makeLoader("en", "account"),
         usage: makeLoader("en", "usage"),
         "commercial-billing": makeLoader("en", "commercial-billing"),
+        "connection-usage": makeLoader("en", "connection-usage"),
         notifications: makeLoader("en", "notifications"),
         connections: makeLoader("en", "connections"),
         "run-errors": makeLoader("en", "run-errors"),
@@ -1127,14 +1133,17 @@ describe("browser i18n slice loader", () => {
     expect(resolveInitialScope("/run-groups/rg_1")).toBe("runs");
     expect(SCOPE_SLICES.runs).toEqual(["home", "runs", "run-errors"]);
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
-    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage"]);
+    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage", "connection-usage"]);
     expect(SCOPE_SLICES["commercial-billing"]).toEqual([
       "home",
       "account",
       "usage",
       "commercial-billing",
+      "connection-usage",
     ]);
-    expect(SCOPE_SLICES.connections).toEqual(["home", "connections"]);
+    expect(SCOPE_SLICES.connections).toEqual(["home", "connections", "connection-usage"]);
+    expect(SCOPE_SLICES.home).toEqual(["home"]);
+    expect(SCOPE_SLICES.install).toEqual(["home", "install"]);
     expect(SCOPE_SLICES.errors).toEqual(["home", "run-errors", "error-copy"]);
     expect(SCOPE_SLICES["run-errors"]).toEqual(["home", "run-errors"]);
     expect(SCOPE_SLICES["error-copy"]).toEqual(["home", "run-errors", "error-copy"]);
@@ -1365,7 +1374,7 @@ describe("browser i18n slice loader", () => {
     expect(h.requested).not.toContain("ja:public");
   });
 
-  test("Wave 10C / Wave 12C / Wave 17D: cold /runs/:id loads home + runs + run-errors (skipping app/install/run-review/error-copy), /apps/:id & /new?... skip runs slice, and /account/usage loads commercial-billing lazily", async () => {
+  test("Wave 10C / Wave 12C / Wave 17D: route slices stay bounded and connection usage loads lazily where shown", async () => {
     // 1. Cold /runs/:id loads home + runs + run-errors (never app, install, run-review, or error-copy).
     const runsHarness = createHarness({ initialLocale: "ja", pathname: "/runs/run_1" });
     expect(await runsHarness.loader.initializeI18n()).toBe(true);
@@ -1432,11 +1441,38 @@ describe("browser i18n slice loader", () => {
       }
     }
 
-    // 2. Cold /account/usage and /account/billing preload home + account + usage (skipping commercial-billing).
+    // 2. Connection detail and account usage share their dedicated dictionary.
+    const connectionHarness = createHarness({ initialLocale: "ja", pathname: "/connections" });
+    expect(await connectionHarness.loader.initializeI18n()).toBe(true);
+    expect(connectionHarness.requested).toEqual([
+      "ja:home",
+      "ja:connections",
+      "ja:connection-usage",
+    ]);
+    expect(connectionHarness.getDictionary()["conn.usage.remainingOf"]).toBe(
+      ja["conn.usage.remainingOf"],
+    );
+
+    const homeHarness = createHarness({ initialLocale: "ja", pathname: "/" });
+    expect(await homeHarness.loader.initializeI18n()).toBe(true);
+    expect(homeHarness.requested).toEqual(["ja:home"]);
+    expect(homeHarness.getDictionary()["conn.usage.remainingOf"]).toBeUndefined();
+
+    const bareNewHarness = createHarness({ initialLocale: "ja", pathname: "/new" });
+    expect(await bareNewHarness.loader.initializeI18n()).toBe(true);
+    expect(bareNewHarness.requested).toEqual(["ja:home"]);
+    expect(bareNewHarness.getDictionary()["conn.usage.remainingOf"]).toBeUndefined();
+
+    // Cold account usage and billing preload the dedicated usage dictionary.
     for (const path of ["/account/usage", "/account/billing"]) {
       const coldUsage = createHarness({ initialLocale: "ja", pathname: path });
       expect(await coldUsage.loader.initializeI18n()).toBe(true);
-      expect(coldUsage.requested).toEqual(["ja:home", "ja:account", "ja:usage"]);
+      expect(coldUsage.requested).toEqual([
+        "ja:home",
+        "ja:account",
+        "ja:usage",
+        "ja:connection-usage",
+      ]);
       expect(coldUsage.getDictionary()["account.title"]).toBe(ja["account.title"]);
       expect(coldUsage.getDictionary()["billing.usage.title"]).toBe(
         ja["billing.usage.title"],
@@ -1447,6 +1483,7 @@ describe("browser i18n slice loader", () => {
         "ja:home",
         "ja:account",
         "ja:usage",
+        "ja:connection-usage",
         "ja:commercial-billing",
       ]);
       expect(coldUsage.getDictionary()["billing.commercial.credits.title"]).toBe(
@@ -1471,7 +1508,12 @@ describe("browser i18n slice loader", () => {
 
     accountHarness.setPath("/account/usage");
     await accountHarness.loader.ensurePageMessages("billing");
-    expect(accountHarness.requested).toEqual(["ja:home", "ja:account", "ja:usage"]);
+    expect(accountHarness.requested).toEqual([
+      "ja:home",
+      "ja:account",
+      "ja:usage",
+      "ja:connection-usage",
+    ]);
     expect(accountHarness.getDictionary()["billing.usage.title"]).toBe(
       ja["billing.usage.title"],
     );
@@ -1482,6 +1524,7 @@ describe("browser i18n slice loader", () => {
       "ja:home",
       "ja:account",
       "ja:usage",
+      "ja:connection-usage",
       "ja:commercial-billing",
     ]);
     expect(accountHarness.getDictionary()["billing.commercial.credits.title"]).toBe(
@@ -1492,6 +1535,7 @@ describe("browser i18n slice loader", () => {
     expect(accountHarness.requested.filter((x) => x.startsWith("en:")).sort()).toEqual([
       "en:account",
       "en:commercial-billing",
+      "en:connection-usage",
       "en:home",
       "en:usage",
     ]);

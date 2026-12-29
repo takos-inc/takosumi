@@ -25,6 +25,41 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
   test.describe("Connection provider usage recovery", () => {
     test.skip(mode !== "portable", "uses the read-only portable API fixture");
 
+    test("a stopped app review is read-only and keeps precise spend behind the summary", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const url = "https://host.example.com/account/resume/" + "A".repeat(24) + "." + "B".repeat(43);
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(request.method());
+        }
+      });
+      await page.route(
+        value => value.pathname === `/api/v1/connections/${CONNECTION.id}/usage`,
+        route => route.fulfill({ json: { usage: {
+          status: "available", provider: "takoform-v1", asOf: "2026-12-29T00:00:00Z",
+          periodStart: "2026-12-01T00:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
+          budgets: [{
+            asset: "USD", limit: "10.00", remaining: "9.95453429", spent: "0.04546571",
+            periodStart: "2026-12-27T12:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
+          }],
+          resumeUrl: url,
+        } } }),
+      );
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const row = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
+      await expect(row.getByTestId("conn-usage-inline")).toContainText("$9.95 of $10.00 remaining");
+      await row.locator("summary").click();
+      const usage = row.getByTestId("connection-usage-summary");
+      await expect(usage).toContainText("$9.95453429");
+      await expect(usage).toContainText("Reporting period");
+      await expect(usage).toContainText("Allowance period");
+      const link = usage.getByRole("link", { name: "Review stopped apps on host.example.com" });
+      await expect(link).toHaveAttribute("href", url);
+      await expect(link).toHaveAttribute("rel", /noreferrer/u);
+      expect(writes).toEqual([]);
+    });
+
     test("install return stays with the workspace that opened provider setup", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const target = "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fnotes.git&ref=main";

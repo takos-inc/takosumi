@@ -532,8 +532,8 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     expect(SCOPE_SLICES.home).toEqual(["home"]);
     expect(resolveInitialScope("/account")).toBe("account");
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
-    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage"]);
-    expect(SCOPE_SLICES.connections).toEqual(["home", "connections"]);
+    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage", "connection-usage"]);
+    expect(SCOPE_SLICES.connections).toEqual(["home", "connections", "connection-usage"]);
     expect(SCOPE_SLICES.app).toEqual(["home", "app-overview"]);
     expect(SCOPE_SLICES.runs).toContain("run-errors");
     expect(SCOPE_SLICES.runs).not.toContain("error-copy");

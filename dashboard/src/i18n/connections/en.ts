@@ -130,7 +130,6 @@ export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.testing": "Checking…",
   "conn.uninstall.backToApp": "Back to app",
   "conn.uninstall.returnCta": "Back to uninstall",
-  "conn.usage.loading": "Loading usage…",
   "status.connection.error": "Error",
   "status.connection.expired": "Expired",
   "status.connection.pending": "Unverified",

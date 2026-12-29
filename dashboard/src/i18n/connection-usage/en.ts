@@ -1,0 +1,28 @@
+import type { jaConnectionUsage } from "./ja.ts";
+
+export const enConnectionUsage: Record<keyof typeof jaConnectionUsage, string> = {
+  "conn.usage.allowances": "Active allowances: {count}",
+  "conn.usage.asOf": "As of {time}",
+  "conn.usage.limit": "Limit {amount}",
+  "conn.usage.lessThan": "less than {amount}",
+  "conn.usage.manage": "Manage on provider",
+  "conn.usage.loading": "Loading usage…",
+  "conn.usage.noUnit": "Unit not specified",
+  "conn.usage.noValues": "This connection hasn’t reported any usage figures.",
+  "conn.usage.over": "{amount} over the limit",
+  "conn.usage.period": "Reporting period: {start} - {end}",
+  "conn.usage.periodEnd": "Reporting period through {end}",
+  "conn.usage.periodStart": "Reporting period from {start}",
+  "conn.usage.budgetPeriod": "Allowance period: {start} - {end}",
+  "conn.usage.budgetPeriodEnd": "Allowance period through {end}",
+  "conn.usage.budgetPeriodStart": "Allowance period from {start}",
+  "conn.usage.quotaUsed": "{amount} used",
+  "conn.usage.remaining": "{amount} remaining",
+  "conn.usage.remainingOf": "{remaining} of {limit} remaining",
+  "conn.usage.resets": "Resets {time}",
+  "conn.usage.retry": "Retry usage",
+  "conn.usage.resumeApps": "Review stopped apps on {host}",
+  "conn.usage.spent": "{amount} spent",
+  "conn.usage.unavailable": "Usage unavailable",
+  "conn.usage.zeroLimit": "{used} used · limit {limit}",
+};

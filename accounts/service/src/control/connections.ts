@@ -55,6 +55,7 @@ import type {
   ProviderBindings,
   ProviderBindingSet,
   ProviderConnection,
+  ConnectionUsageSummary,
 } from "takosumi-contract/connections";
 import { isWorkspaceBindableOperatorConnection } from "takosumi-contract/connections";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
@@ -899,6 +900,15 @@ async function connectionItemUsage(
   session: ControlSession,
   connectionId: string,
 ): Promise<Response> {
+  const reply = (usage: ConnectionUsageSummary) => {
+    // Reopening an application requires the signed-in owner in a browser.
+    // Mobile and API clients keep the read-only usage projection.
+    if (session.credential !== "session" && usage.resumeUrl !== undefined) {
+      const { resumeUrl: _resumeUrl, ...readonlyUsage } = usage;
+      return json({ usage: readonlyUsage }, 200, { "cache-control": "no-store" });
+    }
+    return json({ usage }, 200, { "cache-control": "no-store" });
+  };
   const limited = consumeConnectionUsageRateLimit(session.subject);
   if (limited) return limited;
   if (!connectionId) {
@@ -926,7 +936,7 @@ async function connectionItemUsage(
       const usage = operations.readConnectionUsage
         ? await operations.readConnectionUsage(rawConnectionId, undefined, session.subject)
         : { status: "unsupported" as const };
-      return json({ usage }, 200, { "cache-control": "no-store" });
+      return reply(usage);
     }
     return errorJson("connection_not_found", "connection not found", 404);
   }
@@ -959,7 +969,7 @@ async function connectionItemUsage(
         session.subject,
       )
     : { status: "unsupported" as const };
-  return json({ usage }, 200, { "cache-control": "no-store" });
+  return reply(usage);
 }
 
 async function resolveConnectionItemTarget(

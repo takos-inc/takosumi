@@ -36,6 +36,37 @@ export function budgetHeadline(budget: ConnectionUsageBudget): string {
   return t("conn.usage.noValues");
 }
 
+function collapsedRemainingAmount(raw: string | undefined, asset: string): string {
+  if (asset.trim().toUpperCase() !== "USD") return formatUsageAmount(raw, asset);
+  const value = raw?.trim();
+  if (!value || value.length > 40 || !/^-?\d+(?:\.\d+)?$/u.test(value)) {
+    return formatUsageAmount(raw, asset);
+  }
+  if (value.startsWith("-")) return formatUsageAmount(value, asset);
+  const [whole = "0", fraction = ""] = value.split(".");
+  const cents = fraction.slice(0, 2).padEnd(2, "0");
+  const hasNonzeroValue = /[1-9]/u.test(fraction);
+  if (/^0+$/u.test(whole) && cents === "00" && hasNonzeroValue) {
+    return t("conn.usage.lessThan", { amount: formatUsageAmount("0.01", asset) });
+  }
+  return formatUsageAmount(`${whole}.${cents}`, asset);
+}
+
+function collapsedBudgetHeadline(budget: ConnectionUsageBudget): string {
+  if (budget.remaining !== undefined && budget.limit !== undefined) {
+    return t("conn.usage.remainingOf", {
+      remaining: collapsedRemainingAmount(budget.remaining, budget.asset),
+      limit: formatUsageAmount(budget.limit, budget.asset),
+    });
+  }
+  if (budget.remaining !== undefined) {
+    return t("conn.usage.remaining", {
+      amount: collapsedRemainingAmount(budget.remaining, budget.asset),
+    });
+  }
+  return budgetHeadline(budget);
+}
+
 /** Concise one-line headline suitable for a collapsed connection summary row. */
 export function connectionUsageInlineSummary(
   usage: ConnectionUsageSummary | undefined,
@@ -43,7 +74,7 @@ export function connectionUsageInlineSummary(
   if (!usage || usage.status !== "available") return undefined;
   const budget = usage.budgets?.[0];
   if (budget && (budget.remaining !== undefined || budget.spent !== undefined)) {
-    return budgetHeadline(budget);
+    return collapsedBudgetHeadline(budget);
   }
   const quota = usage.quotas?.[0];
   if (quota) {

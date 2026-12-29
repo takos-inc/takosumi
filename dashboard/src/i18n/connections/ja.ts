@@ -128,7 +128,6 @@ export const jaConnections = {
   "conn.testing": "確認中…",
   "conn.uninstall.backToApp": "アプリに戻る",
   "conn.uninstall.returnCta": "アンインストールに戻る",
-  "conn.usage.loading": "利用状況を取得中…",
   "status.connection.error": "エラー",
   "status.connection.expired": "期限切れ",
   "status.connection.pending": "未確認",

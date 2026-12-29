@@ -7,9 +7,10 @@
  * `GET {root}/allowances?status=active` (spec §4.1) with bounded timeouts,
  * full SSRF public HTTPS validation, and strict response size caps.
  */
-import type {
-  ConnectionUsageBudget,
-  ConnectionUsageSummary,
+import {
+  safeTakoformResumeUrl,
+  type ConnectionUsageBudget,
+  type ConnectionUsageSummary,
 } from "takosumi-contract/connections";
 import type { CredentialRecipeDriverContext } from "takosumi-contract/credential-recipe-host";
 import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
@@ -259,6 +260,15 @@ export async function readTakoformV1Usage(
         controller.signal,
       ),
     ]);
+    const summaryOk = summaryRes.kind === "http" && summaryRes.ok;
+    const allowancesOk = allowancesRes.kind === "http" && allowancesRes.ok;
+    const parsedSummary = summaryOk ? parseBillingSummary(summaryRes.json) : undefined;
+    const resumeUrl = summaryRes.kind === "http" && summaryRes.ok && parsedSummary
+      ? safeTakoformResumeUrl(
+          summaryRes.headers.get("x-takoform-resume-url"),
+          { trustedOrigin: new URL(discovery.baseUrl).origin },
+        )
+      : undefined;
 
     if (summaryRes.kind === "network" && allowancesRes.kind === "network") {
       return {
@@ -277,6 +287,7 @@ export async function readTakoformV1Usage(
         status: "unavailable",
         asOf,
         ...(discovery.manageUrl ? { manageUrl: discovery.manageUrl } : {}),
+        ...(resumeUrl ? { resumeUrl } : {}),
         reason: "unauthorized",
       };
     }
@@ -293,8 +304,6 @@ export async function readTakoformV1Usage(
       };
     }
 
-    const summaryOk = summaryRes.kind === "http" && summaryRes.ok;
-    const allowancesOk = allowancesRes.kind === "http" && allowancesRes.ok;
     if (!summaryOk && !allowancesOk) {
       if (summaryUnsupported || allowancesUnsupported) {
         return {
@@ -311,7 +320,6 @@ export async function readTakoformV1Usage(
       };
     }
 
-    const parsedSummary = summaryOk ? parseBillingSummary(summaryRes.json) : undefined;
     const parsedAllowances = allowancesOk ? parseAllowances(allowancesRes.json) : [];
     const budgets = mergeBudgets(
       parsedSummary?.currencies ?? [],
@@ -325,6 +333,7 @@ export async function readTakoformV1Usage(
         status: "unsupported",
         asOf,
         ...(manageUrl ? { manageUrl } : {}),
+        ...(resumeUrl ? { resumeUrl } : {}),
       };
     }
 
@@ -342,6 +351,7 @@ export async function readTakoformV1Usage(
       ...(periodEnd ? { periodEnd } : {}),
       budgets,
       ...(manageUrl ? { manageUrl } : {}),
+      ...(resumeUrl ? { resumeUrl } : {}),
     };
   } finally {
     clearTimeout(timer);
@@ -603,7 +613,13 @@ function mergeBudgets(
 }
 
 type SafeJsonGetResult =
-  | { readonly kind: "http"; readonly ok: boolean; readonly status: number; readonly json: unknown }
+  | {
+      readonly kind: "http";
+      readonly ok: boolean;
+      readonly status: number;
+      readonly json: unknown;
+      readonly headers: Headers;
+    }
   | { readonly kind: "network" };
 
 async function safeJsonGet(
@@ -631,7 +647,13 @@ async function safeJsonGet(
   }
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
   if (text === undefined) {
-    return { kind: "http", ok: false, status: response.status, json: undefined };
+    return {
+      kind: "http",
+      ok: false,
+      status: response.status,
+      json: undefined,
+      headers: response.headers,
+    };
   }
   let json: unknown;
   if (text.trim().length > 0) {
@@ -646,6 +668,7 @@ async function safeJsonGet(
     ok: response.ok,
     status: response.status,
     json,
+    headers: response.headers,
   };
 }
 

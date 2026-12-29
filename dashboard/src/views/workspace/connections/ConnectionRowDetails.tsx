@@ -310,7 +310,9 @@ export default function ConnectionRowDetails(props: ConnectionRowDetailsProps) {
 
   return (
     <div class="conn-detail-body">
-      <Show when={props.usageSummary?.status !== "unsupported" ? props.usageSummary : undefined}>
+      <Show when={props.usageSummary?.status !== "unsupported" || props.usageSummary.resumeUrl
+        ? props.usageSummary
+        : undefined}>
         {(summary) => (
           <ErrorBoundary fallback={(error, retry) => (
             <UsageBlockLoadError error={error} retry={retry} />

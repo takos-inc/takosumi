@@ -49,6 +49,7 @@ import {
   hasLegacyManagedProviderScopeHints,
   isCapsuleRunCredentialIssuance,
   isWorkspaceBindableOperatorConnection,
+  safeTakoformResumeUrl,
   sameCapsuleRunCredentialIssuance,
   type ConnectionUsageBudget,
   type ConnectionUsageQuotaItem,
@@ -1816,7 +1817,12 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         now: this.#now,
         staticEvidence: () => staticCredentialEvidence(connection, this.#now()),
       });
-      return sanitizeConnectionUsageSummary(summary, sensitiveValues, asOf);
+      return sanitizeConnectionUsageSummary(
+        summary,
+        sensitiveValues,
+        asOf,
+        connection.credentialRecipe?.id === "takoform-v1",
+      );
     } catch {
       return { status: "unavailable", asOf, reason: "provider_error" };
     }
@@ -4785,6 +4791,7 @@ function sanitizeConnectionUsageSummary(
   summary: ConnectionUsageSummary,
   sensitiveValues: readonly string[],
   fallbackAsOf: string,
+  allowTakoformResumeUrl: boolean,
 ): ConnectionUsageSummary {
   const status =
     summary.status === "available" ||
@@ -4908,6 +4915,9 @@ function sanitizeConnectionUsageSummary(
   const periodStart = safeIso(summary.periodStart);
   const periodEnd = safeIso(summary.periodEnd);
   const manageUrl = safeHttpsUrl(summary.manageUrl);
+  const resumeUrl = allowTakoformResumeUrl
+    ? safeTakoformResumeUrl(summary.resumeUrl, { sensitiveValues })
+    : undefined;
   const reason = isSafeText(summary.reason, 64);
 
   return {
@@ -4918,6 +4928,7 @@ function sanitizeConnectionUsageSummary(
     ...(budgets.length > 0 ? { budgets } : {}),
     ...(quotas.length > 0 ? { quotas } : {}),
     ...(manageUrl ? { manageUrl } : {}),
+    ...(resumeUrl ? { resumeUrl } : {}),
     ...(reason ? { reason } : {}),
   };
 }

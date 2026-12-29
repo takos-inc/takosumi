@@ -79,6 +79,11 @@ describe("Takoform v1 native usage driver", () => {
                 activeAllowances: 1,
               },
             ],
+          }, {
+            headers: {
+              "x-takoform-resume-url":
+                `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+            },
           });
         }
         if (url === "https://edge.example.com/takoform/v1/allowances?status=active") {
@@ -112,6 +117,7 @@ describe("Takoform v1 native usage driver", () => {
       periodStart: "2026-12-01T00:00:00.000Z",
       periodEnd: "2026-12-31T23:59:59.000Z",
       manageUrl: "https://edge.example.com/billing",
+      resumeUrl: `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
       budgets: [
         {
           asset: "USD",
@@ -125,6 +131,74 @@ describe("Takoform v1 native usage driver", () => {
       ],
     });
     expect(JSON.stringify(summary)).not.toContain(fakeToken);
+  });
+
+  test("accepts the resume header only from successful same-origin JSON summaries with a strict signed cursor path", async () => {
+    const valid = `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`;
+    const read = (header: string | undefined, summaryResponse?: Response) =>
+      readTakoformV1Usage({
+        connection: fakeConnection(),
+        values: {
+          TAKOFORM_ENDPOINT: "https://edge.example.com",
+          TAKOFORM_TOKEN: "synthetic-token",
+        },
+        files: [],
+        now: () => NOW,
+        staticEvidence,
+        fetch: async (url) => {
+          if (url.endsWith("/.well-known/takoform")) {
+            return Response.json({
+              api: "takoform.com/v1",
+              baseUrl: "https://edge.example.com/takoform/v1",
+            });
+          }
+          if (url.endsWith("/billing/summary")) {
+            return summaryResponse ?? Response.json(
+              { currencies: [{ asset: "USD", availableBalance: "4.00" }] },
+              { headers: header ? { "x-takoform-resume-url": header } : undefined },
+            );
+          }
+          return Response.json({ items: [] });
+        },
+      });
+
+    expect((await read(valid)).resumeUrl).toBe(valid);
+    const shortestCursor = `https://edge.example.com/account/resume/A.${"B".repeat(43)}`;
+    expect((await read(shortestCursor)).resumeUrl).toBe(shortestCursor);
+    const longestCursor =
+      `https://edge.example.com/account/resume/${"A".repeat(160)}.${"B".repeat(43)}`;
+    expect((await read(longestCursor)).resumeUrl).toBe(longestCursor);
+    for (const invalid of [
+      `https://other.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://10.0.0.1/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://127.0.0.1/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `http://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://edge.example.com:443/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}?next=/`,
+      `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}#fragment`,
+      `https://user@edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      valid.replace("/account/resume/", "/account /resume/"),
+      `https://edge.example.com/account/resume/${"A".repeat(161)}.${"B".repeat(43)}`,
+      valid.slice(0, -1),
+      `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}/extra`,
+    ]) {
+      expect((await read(invalid)).resumeUrl, invalid).toBeUndefined();
+    }
+
+    const duplicateHeaders = new Headers();
+    duplicateHeaders.append("x-takoform-resume-url", valid);
+    duplicateHeaders.append("x-takoform-resume-url", valid);
+    const duplicated = await read(undefined, Response.json(
+      { currencies: [{ asset: "USD", availableBalance: "4.00" }] },
+      { headers: duplicateHeaders },
+    ));
+    expect(duplicated.resumeUrl).toBeUndefined();
+
+    const failed = await read(undefined, new Response(
+      JSON.stringify({ currencies: [{ asset: "USD", availableBalance: "4.00" }] }),
+      { status: 503, headers: { "content-type": "application/json", "x-takoform-resume-url": valid } },
+    ));
+    expect(failed.resumeUrl).toBeUndefined();
   });
 
   test("falls back to /allowances?status=active canonical Settlement fields when /billing/summary is 404", async () => {

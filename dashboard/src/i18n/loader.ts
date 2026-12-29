@@ -15,6 +15,7 @@ export type MessageSlice =
   | "commercial-billing"
   | "notifications"
   | "connections"
+  | "connection-usage"
   | "run-errors"
   | "error-copy"
   | "runs"
@@ -32,6 +33,7 @@ export const ALL_MESSAGE_SLICES: readonly MessageSlice[] = [
   "commercial-billing",
   "notifications",
   "connections",
+  "connection-usage",
   "run-errors",
   "error-copy",
   "runs",
@@ -52,10 +54,10 @@ export const SCOPE_SLICES: Readonly<
   public: ["public"],
   home: ["home"],
   account: ["home", "account"],
-  billing: ["home", "account", "usage"],
-  "commercial-billing": ["home", "account", "usage", "commercial-billing"],
+  billing: ["home", "account", "usage", "connection-usage"],
+  "commercial-billing": ["home", "account", "usage", "commercial-billing", "connection-usage"],
   notifications: ["home", "notifications", "run-errors"],
-  connections: ["home", "connections"],
+  connections: ["home", "connections", "connection-usage"],
   errors: HOME_ERRORS,
   "run-errors": HOME_RUN_ERRORS,
   "error-copy": HOME_ERRORS,
