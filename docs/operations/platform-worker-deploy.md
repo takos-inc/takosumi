@@ -242,6 +242,24 @@ stale checkout does not become a Git or clean/pushed release requirement.
 Production uses `takosumi-platform` with its realized production config. This
 command does not build the dashboard, create a plan, or upload/route a Worker.
 
+### Preparing the production Web package offline
+
+An operator can check the execution Host and personal Web checkout together
+before opening any route. Use the local `runPlatformExecutionHostActivation`
+planner in `scripts/platform-worker-release.ts` with environment `production`
+and action `plan`. Its inputs are the original `--previous-config`, proposed
+`--config`, `--predecessor`, `--control-version`, immutable `--runner-image`
+and optional reviewed `--checkout-origin`. Keep both files outside Git.
+
+With checkout selected, add only the production execution and Web billing
+Service Bindings, their reviewed image and the checkout origin. Both services
+point to `takoserver-control` with separate entrypoints. The planner compares
+the whole proposal with the original configuration and builds twice. The
+result identifies the local artifacts. It cannot send a payment, change
+provider settings, publish code or activate a route. Production `apply` and
+rotation remain unavailable. Check the actual Control handlers, entitlement,
+issuer, payment setup and routing separately before enabling the service.
+
 ### Routine staging code publication
 
 Use the staging-only routine lane when bindings, secrets, runtime settings,

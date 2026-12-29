@@ -2384,7 +2384,8 @@ export async function runPlatformWorkerCodeRelease(
 }
 
 /** Staging may add the private Host once, or rotate only its pinned image.
- * Production may package only local artifact pins; apply is rejected. */
+ * Production may only package local artifact pins. The optional reviewed
+ * checkout origin adds the separate Web billing binding to that dry run. */
 export async function runPlatformExecutionHostActivation(
   argv: readonly string[],
   environment: PlatformEnvironment = "staging",
@@ -2394,10 +2395,11 @@ export async function runPlatformExecutionHostActivation(
   const action = argv[0];
   const rotation = action === "rotate-plan" || action === "rotate-apply";
   const apply = action === "apply" || action === "rotate-apply";
+  const includeBilling = environment === "production" && action === "plan" && argv.includes("--checkout-origin");
   if ((environment !== "staging" && environment !== "production") ||
     (action !== "plan" && action !== "apply" && action !== "rotate-plan" && action !== "rotate-apply") ||
     (environment === "production" && action !== "plan") ||
-    argv.length !== (rotation ? (apply ? 19 : 13) : (apply ? 17 : 11))) throw invalid();
+    argv.length !== (includeBilling ? 13 : rotation ? (apply ? 19 : 13) : (apply ? 17 : 11))) throw invalid();
   const options = new Map<string, string>();
   for (let index = 1; index < argv.length; index += 2) {
     const key = argv[index], value = argv[index + 1];
@@ -2406,6 +2408,7 @@ export async function runPlatformExecutionHostActivation(
   }
   const keys = ["--config", "--previous-config", "--predecessor", "--control-version", "--runner-image",
     ...(rotation ? ["--compute-version"] : []),
+    ...(includeBilling ? ["--checkout-origin"] : []),
     ...(apply ? ["--entry-digest", "--dashboard-digest", "--reviewer"] : [])];
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
   if (options.size !== keys.length || [...options.keys()].some(key => !keys.includes(key)) ||
@@ -2413,6 +2416,7 @@ export async function runPlatformExecutionHostActivation(
     options.get("--config") === options.get("--previous-config") ||
     !uuid.test(options.get("--predecessor") ?? "") || !uuid.test(options.get("--control-version") ?? "") ||
     (rotation && !uuid.test(options.get("--compute-version") ?? "")) ||
+    (includeBilling && !validWebBillingCheckoutOrigin(options.get("--checkout-origin"), "production")) ||
     !ghcrRunnerImage.test(options.get("--runner-image") ?? "") ||
     (apply && (!SHA256.test(options.get("--entry-digest") ?? "") ||
       !SHA256.test(options.get("--dashboard-digest") ?? "") ||
@@ -2643,7 +2647,8 @@ async function planPlatformExecutionHostActivation(
     if (rotation) executionHostRotationPredecessorSource(source, prior, options.get("--runner-image")!);
     else executionHostPredecessorSource(source, prior, options.get("--runner-image")!);
   }
-  else productionExecutionHostPredecessorSource(source, prior, options.get("--runner-image")!);
+  else productionExecutionHostPredecessorSource(source, prior, options.get("--runner-image")!,
+    options.get("--checkout-origin"));
   if (!runtime.assertSelectedSource) {
     assertPinnedSourceRoot(readPlatformReleaseSourcePin(config));
     if (!cleanStagingCodeSource(root, config, digest(configBytes))) {
@@ -2673,6 +2678,9 @@ async function planPlatformExecutionHostActivation(
     process.stdout.write(`${JSON.stringify({
       kind: "takosumi.platform-execution-host-artifact-pins@v1", status: "local-artifact-pins",
       environment,
+      ...(options.has("--checkout-origin") ? {
+        checkoutOrigin: options.get("--checkout-origin"), mutation: false, activationAuthorized: false,
+      } : {}),
       predecessorVersionId: options.get("--predecessor"),
       controlVersionId: options.get("--control-version"),
       ...(rotation ? { computeVersionId: options.get("--compute-version") } : {}),
@@ -3021,10 +3029,10 @@ export function executionHostRotationPredecessorSource(target: string, previous:
   return previous;
 }
 
-/** Offline production packaging only. This proves a one-binding transition
- * against the production predecessor; it grants no upload or activation. */
+/** Compare the entire offline proposal with the real production predecessor.
+ * Adding Web checkout is opt-in and cannot be folded into a staging upload. */
 export function productionExecutionHostPredecessorSource(
-  target: string, previous: string, reviewedImage: string,
+  target: string, previous: string, reviewedImage: string, reviewedCheckoutOrigin?: string,
 ): string {
   const invalid = () => new Error("platform_worker_production_execution_host_transition_invalid");
   assertConfigTargetsSource(target, "production");
@@ -3054,8 +3062,17 @@ export function productionExecutionHostPredecessorSource(
         !ghcrRunnerImage.test(before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE))) ||
     executionHostConfigured(before, "production") ||
     !executionHostConfigured(after, "production")) throw invalid();
-  const services = after.services.filter((entry) => !isExecutionHostBinding(entry));
   const vars = { ...after.vars };
+  if (reviewedCheckoutOrigin !== undefined) {
+    if (webBillingConfigured(before, "production") ||
+      before.vars.TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN !== undefined ||
+      !validWebBillingCheckoutOrigin(reviewedCheckoutOrigin, "production") ||
+      !webBillingConfigured(after, "production") ||
+      vars[webBillingCheckoutOriginVar] !== reviewedCheckoutOrigin) throw invalid();
+    delete vars[webBillingCheckoutOriginVar];
+  }
+  const services = after.services.filter((entry) => !isExecutionHostBinding(entry) &&
+    (reviewedCheckoutOrigin === undefined || !isWebBillingBinding(entry)));
   if (before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE === undefined)
     delete vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;
   else vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE = before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;

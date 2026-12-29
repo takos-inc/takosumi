@@ -3116,12 +3116,36 @@ function productionExecutionHostFixture() {
   return { previous, target, reviewedImage, service };
 }
 
-test("production Web billing mapping validates offline but cannot activate through staging", async () => {
-  const previous = productionExecutionHostFixture().target.replace("[vars]\n",
+function productionWebAndExecutionFixture() {
+  const base = productionExecutionHostFixture();
+  const identity = (text: string) => text.replace("[vars]\n",
     '[vars]\nTAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"\nTAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://account.takoserver.com"\n');
-  const target = previous.replace("[vars]\n",
-    '[vars]\nTAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "https://pay.example.test"\n') +
+  const checkoutOrigin = "https://pay.example.test";
+  const previous = identity(base.previous);
+  const target = identity(base.target).replace("[vars]\n",
+    `[vars]\nTAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "${checkoutOrigin}"\n`) +
     '\n[[services]]\nbinding = "TAKOSUMI_WEB_BILLING"\nservice = "takoserver-control"\nentrypoint = "TakosumiWebBilling"\n';
+  return { previous, target, checkoutOrigin, reviewedImage: base.reviewedImage };
+}
+
+test("offline checkout and execution require one exact predecessor and both production bindings", () => {
+  const { previous, target, checkoutOrigin, reviewedImage } = productionWebAndExecutionFixture();
+  expect(productionExecutionHostPredecessorSource(target, previous, reviewedImage, checkoutOrigin)).toBe(previous);
+  expect(() => productionExecutionHostPredecessorSource(target, previous, reviewedImage)).toThrow();
+  expect(() => productionExecutionHostPredecessorSource(target, previous, reviewedImage, "https://other.example.test")).toThrow();
+  for (const changed of [
+    target.replace("TakosumiWebBilling", "TakosumiExecutionHost"),
+    target.replace('service = "takoserver-control"\nentrypoint = "TakosumiWebBilling"',
+      'service = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"'),
+    target.replace("https://account.takoserver.com", "https://account-staging.takoserver.com"),
+    target.replace("[vars]\n", "[vars]\nUNRELATED = true\n"),
+    target + '\n[[services]]\nbinding = "UNRELATED"\nservice = "takoserver-control"\n',
+    target + target.slice(target.lastIndexOf("[[services]]")),
+  ]) expect(() => productionExecutionHostPredecessorSource(changed, previous, reviewedImage, checkoutOrigin)).toThrow();
+});
+
+test("production Web billing mapping validates offline but cannot activate through staging", async () => {
+  const { target } = productionWebAndExecutionFixture();
   expect(() => assertConfigTargetsSource(target, "production")).not.toThrow();
   expect(() => assertConfigTargetsSource(target.replace('service = "takoserver-control"\nentrypoint = "TakosumiWebBilling"',
     'service = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"'), "production")).toThrow();
@@ -3159,12 +3183,12 @@ test("offline production accepts only the exact inactive execution Host target",
     .rejects.toThrow("arguments_invalid");
 });
 
-test("production execution Host plan packages twice offline without upload or activation", async () => {
+test.each([false, true] as const)("production execution Host plan packages twice offline without upload or activation (billing %s)", async (checkout) => {
   const directory = mkdtempSync(join(tmpdir(), "takosumi-prod-execution-host-"));
   const config = join(directory, "wrangler.production.toml");
   const previousConfig = join(directory, "wrangler.previous.toml");
   const dashboardPath = join(directory, "dashboard/dist");
-  const fixture = productionExecutionHostFixture();
+  const fixture = checkout ? productionWebAndExecutionFixture() : productionExecutionHostFixture();
   mkdirSync(dashboardPath, { recursive: true });
   writeFileSync(join(dashboardPath, "index.html"), "production dashboard");
   writeFileSync(config, fixture.target, { mode: 0o600 });
@@ -3181,7 +3205,8 @@ test("production execution Host plan packages twice offline without upload or ac
   };
   const args = ["--config", config, "--previous-config", previousConfig,
     "--predecessor", CODE_PREDECESSOR_ID, "--control-version", STATUS_VERSION_ID,
-    "--runner-image", fixture.reviewedImage];
+    "--runner-image", fixture.reviewedImage,
+    ...("checkoutOrigin" in fixture ? ["--checkout-origin", fixture.checkoutOrigin] : [])];
   try {
     await runPlatformExecutionHostActivation(["plan", ...args], "production", {
       repositoryRoot: directory,
@@ -3199,6 +3224,12 @@ test("production execution Host plan packages twice offline without upload or ac
     await expect(runPlatformExecutionHostActivation(["apply", ...args], "production", {
       command,
     })).rejects.toThrow("arguments_invalid");
+    if (checkout) {
+      await expect(runPlatformExecutionHostActivation(["plan", ...args], "staging", { command }))
+        .rejects.toThrow("arguments_invalid");
+      await expect(runPlatformExecutionHostActivation(["plan", ...args.slice(0, -1), "https://auth.takos.jp"],
+        "production", { command })).rejects.toThrow("arguments_invalid");
+    }
     expect(dryRuns).toBe(2);
   } finally {
     rmSync(directory, { recursive: true, force: true });
