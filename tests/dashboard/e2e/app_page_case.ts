@@ -224,6 +224,55 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(requests).toEqual([]);
     });
 
+    test("unready app owners can ask about sign-in without changing the app", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      let role: "owner" | "member" = "owner";
+      let phase: "error" | "pending" = "error";
+      const writes: string[] = [];
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) => route.fulfill({ json: {
+        app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          viewerRole: role,
+          status: phase,
+          state: "needs_attention",
+          applied: phase === "error",
+          primaryAction: phase === "error" ? "retry" : "continue_install",
+          problems: [phase === "error"
+            ? { code: "capsule_error", severity: "error" }
+            : { code: "install_incomplete", severity: "error" }],
+          signInRecovery: phase === "error"
+            ? { status: "mismatch", currentLoginOrigin: "https://auth.example.test" }
+            : { status: "unverified" },
+        }),
+      } }));
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET")
+          writes.push(request.method());
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}#attention`);
+      const help = page.getByTestId("sign-in-recovery-help");
+      await expect(help.getByTestId("sign-in-recovery-status")).toContainText("元の利用者を確認");
+      await expect(help.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
+      await expect(help.getByTestId("sign-in-support-reference")).toHaveCount(1);
+      await expect(help).not.toContainText("以前のログイン先が設定されています");
+      await help.getByTestId("sign-in-support-reference").locator("summary").click();
+      await expect(help).toContainText("本人確認には使いません");
+      await expect(help.getByRole("textbox", { name: "問い合わせに必要な情報" }))
+        .not.toHaveValue(/auth\.example|client|secret/iu);
+
+      phase = "pending";
+      await page.reload();
+      await expect(help.getByTestId("sign-in-recovery-status")).toContainText("ログイン先を確認できませんでした");
+      await expect(help.getByRole("link", { name: "問い合わせ先を見る" })).toBeVisible();
+      await expect(help).not.toContainText("https://auth.example.test");
+
+      role = "member";
+      await page.reload();
+      await expect(page.getByTestId("sign-in-recovery-help")).toHaveCount(0);
+      await expect(page.getByTestId("sign-in-support-reference")).toHaveCount(0);
+      expect(writes).toEqual([]);
+    });
+
     test("app management uses the detail viewer role without scanning the app list", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const listReads: string[] = [];
@@ -8069,7 +8118,10 @@ function registerPhoneOpenCases() {
           await expect(page.getByTestId("app-header").getByRole("button", { name: /Check connection|Retry|Try again/ })).toHaveCount(0);
           await more.locator("summary").click();
           await expect(signIn).toContainText("https://auth.example.test");
-          await expect(more.getByRole("button")).toBeEnabled();
+          await expect(more.getByTestId("app-removal-alternative")).toBeEnabled();
+          await expect(more.locator("details")).toHaveCount(0);
+          await expect(more.getByRole("button", { name: "Copy app details" })).toBeEnabled();
+          await expect(more.getByTestId("sign-in-support-reference")).toHaveCount(1);
           await more.locator("summary").click();
           await expect(signIn).toBeHidden();
           expect(writes).toEqual([]);

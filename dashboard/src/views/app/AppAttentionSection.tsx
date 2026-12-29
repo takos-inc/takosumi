@@ -381,14 +381,48 @@ export default function AppAttentionSection(props: {
       </Button>}
     </Show>
   );
-  const signInStatus = () => (
+  const signInSupportBody = () => (
+    <div class="ap-problem-details-body">
+      <p>{t("app.problem.signInReferenceHint")}</p>
+      <textarea
+        ref={supportReferenceField}
+        readOnly
+        rows={4}
+        value={supportReference()}
+        aria-label={t("app.problem.signInReferenceTitle")}
+        style={{ width: "100%", "box-sizing": "border-box" }}
+      />
+      <Button variant="secondary" type="button" onClick={() => void copySupportReference()}>
+        {t("app.problem.signInReferenceCopy")}
+      </Button>
+      <Show when={supportReferenceStatus()}>
+        {(status) => <p role="status">{t(status() === "copied"
+          ? "app.problem.signInReferenceCopied" : "app.problem.signInReferenceSelect")}</p>}
+      </Show>
+    </div>
+  );
+  const signInSupportDetails = () => (
+    <details class="ap-problem-details" data-testid="sign-in-support-reference">
+      <summary>{t("app.problem.signInReferenceTitle")}</summary>
+      {signInSupportBody()}
+    </details>
+  );
+  const signInStatus = (insideDetails = false) => (
     <Show when={signInRecoveryWithoutProblem()}>
-      {(recovery) => <p class="ap-muted" role="status" data-testid="sign-in-recovery-status">
-        {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
-        <Show when={recovery().currentLoginOrigin}>
-          {(origin) => <> {t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></>}
-        </Show>
-      </p>}
+      {(recovery) => <div data-testid="sign-in-recovery-help">
+        <p class="ap-muted" role="status" data-testid="sign-in-recovery-status">
+          {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
+          <Show when={recovery().currentLoginOrigin}>
+            {(origin) => <> {t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></>}
+          </Show>
+        </p>
+        {insideDetails
+          ? <div data-testid="sign-in-support-reference">{signInSupportBody()}</div>
+          : signInSupportDetails()}
+        <div class="ap-row-actions">
+          <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>
+        </div>
+      </div>}
     </Show>
   );
   const detailsDisclosure = (runId: string, extra?: JSX.Element) => (
@@ -650,27 +684,7 @@ export default function AppAttentionSection(props: {
         </Match>
       </Switch>
       <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
-        <details class="ap-problem-details" data-testid="sign-in-support-reference">
-          <summary>{t("app.problem.signInReferenceTitle")}</summary>
-          <div class="ap-problem-details-body">
-            <p>{t("app.problem.signInReferenceHint")}</p>
-            <textarea
-              ref={supportReferenceField}
-              readOnly
-              rows={4}
-              value={supportReference()}
-              aria-label={t("app.problem.signInReferenceTitle")}
-              style={{ width: "100%", "box-sizing": "border-box" }}
-            />
-            <Button variant="secondary" type="button" onClick={() => void copySupportReference()}>
-              {t("app.problem.signInReferenceCopy")}
-            </Button>
-            <Show when={supportReferenceStatus()}>
-              {(status) => <p role="status">{t(status() === "copied"
-                ? "app.problem.signInReferenceCopied" : "app.problem.signInReferenceSelect")}</p>}
-            </Show>
-          </div>
-        </details>
+        {signInSupportDetails()}
       </Show>
       <div class="ap-row-actions">
         {actionButton(problem(), lead)}
@@ -849,12 +863,12 @@ export default function AppAttentionSection(props: {
                   <Show when={detachOnFailedRemoval()}>
                     <p>{runFailureHint(uninstallFailed()?.errorCode)}</p>
                     <Show when={props.actions.removalAlternative}>
-                      {(action) => <Button type="button" variant="secondary" busy={action().busy}
+                      {(action) => <Button type="button" variant="secondary" data-testid="app-removal-alternative" busy={action().busy}
                         disabled={!action().busy && (props.busy || props.uninstallBusy)} onClick={() => action().run()}>
                         {t(action().label)}
                       </Button>}
                     </Show>
-                    {signInStatus()}
+                    {signInStatus(true)}
                   </Show>
                 ))}
               </Show>
