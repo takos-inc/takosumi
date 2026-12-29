@@ -1,0 +1,53 @@
+import { expect, test } from "bun:test";
+import {
+  webBillingCapMicros, webBillingMoney, webBillingPaymentUrl,
+  webBillingRequest, WebBillingError,
+} from "../../../../dashboard/src/lib/web-billing.ts";
+
+test("Web quote cap is whole cents and finite", () => {
+  expect(webBillingCapMicros("12")).toBe(12_000_000);
+  expect(webBillingCapMicros("12.34")).toBe(12_340_000);
+  for (const input of ["", "0", "-1", "1.234", "1e3", "01.2", "1000000000"]) {
+    expect(webBillingCapMicros(input)).toBeUndefined();
+  }
+});
+
+test("money preserves decimal precision and never renders invalid sums as zero", () => {
+  expect(webBillingMoney("0.00000001")).toBe("$0.00000001");
+  expect(webBillingMoney("1234.5")).toBe("$1,234.50");
+  expect(webBillingMoney("NaN")).toBeUndefined();
+});
+
+test("payment destinations are exact Account or Stripe Checkout URLs", () => {
+  const account = "https://accounts.example.test";
+  expect(webBillingPaymentUrl(account + "/account/payment-method", account)).toBe(account + "/account/payment-method");
+  expect(webBillingPaymentUrl("https://checkout.stripe.com/c/pay/cs_test_abc123#fidkdWxOYHwnPyd1blpxYHZxWjA0", account))
+    .toBe("https://checkout.stripe.com/c/pay/cs_test_abc123#fidkdWxOYHwnPyd1blpxYHZxWjA0");
+  for (const url of [
+    "https://checkout.stripe.com.evil.test/c/pay/cs_test_abc",
+    "https://checkout.stripe.com:444/c/pay/cs_test_abc",
+    "http://checkout.stripe.com/c/pay/cs_test_abc",
+    "https://checkout.stripe.com/pay/cs_test_abc",
+    "https://checkout.stripe.com/c/pay/cs_test_abc?next=https://evil.test",
+    account + "/account/payment-method?next=https://evil.test",
+  ]) expect(webBillingPaymentUrl(url, account)).toBeUndefined();
+});
+
+test("Web requests stay same-origin, do not retry commands, and surface safe codes", async () => {
+  const seen: RequestInit[] = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    seen.push(init ?? {});
+    return new Response(JSON.stringify({ code: "state_changed" }), {
+      status: 409, headers: { "content-type": "application/json" },
+    });
+  };
+  await expect(webBillingRequest({ kind: "payment-confirm", requestId: "00000000-0000-4000-8000-000000000000" }, fetchImpl))
+    .rejects.toBeInstanceOf(WebBillingError);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.method).toBe("POST");
+  expect(seen[0]?.credentials).toBe("same-origin");
+  expect(seen[0]?.redirect).toBe("error");
+  expect(seen[0]?.cache).toBe("no-store");
+  expect(seen[0]?.referrerPolicy).toBe("strict-origin");
+  expect(seen[0]?.headers).toEqual({ "X-Takosumi-Billing": "1", "Content-Type": "application/json" });
+});

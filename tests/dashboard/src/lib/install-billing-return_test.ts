@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  clearInstallBillingReturn, installBillingReturnFromLocation, installBillingReturnPath, saveInstallBillingReturn,
+  clearInstallBillingReturn, officialInstallBillingRefusal, installBillingReturnFromLocation, installBillingReturnPath, saveInstallBillingReturn,
 } from "../../../../dashboard/src/lib/install-billing-return.ts";
-import { officialInstallBillingRefusal } from "../../../../dashboard/src/views/new/execution-recovery-link.ts";
 
 function storage() {
   const values = new Map<string, string>();

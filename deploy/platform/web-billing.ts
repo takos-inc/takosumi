@@ -69,7 +69,8 @@ function safeBreakdown(value: unknown): boolean {
 }
 
 function safePlan(value: unknown): boolean {
-  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown"])) return false;
+  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown", "previewRates"])) return false;
+  if (value.previewRates !== undefined && !safeRates(value.previewRates)) return false;
   if (value.breakdown !== undefined && !safeBreakdown(value.breakdown)) return false;
   if (typeof value.sandbox !== "boolean" || typeof value.state !== "string" || !["unstarted", "current", "due", "pending", "failed", "action-required", "stopped"].includes(String(value.state)) ||
     !micros(value.baseMicros) || !micros(value.thresholdMicros) || !micros(value.cardMinimumMicros) || !micros(value.basePaidMicros) ||
@@ -81,13 +82,17 @@ function safePlan(value: unknown): boolean {
   return true;
 }
 
+function safeRates(rates: unknown): boolean {
+  return Array.isArray(rates) && rates.length > 0 && rates.length <= 256 &&
+    rates.every((rate: unknown) => object(rate) && keys(rate, ["service", "label", "unit", "amount"]) &&
+      service(rate.service) && string(rate.label, 160) && string(rate.unit, 160) && money(rate.amount));
+}
+
 function safeQuote(value: unknown): boolean {
   if (!object(value) || !keys(value, ["orderId", "review", "expiresAt", "services", "maximumMicros", "baseMicros", "thresholdMicros", "cardMinimumMicros", "basePaid", "priceVersion", "rates"])) return false;
   return safeId(value.orderId) && opaque(value.review) && date(value.expiresAt) && services(value.services) &&
     micros(value.maximumMicros) && micros(value.baseMicros) && micros(value.thresholdMicros) && micros(value.cardMinimumMicros) &&
-    typeof value.basePaid === "boolean" && string(value.priceVersion, 128) && Array.isArray(value.rates) && value.rates.length > 0 && value.rates.length <= 256 &&
-    value.rates.every((rate: unknown) => object(rate) && keys(rate, ["service", "label", "unit", "amount"]) &&
-      service(rate.service) && string(rate.label, 160) && string(rate.unit, 160) && money(rate.amount));
+    typeof value.basePaid === "boolean" && string(value.priceVersion, 128) && safeRates(value.rates);
 }
 
 function safeReply(value: unknown, requested: WebBillingCommand["kind"], accountOrigin: string): boolean {
@@ -182,7 +187,7 @@ export async function handlePlatformWebBillingRequest(
       return fail(response.status, codes[response.status]!);
     }
     if (response.status !== 200) return fail(503, "billing_unavailable");
-    const maxReplyBytes = parsed.kind === "quote" ? 131_072 : parsed.kind === "resume-options" ? 65_536 : 16_384;
+    const maxReplyBytes = parsed.kind === "quote" || parsed.kind === "state" ? 131_072 : parsed.kind === "resume-options" ? 65_536 : 16_384;
     const reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(response, request.signal, maxReplyBytes)));
     return safeReply(reply, parsed.kind, expectedAccount) ? Response.json(reply, { headers }) : fail(503, "billing_unavailable");
   } catch { return fail(503, "billing_unavailable"); }

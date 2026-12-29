@@ -106,6 +106,11 @@ test("private response cannot smuggle fields, HTML, cookies or unsafe checkout U
     return await handlePlatformWebBillingRequest(f.get(), env, f.authenticate);
   };
   const row = { kind: "activation", status: "paid", amount: "2", date: "2026-12-29T00:00:00.000Z" };
+  const rate = { service: "runtime", label: "Worker", unit: "100万回", amount: "0.5" };
+  const preview = (entry: unknown) => reply({ kind: "state", plan: { ...plan, previewRates: [entry] } });
+  expect((await preview(rate))?.status).toBe(200);
+  expect((await preview({ ...rate, orderId: "unexpected" }))?.status).toBe(503);
+  expect((await preview({ ...rate, amount: "0.000000001" }))?.status).toBe(503);
   const history = (payments: unknown[]) => reply({ kind: "state", plan: { ...plan,
     breakdown: { management: "0.00000001", runtime: "0.04", paidUsage: "0", payments } } });
   expect((await history([row]))?.status).toBe(200);

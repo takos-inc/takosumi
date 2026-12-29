@@ -1,0 +1,169 @@
+/** First-party Web display contract. All prices and authority come from Account. */
+export type WebBillingService = "management" | "runtime";
+export type WebBillingStatus = "unstarted" | "current" | "due" | "pending" | "failed" | "action-required" | "stopped";
+export type WebBillingRate = { service: WebBillingService; label: string; unit: string; amount: string };
+export type WebBillingPlan = {
+  previewRates?: WebBillingRate[];
+  sandbox: boolean; state: WebBillingStatus; baseMicros: number; thresholdMicros: number;
+  cardMinimumMicros: number; maximumMicros: number | null; basePaidMicros: number;
+  usage: string; reserved: string; projected: string; periodEnd: string | null;
+  active: Record<WebBillingService, boolean>; available: WebBillingService[];
+  hasPaymentMethod: boolean; canRegisterPayment: boolean;
+  cancelReviews: Partial<Record<WebBillingService, string>>;
+  breakdown?: {
+    management: string; runtime: string; paidUsage: string;
+    payments: {
+      kind: "activation" | "renewal" | "threshold" | "final";
+      status: "paid" | "pending" | "failed" | "action-required" | "voided";
+      amount: string; date: string;
+    }[];
+  };
+};
+export type WebBillingQuote = {
+  orderId: string; review: string; expiresAt: string; services: WebBillingService[];
+  maximumMicros: number; baseMicros: number; thresholdMicros: number;
+  cardMinimumMicros: number; basePaid: boolean; priceVersion: string;
+  rates: WebBillingRate[];
+};
+export type WebBillingReply =
+  | { kind: "state"; plan: WebBillingPlan }
+  | { kind: "quote"; quote: WebBillingQuote }
+  | { kind: "accepted"; action: "approve" | "cancel" | "resume" | "payment-confirm" }
+  | { kind: "payment"; url: string }
+  | { kind: "resume-options"; handoff: string | null; items: { name: string; hostname: string; resources: number; review: string }[] };
+export type WebBillingCommand =
+  | { kind: "quote"; requestId: string; services: WebBillingService[]; maximumMicros: number }
+  | { kind: "approve"; orderId: string; review: string }
+  | { kind: "cancel"; requestId: string; service: WebBillingService; review: string }
+  | { kind: "payment"; requestId: string }
+  | { kind: "payment-confirm"; requestId: string }
+  | { kind: "resume-options" }
+  | { kind: "resume"; review: string; handoff: string };
+export class WebBillingError extends Error {
+  constructor(readonly status: number, readonly code: string) { super(`Web billing ${status}: ${code}`); }
+}
+export function webBillingRequestId(): string { return crypto.randomUUID().toLowerCase(); }
+/** Whole cents only. A blank, exponent or fractional-cent input is invalid. */
+export function webBillingCapMicros(value: string): number | undefined {
+  const normalized = value.trim();
+  if (!/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/u.test(normalized)) return undefined;
+  const [dollars, cents = ""] = normalized.split(".");
+  const amount = Number(dollars) * 1_000_000 + Number(cents.padEnd(2, "0")) * 10_000;
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : undefined;
+}
+export function webBillingCapInput(micros: number | null): string {
+  return micros === null ? "12.00" : (micros / 1_000_000).toFixed(2);
+}
+/** Provider supplied decimal money. Never coerce a missing or malformed sum to zero. */
+export function webBillingMoney(value: string): string | undefined {
+  if (!/^(?:0|[1-9]\d{0,12})(?:\.\d{1,8})?$/u.test(value)) return undefined;
+  const [whole, fraction = ""] = value.split(".");
+  return `$${BigInt(whole).toLocaleString("en-US")}.${fraction.padEnd(2, "0")}`;
+}
+/** Open only the Account fallback or the exact Stripe Checkout host and session path. */
+export function webBillingPaymentUrl(value: string, accountOrigin: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return undefined;
+    if (url.search || url.href.length > 8192 || url.hash.length > 4096) return undefined;
+    if (url.origin === accountOrigin && url.pathname === "/account/payment-method" && !url.hash) return url.href;
+    if (url.origin === "https://checkout.stripe.com" &&
+      /^\/c\/pay\/cs_(?:test|live)_[A-Za-z0-9_]{1,256}$/u.test(url.pathname)) return url.href;
+  } catch { /* malformed destination */ }
+  return undefined;
+}
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function service(value: unknown): value is WebBillingService {
+  return value === "management" || value === "runtime";
+}
+function token(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 512 &&
+    /^[A-Za-z0-9._-]+$/u.test(value);
+}
+function micros(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function decimal(value: unknown): value is string {
+  return typeof value === "string" && webBillingMoney(value) !== undefined;
+}
+function date(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) &&
+    /^\d{4}-\d{2}-\d{2}T/u.test(value);
+}
+function validPlan(value: unknown): value is WebBillingPlan {
+  if (!object(value) || !object(value.active) || !object(value.cancelReviews) ||
+    !Array.isArray(value.available)) return false;
+  const breakdown = value.breakdown;
+  const validBreakdown = breakdown === undefined || (object(breakdown) &&
+    decimal(breakdown.management) && decimal(breakdown.runtime) &&
+    decimal(breakdown.paidUsage) && Array.isArray(breakdown.payments) &&
+    breakdown.payments.length <= 20 && breakdown.payments.every((payment: unknown) =>
+      object(payment) &&
+      ["activation", "renewal", "threshold", "final"].includes(String(payment.kind)) &&
+      ["paid", "pending", "failed", "action-required", "voided"].includes(String(payment.status)) &&
+      decimal(payment.amount) && date(payment.date)));
+  return validBreakdown && (value.previewRates === undefined || validRates(value.previewRates)) &&
+    typeof value.sandbox === "boolean" &&
+    ["unstarted", "current", "due", "pending", "failed", "action-required", "stopped"].includes(String(value.state)) &&
+    micros(value.baseMicros) && micros(value.thresholdMicros) && micros(value.cardMinimumMicros) &&
+    (value.maximumMicros === null || micros(value.maximumMicros)) &&
+    micros(value.basePaidMicros) && decimal(value.usage) && decimal(value.reserved) &&
+    decimal(value.projected) && (value.periodEnd === null || date(value.periodEnd)) &&
+    typeof value.active.management === "boolean" && typeof value.active.runtime === "boolean" &&
+    value.available.every(service) && new Set(value.available).size === value.available.length &&
+    typeof value.hasPaymentMethod === "boolean" && typeof value.canRegisterPayment === "boolean" &&
+    (value.cancelReviews.management === undefined || token(value.cancelReviews.management)) &&
+    (value.cancelReviews.runtime === undefined || token(value.cancelReviews.runtime));
+}
+function validRates(rates: unknown): rates is WebBillingRate[] {
+  return Array.isArray(rates) && rates.length > 0 && rates.length <= 256 && rates.every((row: unknown) =>
+      object(row) && service(row.service) &&
+      typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 &&
+      typeof row.unit === "string" && row.unit.length > 0 && row.unit.length <= 160 &&
+      decimal(row.amount));
+}
+function validQuote(value: unknown): value is WebBillingQuote {
+  if (!object(value) || !Array.isArray(value.services) || !Array.isArray(value.rates)) return false;
+  return token(value.orderId) && token(value.review) && date(value.expiresAt) &&
+    value.services.length > 0 && value.services.every(service) &&
+    new Set(value.services).size === value.services.length &&
+    micros(value.maximumMicros) && micros(value.baseMicros) &&
+    micros(value.thresholdMicros) && micros(value.cardMinimumMicros) &&
+    typeof value.basePaid === "boolean" && typeof value.priceVersion === "string" &&
+    validRates(value.rates);
+}
+function validReply(value: unknown): value is WebBillingReply {
+  if (!object(value)) return false;
+  if (value.kind === "state") return validPlan(value.plan);
+  if (value.kind === "quote") return validQuote(value.quote);
+  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm"].includes(String(value.action));
+  if (value.kind === "payment") return typeof value.url === "string";
+  if (value.kind === "resume-options") return (value.handoff === null || token(value.handoff)) &&
+    Array.isArray(value.items) && value.items.length <= 32 &&
+    value.items.every((item: unknown) => object(item) &&
+      typeof item.name === "string" && item.name.length > 0 && item.name.length <= 500 &&
+      typeof item.hostname === "string" && item.hostname.length > 0 && item.hostname.length <= 500 &&
+      micros(item.resources) && token(item.review));
+  return false;
+}
+export async function webBillingRequest(command?: WebBillingCommand, fetchImpl: typeof fetch = fetch): Promise<WebBillingReply> {
+  const response = await fetchImpl("/__takosumi/platform/web-billing", {
+    method: command ? "POST" : "GET", credentials: "same-origin", cache: "no-store",
+    redirect: "error", referrerPolicy: "strict-origin",
+    headers: { "X-Takosumi-Billing": "1", ...(command ? { "Content-Type": "application/json" } : {}) },
+    ...(command ? { body: JSON.stringify(command) } : {}),
+  });
+  if (!response.ok) {
+    let code = "unavailable";
+    try {
+      const data: unknown = await response.json();
+      if (object(data) && typeof data.code === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(data.code)) code = data.code;
+    } catch { /* safe generic failure */ }
+    throw new WebBillingError(response.status, code);
+  }
+  const value: unknown = await response.json();
+  if (!validReply(value)) throw new WebBillingError(503, "invalid_response");
+  return value;
+}

@@ -125,6 +125,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "installStore.title": "Store",
   "legal.policiesNav": "Operator policies",
   "nav.account": "Account",
+  "nav.usage": "Billing and usage",
   "nav.backToTakos": "Back to Takos",
   "nav.connections": "Connections",
   "nav.deployContext": "Apps",

@@ -124,6 +124,7 @@ export const jaHome = {
   "installStore.title": "ストア",
   "legal.policiesNav": "運営者のポリシー",
   "nav.account": "アカウント",
+  "nav.usage": "料金と利用量",
   "nav.backToTakos": "Takos に戻る",
   "nav.connections": "接続",
   "nav.deployContext": "アプリの管理",

@@ -26,8 +26,10 @@ import {
   Show,
   Suspense,
   Switch,
+  type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
+import { A } from "@solidjs/router";
 import { ArrowDown, ChevronDown, ExternalLink } from "lucide-solid";
 import { readyOrUndefined, settledOrUndefined } from "../../../lib/resource-read.ts";
 import { listViewport, onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
@@ -60,6 +62,8 @@ import { hasPlatformExtensionCapability, runtimeStandaloneAccountOrigin } from "
 import { isKnownSharedAuthRoutePresent, SharedAuthSessionPreflightError } from "../../../lib/shared-auth-session-preflight.ts";
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import { listWorkspacesCached } from "../../../lib/workspace-list.ts";
+import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { clearInstallBillingReturn, installBillingReturnPath, restoreInstallBillingWorkspace } from "../../../lib/install-billing-return.ts";
 import { createServiceNames } from "../../../lib/service-names.ts";
 import { ensurePageMessages, formatDateTime, intlLocale, locale, type MessageKey, t } from "../../../i18n/index.ts";
 import {
@@ -74,6 +78,7 @@ import { friendlyError } from "../../../lib/error-copy-core.ts";
 import { useLazyChunkError } from "../../../lib/lazy-chunk-error.ts";
 import { routeModule } from "../../../lib/route-module.ts";
 import ManagementUsage from "../../account/components/ManagementUsage.tsx";
+import WebBillingPanel from "./WebBillingPanel.tsx";
 import { billingReadOnly } from "../../account/lib/billing-display.ts";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
 import {
@@ -270,7 +275,7 @@ function SlotEstimate(props: { readonly at: number }) {
   );
 }
 
-export default function BillingTab(props: { readonly workspaceId?: string; readonly actionTarget?: HTMLElement }) {
+export default function BillingTab(props: { readonly workspaceId?: string; readonly actionTarget?: HTMLElement; readonly returnToApp?: JSX.Element }) {
   const [billing, { refetch }] = createResource(
     () => props.workspaceId ?? null,
     (workspaceId) => workspaceId ? getWorkspaceBilling(workspaceId) : undefined,
@@ -314,6 +319,23 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   );
   const mode = createMemo(() => current()?.settings.mode ?? "disabled");
   const readOnly = billingReadOnly();
+  const [nativeBillingState, setNativeBillingState] = createSignal<"pending" | "ready" | "absent">("pending");
+  const webBillingEnabled = () => !readOnly && !props.workspaceId && !commercialBillingEnabled() &&
+    hasPlatformExtensionCapability("takosumi.web-billing.v1") &&
+    !!runtimeStandaloneAccountOrigin();
+  const webBillingIntent = (): "management" | "runtime" | "both" | undefined => {
+    if (typeof window === "undefined") return undefined;
+    const hint = new URLSearchParams(window.location.search).get("intent");
+    return hint === "management" || hint === "runtime" || hint === "both" ? hint : undefined;
+  };
+  const installReturnPath = () => {
+    const session = readSession();
+    return installBillingReturnPath({
+      subject: session?.subject ?? "",
+      accountId: session?.primaryAccountId ?? session?.subject ?? "",
+      workspaceId: currentWorkspaceId(),
+    });
+  };
   const billingContributions = createMemo(() => readOnly ? [] :
     platformContributionsForSlot(readyOrUndefined(contributions), "workspace.billing"),
   );
@@ -326,6 +348,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       billingContributions().some((contribution) => contribution.presentation === "native"),
   );
   const hostedBillingEnabled = () => !props.workspaceId &&
+    (!webBillingEnabled() || nativeBillingState() === "absent") &&
     isKnownSharedAuthRoutePresent() && billingContributions().some(isHostedBillingLink);
   const accountGateway = createMemo(() => hostedBillingEnabled()
     ? billingContributions().find(item => isHostedBillingLink(item) && item.href === "/api/v1/billing/account")
@@ -840,7 +863,28 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
           </Button>
         </Toast>
       </Show>
-      <For each={billingContributions()}>
+      <Show when={webBillingEnabled() && runtimeStandaloneAccountOrigin()}>{origin => (
+        <WebBillingPanel accountOrigin={origin()} intent={webBillingIntent()}
+          onAvailability={available => setNativeBillingState(available ? "ready" : "absent")}
+          returnToApp={props.returnToApp ?? <Show when={installReturnPath()}>{path => (
+            <A href={path()} onClick={event => {
+              if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                const session = readSession();
+                if (!restoreInstallBillingWorkspace({
+                  subject: session?.subject ?? "",
+                  accountId: session?.primaryAccountId ?? session?.subject ?? "",
+                  workspaceId: currentWorkspaceId(),
+                })) {
+                  event.preventDefault();
+                  return;
+                }
+                clearInstallBillingReturn();
+              }
+            }}>{t("billing.web.returnToInstall")}</A>
+          )}</Show>} />
+      )}</Show>
+      <For each={billingContributions().filter(contribution =>
+        !(webBillingEnabled() && nativeBillingState() !== "absent" && isHostedBillingLink(contribution)))}>
         {(contribution) => {
           const label = () =>
             platformContributionLabel(contribution, intlLocale());
@@ -939,7 +983,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       </Show>
 
       <Show when={!aboveHistoryPending()}>
-        <Show when={!readOnly && !props.workspaceId && !commercialBillingEnabled() && runtimeStandaloneAccountOrigin()}>
+        <Show when={!readOnly && !props.workspaceId && !commercialBillingEnabled() &&
+          (!webBillingEnabled() || nativeBillingState() === "absent") && runtimeStandaloneAccountOrigin()}>
           {(origin) => (
             <section class="tg-card usage-standalone-billing" aria-label={t("billing.standalone.title")}>
               <CardHeader
@@ -971,7 +1016,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
           <ManagementUsage
             quota={runQuota()}
             readOnly={readOnly}
-            accountGateway={accountGateway()}
+            webBillingActive={webBillingEnabled() && nativeBillingState() !== "absent"}
+            accountGateway={webBillingEnabled() && nativeBillingState() !== "absent" ? undefined : accountGateway()}
             ownedWorkspace={readyOrUndefined(hostedBillingWorkspace)}
             current={() => isCurrent() && isKnownSharedAuthRoutePresent()}
           />

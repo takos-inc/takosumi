@@ -1,7 +1,7 @@
 import { SharedAuthSessionPreflightError } from "../../lib/shared-auth-session-preflight.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck, readSession } from "../account/lib/session.ts";
-import { installBillingReturnFromLocation, saveInstallBillingReturn } from "../../lib/install-billing-return.ts";
+import { installBillingReturnFromLocation, officialInstallBillingRefusal, saveInstallBillingReturn } from "../../lib/install-billing-return.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import "./install-browse.css";
 import { useDeniedPlanAccount, usePlanRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
@@ -81,7 +81,6 @@ import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { recoverApplyRun } from "../../lib/apply-run-recovery.ts";
 import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
-import { officialInstallBillingRefusal } from "./execution-recovery-link.ts";
 
 /**
  * Why this Plan is being reviewed. Every purpose shares the same review and

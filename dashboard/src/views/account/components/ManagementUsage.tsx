@@ -13,13 +13,17 @@ export default function ManagementUsage(props: {
   readonly ownedWorkspace?: string;
   readonly current: () => boolean;
   readonly readOnly: boolean;
+  readonly webBillingActive?: boolean;
 }) {
   const inventory = () => managementInventory(props.quota);
   const contractHref = () => props.accountGateway && props.ownedWorkspace && props.current()
     ? billingContributionHref(props.accountGateway, props.ownedWorkspace, false)
     : undefined;
   return (
-    <section class="acct-list-section" aria-labelledby="management-usage-title" data-testid="management-usage">
+    <section class="acct-list-section" aria-labelledby={props.webBillingActive ? undefined : "management-usage-title"}
+      aria-label={props.webBillingActive ? t("billing.management.freeHeadline") : undefined}
+      data-testid="management-usage">
+      <Show when={props.webBillingActive} fallback={<>
       <h2 class="acct-list-title" id="management-usage-title">{t("billing.management.title")}</h2>
       <p class="usage-note">{t("billing.management.free")}</p>
       <Show when={inventory().length}>
@@ -58,6 +62,17 @@ export default function ManagementUsage(props: {
       </Show>
       <Show when={props.readOnly}>
         <p class="usage-note">{t("billing.management.readOnly")}</p>
+      </Show>
+      </>}>
+        <details class="web-billing-management">
+          <summary>{t("billing.management.freeHeadline")}</summary>
+          <p>{t("billing.management.free")}</p>
+          <p>{t("billing.cloudCosts")}</p>
+          <nav aria-label={t("billing.management.title")}>
+            <A href="/account#runner-settings">{t("account.runner.title")}</A>
+            <A href="/connections">{t("billing.management.connections")}</A>
+          </nav>
+        </details>
       </Show>
     </section>
   );

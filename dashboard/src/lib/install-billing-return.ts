@@ -18,6 +18,16 @@ type Source = Pick<InstallPrefill, "git"> &
 type Save = Owner & { readonly source: Source; readonly attemptId?: string };
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+/** Explicit account/compute payment refusals; a generic failed Plan is not enough. */
+export function officialInstallBillingRefusal(code: string | undefined): boolean {
+  return code === "payment_required" || code === "runner_payment_method_required" ||
+    code === "runner_spending_limit_reached" ||
+    code === "plan_billing_subscription_required" ||
+    code === "plan_billing_monthly_spending_limit" ||
+    code === "plan_billing_payment_method_required" ||
+    code === "plan_billing_payment_required";
+}
+
 function targetStore(storage?: Store): Store | undefined {
   if (storage) return storage;
   try { return typeof sessionStorage === "undefined" ? undefined : sessionStorage; }

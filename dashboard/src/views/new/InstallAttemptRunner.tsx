@@ -34,7 +34,7 @@ import {
 } from "../../lib/app-handoff.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
-import { installBillingReturnFromLocation, saveInstallBillingReturn } from "../../lib/install-billing-return.ts";
+import { installBillingReturnFromLocation, officialInstallBillingRefusal, saveInstallBillingReturn } from "../../lib/install-billing-return.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import {
   cancelDashboardRecovery,
@@ -55,7 +55,6 @@ import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
 import { customerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
-import { officialInstallBillingRefusal } from "./execution-recovery-link.ts";
 import {
   attemptProblemKey,
   INSTALL_SCREEN_STAGES,

@@ -552,6 +552,31 @@ export function registerNavigationAccountCases(mode: string): void {
       });
     }
 
+    test("first-party billing opens from the main menu without prefetching financial data", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize(DESKTOP);
+      const billingCalls: string[] = [];
+      await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
+        json: createTakosumiWellKnownDocument({
+          origin: new URL(route.request().url()).origin,
+          extensions: ["takosumi.standalone-account.v1", "takosumi.web-billing.v1"],
+          endpoints: { "takosumi.standalone-account.v1": "https://billing.example.test" },
+        }, true),
+      }));
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        billingCalls.push(route.request().method());
+        return route.fulfill({ status: 404, json: { code: "not_found" } });
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: /ユーザーメニュー|User menu/u }).click();
+      const shortcut = page.getByRole("group", { name: /ユーザーメニュー|User menu/u }).getByRole("link", { name: "料金と利用量" });
+      await expect(shortcut).toHaveAttribute("href", "/account/usage");
+      expect(billingCalls).toEqual([]);
+      await shortcut.click();
+      await expect(page).toHaveURL(/\/account\/usage$/u);
+      await expect.poll(() => billingCalls).toEqual(["GET"]);
+    });
+
     test("primary navigation has no workspace switcher and Home lists owned and shared apps", async ({ page }) => {
       const errors = collectPageErrors(page);
       const apiReads: string[] = [];
@@ -579,6 +604,7 @@ export function registerNavigationAccountCases(mode: string): void {
       const menu = page.getByRole("group", { name: /ユーザーメニュー|User menu/u });
       await expect(menu.getByRole("link", { name: "アカウント" })).toHaveAttribute("href", "/account");
       await expect(menu).not.toContainText("デプロイ履歴");
+      await expect(menu.getByRole("link", { name: "料金と利用量" })).toHaveCount(0);
       await page.keyboard.press("Escape");
       await shot(page, "nav-desktop-app-ownership");
 

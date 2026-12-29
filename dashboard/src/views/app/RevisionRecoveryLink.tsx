@@ -2,7 +2,7 @@ import { onCleanup, Show } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import { Button } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
-import { isTakosEmbeddedRuntime, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
+import { hasPlatformExtensionCapability, isTakosEmbeddedRuntime, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { executionRecoveryTarget } from "../../lib/execution-recovery-target.ts";
 
@@ -18,7 +18,10 @@ export function RevisionRecoveryLink(props: {
     const label = link.destination === "connections" ? "nav.connections"
       : link.destination === "payment-method" ? "app.version.openPayment"
       : "app.version.openLimits";
-    return { href: link.href, label: t(label) };
+    // Keep the editor open and re-read the grant on focus. Opening billing
+    // never reruns an update or discards the user's unsaved inputs.
+    const local = link.destination !== "connections" && hasPlatformExtensionCapability("takosumi.web-billing.v1");
+    return { href: local ? "/account/usage?intent=management" : link.href, label: t(label) };
   };
   const refresh = () => props.onReturn();
   const watchReturn = () => window.addEventListener("focus", refresh, { once: true });

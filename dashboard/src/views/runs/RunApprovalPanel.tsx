@@ -28,7 +28,7 @@ import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { billingSetupUrlForRunFailure } from "../../lib/run-errors.ts";
-import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
+import { hasPlatformExtensionCapability, isTakosEmbeddedRuntime, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import {
   canApproveRun,
   isDeployApprovalCandidate,
@@ -280,6 +280,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
   };
 
   const CostSummary = props.CostSummary;
+  const inDashboard = () => hasPlatformExtensionCapability("takosumi.web-billing.v1") && !isTakosEmbeddedRuntime();
   const r = () => props.run;
   const retryScope = createMemo(() => initialRetryScope(r(), props.retryCapsule()), undefined, {
     equals: sameRetryScope,
@@ -392,8 +393,8 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
         <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly() }) : undefined}>
           {(setupUrl) => (
             <Button
-              href={setupUrl()}
-              target="_blank"
+              href={inDashboard() ? "/account/usage?intent=management" : setupUrl()}
+              target={inDashboard() ? undefined : "_blank"}
               rel="noopener noreferrer"
               variant="primary"
             >
