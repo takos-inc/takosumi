@@ -467,7 +467,9 @@ export function registerWebBillingCase(mode: string): void {
       await expect(panel.getByRole("button", { name: "支払い方法を変更" })).toHaveCount(0);
       state = "action-required";
       await page.reload();
-      await expect(panel.getByText("カード会社での本人認証", { exact: false })).toBeVisible();
+      await expect(panel.getByText("カードの承認が完了していません。", { exact: false })).toBeVisible();
+      await expect(panel.getByRole("link", { name: "支払いのサポート" })).toHaveAttribute("href", "/support");
+      await expect(panel.locator("a[href*='/account/payment-method']")).toHaveCount(0);
       await expect(panel.getByRole("button", { name: /支払い方法を変更|を支払う|未払いの金額を確認/u })).toHaveCount(0);
       expect(calls).toHaveLength(3);
     });

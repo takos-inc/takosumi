@@ -579,8 +579,7 @@ export default function WebBillingPanel(props: {
               <div class="web-billing-payment">
                 <strong>{t("billing.web.paymentAttention")}</strong>
                 <p>{t("billing.web.paymentChallenge")}</p>
-                <a class="web-billing-text-button" href={props.accountOrigin + "/account/payment-method"}
-                  rel="noopener noreferrer">{t("billing.web.paymentFallback")}</a>
+                <a class="web-billing-text-button" href="/support">{t("billing.web.paymentSupport")}</a>
               </div>
             </Show>
             <Show when={current().state === "failed" && !paymentReview() && !changingCard()}>
