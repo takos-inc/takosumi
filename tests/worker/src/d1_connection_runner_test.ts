@@ -330,6 +330,30 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
   }
   await update(observed);
   await check();
+  // Multiple reconciliations can overlap a single cold start. The next
+  // lease has today's updatedAt and the previous completed poll's expiry.
+  const later = new Date(Date.parse(updatedAt) + 2_000).toISOString();
+  const held = { ...observed, generation: 3, updatedAt: later };
+  const setLease = async (record: typeof held, token: string | null, end: string | null) => {
+    await db.prepare(`update git_install_plans set record_json=?, generation=3, updated_at=?,
+      reconcile_lease_token=?, reconcile_lease_expires_at=? where id=?`)
+      .bind(JSON.stringify(record), later, token, end, planId).run();
+  };
+  const end = new Date(Date.parse(later) + 30_000).toISOString();
+  await setLease(held, "lease_next", end);
+  await check();
+  for (const change of [
+    { ...held, sourceSyncRunId: "someone-else" },
+    { ...held, expiresAt: new Date(Date.parse(later) + 86_401_000).toISOString() },
+    { ...held, source: { ...held.source, path: "another" } },
+  ]) {
+    await setLease(change, "lease_next", end);
+    await expect(check()).rejects.toThrow("not admitted");
+  }
+  await setLease(held, null, null);
+  await expect(check()).rejects.toThrow("not admitted");
+  await setLease({ ...held, expiresAt: new Date(Date.parse(later) + 86_400_000).toISOString() }, null, null);
+  await check();
   await db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
   await expect(check()).rejects.toThrow("not admitted");
   await db.prepare("update connections set status='verified' where id=?").bind(connection.id).run();

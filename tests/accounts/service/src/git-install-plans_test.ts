@@ -2397,7 +2397,23 @@ async ({ preference, registration }) => {
   });
   const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
   await reconcile();
-  await reconcile();
+  const pending = (await reconcile()).installPlan;
+  const beforePoll = await fixture.planStore.get(id);
+  expect(pending.phase).toBe("syncing_source");
+  expect(pending.sourceSyncRunId).toBeTruthy();
+  const observed = await Promise.all([reconcile(), reconcile()]);
+  for (const result of observed) {
+    expect(result.installPlan.generation).toBe(pending.generation);
+    expect(result.userAction.kind).toBe("wait");
+  }
+  expect(await fixture.planStore.get(id)).toEqual(beforePoll);
+  expect(fixture.syncRuns.size).toBe(1);
+  const running = fixture.syncRuns.get(pending.sourceSyncRunId)!;
+  fixture.syncRuns.set(running.id, { ...running, status: "running" });
+  const live = await reconcile();
+  expect(live.installPlan.generation).toBe(pending.generation);
+  expect(live.userAction.kind).toBe("wait");
+  expect(await fixture.planStore.get(id)).toEqual(beforePoll);
   fixture.succeedSourceSync();
   let paused: any;
   for (let step = 0; step < 6; step += 1) {
@@ -8193,7 +8209,7 @@ function installFixture(
     mutationCount: () =>
       counts.source + counts.sync + counts.capsule + counts.plan,
     succeedSourceSync() {
-      const current = [...syncRuns.values()].find((run) => run.status === "queued");
+      const current = [...syncRuns.values()].find((run) => run.status === "queued" || run.status === "running");
       if (!current) return;
       const requestedSnapshotId = current.snapshotId;
       const canonicalSnapshotId = options.canonicalSnapshotId ?? requestedSnapshotId;

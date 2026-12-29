@@ -2652,6 +2652,37 @@ function awaitingResubmission(
   };
 }
 
+// The RunOwner fences a recorded customer sync. A progress read cannot
+// acquire its own lease, refresh an approval or dispatch another task.
+async function observeRunningCustomerSync(
+  ctx: ControlDispatchContext, plan: StoredGitInstallPlan,
+): Promise<Response | undefined> {
+  const expected = plan.workspaceManagementAuthority;
+  if (plan.mode !== "attempt" || plan.operation !== "install" || plan.phase !== "syncing_source" ||
+    plan.diagnostic || plan.capsuleId || !plan.customerApprovalRequired ||
+    plan.customerPreparationConsent?.phase !== "source_preparation" ||
+    !plan.sourceId || !plan.sourceSyncRunId || !expected ||
+    !canUseRunnerPreference(ctx) || plan.actorSubject !== ctx.session.subject ||
+    plan.createdBy !== ctx.session.subject || plan.sourceId !== deterministicInstallSourceId(plan.id)) return;
+  const evidence = await installSourceSyncEvidence(plan, plan.sourceId);
+  if (evidence.runId !== plan.sourceSyncRunId) return;
+  const sync = await ctx.operations.getSourceSyncRun(evidence.runId).catch(() => undefined);
+  if (!sync || (sync.status !== "queued" && sync.status !== "running") ||
+    sync.kind !== "source_sync" || sync.intent !== "manual_plan" ||
+    sync.id !== evidence.runId || sync.sourceId !== plan.sourceId ||
+    (sync.actorAccountId !== undefined && sync.actorAccountId !== plan.actorSubject) ||
+    sync.workspaceId !== plan.workspaceId || sync.runnerProfileId !== plan.options.runnerProfileId ||
+    (sync.requestedSnapshotId ?? sync.snapshotId) !== evidence.snapshotId ||
+    sync.url !== plan.source.url || sync.ref !== plan.source.ref || sync.path !== plan.source.path) return;
+  const denied = await recheckRunnerSettingsAccess(ctx, plan.workspaceId);
+  if (denied) return denied;
+  const current = await ctx.operations.workspaces.captureManagementAuthority(plan.workspaceId);
+  if (current.workspaceId !== plan.workspaceId || current.managementState !== "active" ||
+    expected.workspaceId !== plan.workspaceId || expected.managementState !== "active" ||
+    current.managementEpoch !== expected.managementEpoch) return;
+  return await installPlanJson(ctx, plan);
+}
+
 async function reconcileInstallPlan(
   ctx: ControlDispatchContext,
   observed: StoredGitInstallPlan,
@@ -2666,7 +2697,13 @@ async function reconcileInstallPlan(
   ) {
     return await installPlanJson(ctx, observed);
   }
-  if (!backgroundPreparation) await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
+  // Every transition, including completion, still goes through the
+  // ordinary reconcile claim and fresh execution consent.
+  if (!backgroundPreparation) {
+    const pending = await observeRunningCustomerSync(ctx, observed);
+    if (pending) return pending;
+    await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
+  }
   // Rows written before management-epoch persistence are terminal-read
   // compatible only. Never recapture a newer authority for a nonterminal
   // legacy coordinator, because that would bless stale preparation.
