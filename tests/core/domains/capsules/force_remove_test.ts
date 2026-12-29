@@ -337,12 +337,15 @@ describe("CapsulesService.forceRemoveCapsule", () => {
       } as unknown as Parameters<OpenTofuControlStore["putPlanRun"]>[0];
       await store.putPlanRun(plan);
       const service = new CapsulesService({ store, now: () => new Date(LATER) });
-      const remove = () => service.forceRemoveCapsule(current.id, "no longer managed", undefined, current,
+      const reviewed = { ...current, expectedUndispatchedDestroyRunId: "remove_attempt" };
+      const remove = () => service.forceRemoveCapsule(current.id, "no longer managed", undefined, reviewed,
         { expectedAppAuthority: null, expectedWorkspaceOwnerId: "user_test" });
       const conflict = { code: "failed_precondition", details: { reason: CAPSULE_LIFECYCLE_BUSY_REASON } };
+      expect(await service.canDetachUndispatchedDestroy(current, "remove_attempt")).toBe(false);
       await expect(remove()).rejects.toMatchObject(conflict);
       const failed = (providerDispatched?: boolean) => ({
         id: "remove_attempt", operation: "destroy", status: "failed", runnerProfileId: "opentofu-default",
+        diagnostics: [{ severity: "error", code: "runtime_safety_mismatch", message: "Stopped before dispatch" }],
         capsuleId: current.id, workspaceId, planRunId: plan.id,
         expected: { planRunId: plan.id, planDigest, capsuleId: current.id,
           currentStateVersionId: current.currentStateVersionId, capsuleExecutionAuthorityEpoch: epoch },
@@ -352,15 +355,38 @@ describe("CapsulesService.forceRemoveCapsule", () => {
       }) as unknown as Parameters<OpenTofuControlStore["putApplyRun"]>[0];
       for (const dispatched of [true, undefined]) {
         await store.putApplyRun(failed(dispatched));
+        expect(await service.canDetachUndispatchedDestroy(current, "remove_attempt")).toBe(false);
+        await expect(remove()).rejects.toMatchObject(conflict);
+      }
+      for (const diagnostics of [[], [{ severity: "error" as const, code: "runner_mutation_indeterminate", message: "Unverified" }]]) {
+        await store.putApplyRun({ ...failed(false), diagnostics });
+        expect(await service.canDetachUndispatchedDestroy(current, "remove_attempt")).toBe(false);
         await expect(remove()).rejects.toMatchObject(conflict);
       }
       await store.putApplyRun(failed(false));
+      expect(await service.canDetachUndispatchedDestroy(current, "remove_attempt")).toBe(true);
+      expect(await service.canDetachUndispatchedDestroy(current, "another_attempt")).toBe(false);
+      expect(await service.canDetachUndispatchedDestroy({ ...current, workspaceId: "another_workspace" }, "remove_attempt")).toBe(false);
+      expect(await service.canDetachUndispatchedDestroy({ ...current, updatedAt: LATER }, "remove_attempt")).toBe(false);
+      expect(await service.canDetachUndispatchedDestroy({ ...current, ownershipEpoch: (current.ownershipEpoch ?? 0) + 1 }, "remove_attempt")).toBe(false);
+      expect(await service.canDetachUndispatchedDestroy({ ...current, uninstall: {
+        id: "reservation", revision: 1, phase: "scheduled", requestedAt: AT,
+        requester: { subject: "user_test" }, scheduledDestroyAt: LATER,
+        previousStatus: "error",
+      } }, "remove_attempt")).toBe(false);
+      await expect(service.forceRemoveCapsule(current.id, "no longer managed", undefined,
+        { ...current, expectedUndispatchedDestroyRunId: "another_attempt" },
+        { expectedAppAuthority: null, expectedWorkspaceOwnerId: "user_test" })).rejects.toMatchObject(conflict);
+      await expect(service.forceRemoveCapsule(current.id, "no longer managed", undefined,
+        reviewed)).rejects.toMatchObject(conflict);
       const detached = await remove();
       expect(detached.status).toBe("destroyed");
       expect(detached.currentStateVersionId).toBe(current.currentStateVersionId);
       expect(await store.getCapsuleExecutionAuthorityEpoch(current.id)).toBe(epoch + 1);
       expect((await store.getApplyRun("remove_attempt"))?.status).toBe("failed");
       expect((await store.getPlanRun(plan.id))?.status).toBe("succeeded");
+      expect(await service.canDetachUndispatchedDestroy(current, "remove_attempt")).toBe(false);
+      await expect(remove()).rejects.toMatchObject(conflict);
     });
 
     test(`${label}: Workspace-owner fallback and review snapshot are checked at commit`, async () => {

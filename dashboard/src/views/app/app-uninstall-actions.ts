@@ -5,7 +5,7 @@ import {
   getCapsule, getCapsuleApp, readRemovalOffer, type RemovalIntent,
 } from "../../lib/control-api-apps.ts";
 import { getRun } from "../../lib/control-api-runs.ts";
-import { appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, isAppRemovalRun, undispatchedRemoval } from "../../lib/app-access.ts";
 import { confirmsCapsuleRemoval } from "./app-uninstall-flow-state.ts";
 import {
   appUninstallConnectionNotice,
@@ -208,7 +208,11 @@ function sameRemoval(ctx: UninstallActionContext, request: UninstallAttempt, sho
   const current = ctx.capsule();
   const app = ctx.app();
   const prior = request.before;
-  if (!current || !app || !ctx.ownsUninstall(request) || appRemovalStateIssue(app)) return false;
+  if (!current || !app || !ctx.ownsUninstall(request)) return false;
+  const reviewedRun = request.managementOnly ? undispatchedRemoval(shown) : undefined;
+  if (reviewedRun !== undefined) {
+    if (undispatchedRemoval(app) !== reviewedRun || current.updatedAt !== prior.updatedAt) return false;
+  } else if (appRemovalStateIssue(app) || appRemovalStateIssue(shown)) return false;
   const plan = (row: CapsuleAppView) =>
     row.progress.review?.runType === "destroy_plan" ? row.progress.review.runId : undefined;
   const removal = (row: CapsuleAppView) =>
@@ -422,15 +426,17 @@ export async function executeForceRemoveCapsule(ctx: UninstallActionContext): Pr
   if (!inst || !shown?.applied || shown.uninstall.scheduled || shown.progress.run ||
     shown.state === "uninstalling" || shown.state === "uninstall_scheduled" ||
     !ctx.isOwner() || ctx.uninstallBusy() || ctx.reviewBusy() ||
-    ctx.uninstallRecovery() || ctx.sectionError()?.uninstallPlanUnconfirmed || appRemovalStateIssue(shown)) return;
-  const selection = ctx.uninstallAttempt("schedule", inst);
+    ctx.uninstallRecovery() || ctx.sectionError()?.uninstallPlanUnconfirmed) return;
+  const reviewedRun = undispatchedRemoval(shown);
+  if (appRemovalStateIssue(shown) && !reviewedRun) return;
+  const selection = { ...ctx.uninstallAttempt("schedule", inst), managementOnly: true as const };
   ctx.refs.confirmation?.abort();
   const confirmation = new AbortController();
   ctx.refs.confirmation = confirmation;
   const ok = await ctx.confirm({
     signal: confirmation.signal,
     title: t("app.uninstall.forceRemoveConfirmTitle", { name: ctx.displayName() }),
-    message: t("app.uninstall.forceRemoveConfirmBody"),
+    message: t(reviewedRun ? "app.uninstall.undispatchedConfirm" : "app.uninstall.forceRemoveConfirmBody"),
     confirmText: t("app.uninstall.forceRemoveCta"),
     cancelText: t("common.cancel"),
     danger: true,
@@ -439,13 +445,14 @@ export async function executeForceRemoveCapsule(ctx: UninstallActionContext): Pr
   if (!ok || !ctx.ownsUninstall(selection) || ctx.uninstallBusy() || ctx.reviewBusy() ||
     ctx.uninstallRecovery() || ctx.sectionError()?.uninstallPlanUnconfirmed ||
     !sameRemoval(ctx, selection, shown)) return;
-  const operation = { ...selection, managementOnly: true as const, epoch: ctx.nextUninstallEpoch() };
+  const operation = { ...selection, epoch: ctx.nextUninstallEpoch() };
   ctx.setUninstallBusy(true);
   ctx.setUninstallError(undefined);
   ctx.setUninstallRecovery(undefined);
   try {
     const result = await forceRemoveCapsule(inst.id, {
       isCurrent: () => ctx.ownsUninstall(operation), expected: operation.before,
+      ...(reviewedRun ? { expectedUndispatchedDestroyRunId: reviewedRun } : {}),
     });
     if (!ctx.ownsUninstall(operation)) return;
     if (result.capsule?.status === "destroyed" && result.capsule.id === inst.id &&

@@ -996,6 +996,12 @@ export interface CapsuleAppProgress {
 }
 
 export interface CapsuleAppUninstall {
+  /**
+   * Owner-only hint for management removal. The latest matching destroy
+   * stopped before provider dispatch. Earlier operations may have reached
+   * the cloud. The server rechecks the reviewed attempt before detaching.
+   */
+  readonly undispatchedDestroyRunId?: string;
   /** Current consumers affected if this provider is removed. */
   readonly impact: { readonly usedBy: readonly CapsuleAppLink[] };
   /**

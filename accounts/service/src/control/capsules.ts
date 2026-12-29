@@ -407,7 +407,20 @@ export async function handleCapsules(
           { reason: "capsule_force_remove_unavailable" },
         );
       }
+      const body = await readOptionalJsonObject(request);
+      if (!body) return errorJson("invalid_request", "Invalid removal request.", 400, request);
+      const extended = Object.hasOwn(body, "expectedUndispatchedDestroyRunId");
+      const expectedUndispatchedDestroyRunId = typeof body.expectedUndispatchedDestroyRunId === "string"
+        ? body.expectedUndispatchedDestroyRunId : undefined;
+      if (extended && (!expectedUndispatchedDestroyRunId ||
+        expectedUndispatchedDestroyRunId.length > 256 ||
+        expectedUndispatchedDestroyRunId.trim() !== expectedUndispatchedDestroyRunId ||
+        /[\u0000-\u001f\u007f]/u.test(expectedUndispatchedDestroyRunId))) {
+        return errorJson("invalid_request", "Invalid destroy attempt ID.", 400, request);
+      }
       if (capsule.status === "destroyed") {
+        if (extended) return errorJson("failed_precondition", "The app changed before removal.", 409,
+          request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
         await forceRemove.call(
           operations.capsules,
           capsule.id,
@@ -415,24 +428,57 @@ export async function handleCapsules(
         );
         return json({ capsule: publicCapsule(capsule), alreadyDeleted: true });
       }
-      const body = await readOptionalJsonObject(request);
-      if (!body) return errorJson("invalid_request", "Invalid removal request.", 400, request);
       // Existing clients send no body. A dashboard click is bound to the
       // exact version the owner saw, including a change during admission.
       if (Object.keys(body).length && (
-        Object.keys(body).length !== 4 ||
+        Object.keys(body).length !== (extended ? 5 : 4) ||
         body.expectedStateVersionId !== (capsule.currentStateVersionId ?? null) ||
         body.expectedStateGeneration !== capsule.currentStateGeneration ||
         body.expectedInstallConfigId !== capsule.installConfigId ||
         body.expectedUpdatedAt !== capsule.updatedAt
       )) return errorJson("failed_precondition", "The app changed before removal.", 409,
         request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+      if (extended && expectedUndispatchedDestroyRunId) {
+        if (ctx.session.credential !== "session" || auth.authority !== "app" ||
+          auth.access.role !== "owner" || auth.access.ownerAccountId !== actor) {
+          return errorJson("forbidden", "Only the current app owner may detach this failed destroy.", 403, request);
+        }
+        if (capsule.status !== "error" || !capsule.currentStateVersionId ||
+          !capsuleHasAppliedState(capsule) ||
+          capsule.uninstall?.phase === "scheduled" || capsule.uninstall?.phase === "destroying") {
+          return errorJson("failed_precondition", "The app changed before removal.", 409,
+            request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+        }
+        const listRuns = operations.listCapsuleRunsPage;
+        const latest = typeof listRuns === "function"
+          ? await listRuns.call(operations, capsule.id, {
+            workspaceId: capsule.workspaceId, limit: 1, types: CAPSULE_APP_LIFECYCLE_RUN_TYPES,
+          }).then((page) => page.runs[0]).catch(() => undefined)
+          : undefined;
+        if (!latest || latest.id !== expectedUndispatchedDestroyRunId ||
+          latest.capsuleId !== capsule.id || latest.workspaceId !== capsule.workspaceId ||
+          latest.type !== "destroy_apply" || latest.status !== "failed" ||
+          latest.errorCode !== "runtime_safety_mismatch") {
+          return errorJson("failed_precondition", "The destroy attempt is no longer current.", 409,
+            request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+        }
+        const canDetach = operations.capsules.canDetachUndispatchedDestroy;
+        const permitted = typeof canDetach === "function"
+          ? await canDetach.call(operations.capsules, capsule, expectedUndispatchedDestroyRunId)
+            .catch(() => false)
+          : false;
+        if (permitted !== true) {
+          return errorJson("failed_precondition", "The destroy attempt cannot be detached.", 409,
+            request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+        }
+      }
       const updated = await forceRemove.call(
         operations.capsules,
         capsule.id,
         "owner requested force removal without remote destroy",
         requireCapturedManagement(),
-        capsule,
+        extended && expectedUndispatchedDestroyRunId
+          ? { ...capsule, expectedUndispatchedDestroyRunId } : capsule,
         auth.authority === "app"
           ? { expectedAppAuthority: {
             ownerAccountId: actor, ownershipEpoch: auth.access.ownershipEpoch,

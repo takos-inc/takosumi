@@ -1378,11 +1378,44 @@ export class CapsulesService {
       : await abandon();
   }
 
+  /** Read-only hint; the removal command must recheck this evidence at commit. */
+  async canDetachUndispatchedDestroy(capsule: Capsule, attemptId: string): Promise<boolean> {
+    if (!capsule?.id || capsule.status !== "error" || !attemptId?.trim()) return false;
+    const sameReview = (current: Capsule): boolean =>
+      current.id === capsule.id && current.workspaceId === capsule.workspaceId &&
+      current.environment === capsule.environment && current.status === capsule.status &&
+      current.currentStateVersionId === capsule.currentStateVersionId &&
+      current.currentStateGeneration === capsule.currentStateGeneration &&
+      current.installConfigId === capsule.installConfigId && current.updatedAt === capsule.updatedAt &&
+      current.ownershipEpoch === capsule.ownershipEpoch &&
+      current.managementEpoch === capsule.managementEpoch &&
+      current.uninstall?.id === capsule.uninstall?.id &&
+      current.uninstall?.revision === capsule.uninstall?.revision &&
+      current.uninstall?.phase === capsule.uninstall?.phase;
+    try {
+      const epoch = await this.#store.getCapsuleExecutionAuthorityEpoch(capsule.id);
+      const current = await this.#store.getCapsule(capsule.id);
+      if (epoch === undefined || !current || !sameReview(current) ||
+        !current.currentStateVersionId || current.currentStateGeneration < 1 ||
+        current.uninstall?.phase === "scheduled" || current.uninstall?.phase === "destroying") return false;
+      const retired = await this.#undispatchedDestroy(current, epoch, attemptId);
+      if (retired?.attemptId !== attemptId) return false;
+      const [latestEpoch, latest] = await Promise.all([
+        this.#store.getCapsuleExecutionAuthorityEpoch(capsule.id),
+        this.#store.getCapsule(capsule.id),
+      ]);
+      return latestEpoch === epoch && latest !== undefined && sameReview(latest);
+    } catch {
+      return false;
+    }
+  }
+
   async forceRemoveCapsule(
     id: string,
     reason: string,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
-    reviewed?: Pick<Capsule, "currentStateVersionId" | "currentStateGeneration" | "installConfigId" | "updatedAt">,
+    reviewed?: Pick<Capsule, "currentStateVersionId" | "currentStateGeneration" | "installConfigId" | "updatedAt"> &
+      { readonly expectedUndispatchedDestroyRunId?: string },
     owner?: Pick<CommitCapsuleForceRemovalInput, "expectedAppAuthority" | "expectedWorkspaceOwnerId">,
   ): Promise<Capsule> {
     const expected = reviewed ? { ...reviewed } : undefined;
@@ -1392,6 +1425,10 @@ export class CapsulesService {
       : { ...expectedWorkspaceManagementAuthority };
     const existing = await this.#requireCapsule(id);
     if (existing.status === "destroyed") {
+      if (expected?.expectedUndispatchedDestroyRunId !== undefined) {
+        throw new OpenTofuControllerError("failed_precondition", "The app changed before removal.",
+          { reason: CAPSULE_LIFECYCLE_BUSY_REASON });
+      }
       await this.#revokeCapsuleInterfaceLinks?.(existing.workspaceId, existing.id);
       await this.#retireAbandonedSource(existing);
       return existing;
@@ -1416,8 +1453,14 @@ export class CapsulesService {
           { reason: CAPSULE_LIFECYCLE_BUSY_REASON });
       }
       const retired = expected && ownership
-        ? await this.#undispatchedDestroy(current, prepared.executionAuthorityEpoch)
+        ? await this.#undispatchedDestroy(current, prepared.executionAuthorityEpoch, expected.expectedUndispatchedDestroyRunId)
         : undefined;
+      if (expected?.expectedUndispatchedDestroyRunId !== undefined &&
+        (ownership?.expectedAppAuthority === undefined || current.currentStateGeneration < 1 ||
+          retired?.attemptId !== expected.expectedUndispatchedDestroyRunId)) {
+        throw new OpenTofuControllerError("failed_precondition", "The app changed before removal.",
+          { reason: CAPSULE_LIFECYCLE_BUSY_REASON });
+      }
       const result = await commit.call(this.#store, {
         capsuleId: current.id,
         ...(retired ? { undispatchedDestroy: retired } : {}),
@@ -1494,7 +1537,7 @@ export class CapsulesService {
    * may retire that plan. The commit still excludes new reviews and live runs
    * and advances the execution epoch so the retired plan cannot be applied.
    */
-  async #undispatchedDestroy(capsule: Capsule, epoch: number) {
+  async #undispatchedDestroy(capsule: Capsule, epoch: number, reviewedAttemptId?: string) {
     if (capsule.status !== "error" || !capsule.currentStateVersionId) return;
     const { rows: [attempt, plan] } = await this.#store.listRunsByCapsulePage(capsule.id, {
       workspaceId: capsule.workspaceId,
@@ -1504,6 +1547,9 @@ export class CapsulesService {
     if (!attempt || !isApplyRunRecord(attempt) || attempt.operation !== "destroy" ||
       attempt.capsuleId !== capsule.id || attempt.workspaceId !== capsule.workspaceId ||
       attempt.status !== "failed" || !Number.isSafeInteger(attempt.finishedAt) || attempt.executionEvidence ||
+      (reviewedAttemptId !== undefined && (attempt.id !== reviewedAttemptId ||
+        !attempt.diagnostics?.some(d => d.severity === "error" && d.code === "runtime_safety_mismatch") ||
+        attempt.diagnostics.some(d => d.severity === "error" && d.code !== "runtime_safety_mismatch"))) ||
       attempt.auditEvents.at(-1)?.type !== "apply.failed" ||
       attempt.auditEvents.at(-1)?.data?.providerDispatched !== false ||
       attempt.auditEvents.some((event) => event.data?.providerDispatched === true ||

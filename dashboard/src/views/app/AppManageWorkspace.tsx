@@ -119,7 +119,7 @@ import { AppSection } from "./app-ui.tsx";
 import { attentionBannerRendersPrimaryAction, consolidateAttentionProblems } from "./app-attention-problems.ts";
 import { hasPlatformExtensionCapability, isTakosEmbeddedRuntime } from "../../lib/runtime-capabilities.ts";
 import { forgetAppHistory, historyReturnKey } from "./app-history-return.ts";
-import { appPrimaryAllowed, appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
+import { appPrimaryAllowed, appRemovalStateIssue, isAppRemovalRun, undispatchedRemoval } from "../../lib/app-access.ts";
 import type { AppDangerActionKind, AppDangerController } from "./AppDangerSection.tsx";
 import type { ActiveReview, AppReviewPanelController, ReviewSection } from "./AppReviewPanel.tsx";
 import type { OwnedOlderHistory } from "./app-secondary-actions.ts";
@@ -2585,10 +2585,11 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   };
   const canDetachFromAttention = (view: CapsuleAppView) =>
     isOwner() && view.applied && view.state === "needs_attention" &&
-    (view.primaryAction === "fix_connection" ||
+    (view.primaryAction === "fix_connection" || undispatchedRemoval(view) ||
       (view.primaryAction === "retry" && appUninstallFailure(view) && appUninstallConnectionNotice(view))) &&
     !view.uninstall.scheduled && activeSection() !== "danger" && !review() && !view.progress.run &&
-    !view.progress.review && !view.progress.revisionPreparing && !appRemovalStateIssue(view) &&
+    !view.progress.review && !view.progress.revisionPreparing &&
+    (!appRemovalStateIssue(view) || Boolean(undispatchedRemoval(view))) &&
     !uninstallRecovery() && !sectionError()?.uninstallPlanUnconfirmed;
   // A failed cloud removal has two distinct choices. The original recovery
   // action remains available in Details, using the same permissions and handler.

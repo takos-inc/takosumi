@@ -789,6 +789,18 @@ to `incomplete` and does not establish a mismatch. Neither response adds a
 client ID, issuer URL, account identity or credential. Viewing this notice
 does not edit the registration, change owners or start a Run.
 
+For an owner, `uninstall.undispatchedDestroyRunId` identifies a failed
+destroy attempt that the server verified stopped before provider dispatch.
+This is only a hint for disconnecting the app from Takosumi. Earlier changes
+may have reached the provider. It never permits another cloud operation.
+The dashboard sends the ID as `expectedUndispatchedDestroyRunId` alongside
+the reviewed state version, generation, configuration and update time to
+`POST /api/v1/capsules/{id}/force-remove`. The service checks ownership,
+the exact latest attempt, the original approved plan and the absence of
+an active apply again. Keep the app if any check fails. Successful removal
+retires access and links, preserves the stored state and run history and
+does not confirm that cloud resources or charges ended.
+
 The view also lists every launchable screen (`screens`), the adopted version and
 the newest snapshot of the same ref (`version.current`, `version.latest`,
 `updateAvailable`, `stale`, `autoUpdate`), in-progress work (`progress`), the

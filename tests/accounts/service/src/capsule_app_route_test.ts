@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { CapsuleAppView } from "takosumi-contract/capsules";
+import type { Capsule } from "takosumi-contract/install-configs";
 import type { CapsuleRequiredInterface, Interface, InterfaceLink } from "takosumi-contract/interfaces";
 import { TAKOSUMI_API_VERSION } from "takosumi-contract/capabilities";
 import type { ListRunsResponse } from "takosumi-contract/runs";
@@ -673,6 +674,120 @@ function applyRun(id: string, planRunId: string, createdAt: number, over: Partia
     ...over,
   };
 }
+
+test("only the owner detail offers a proven pre-dispatch destroy detachment", async () => {
+  const h = await fixture({
+    currentStateVersionId: "sv_undispatched_destroy",
+    requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER],
+    appSignInIssuer: "https://auth.current.example.test",
+  });
+  await configureManagedOidc(h, "https://auth.previous.example.test");
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const now = Date.now();
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error" });
+  await h.ledger.putPlanRun(planRun("destroy_review_detach", now - 2_000, { operation: "destroy" }));
+  await h.ledger.putApplyRun(applyRun("destroy_failed_detach", "destroy_review_detach", now - 1_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 500,
+    diagnostics: [{ severity: "error", code: "runtime_safety_mismatch", message: "Stopped before dispatch" }],
+  }));
+  let checks = 0;
+  Object.assign(h.operations.capsules, {
+    canDetachUndispatchedDestroy: async (candidate: Capsule, runId: string) => {
+      checks++;
+      return candidate.id === CAPSULE && runId === "destroy_failed_detach";
+    },
+  });
+  const owner = await h.app();
+  expect(owner).toMatchObject({
+    viewerRole: "owner", status: "error", state: "needs_attention", primaryAction: "fix_connection",
+    latestRun: { id: "destroy_failed_detach", type: "destroy_apply", status: "failed",
+      errorCode: "runtime_safety_mismatch" },
+    signInRecovery: { status: "mismatch", currentLoginOrigin: "https://auth.current.example.test" },
+    uninstall: { undispatchedDestroyRunId: "destroy_failed_detach" },
+  });
+  expect(owner.problems.map((problem) => problem.code)).toEqual(["connection_unavailable", "run_failed"]);
+  expect(checks).toBe(1);
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", addedBy: OWNER,
+    createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
+  });
+  expect((await h.app(h.stranger)).uninstall.undispatchedDestroyRunId).toBeUndefined();
+  expect(checks).toBe(1);
+  await h.storeState();
+  expect(checks).toBe(1);
+  Object.assign(h.operations.capsules, {
+    canDetachUndispatchedDestroy: async () => { throw new Error("read unavailable"); },
+  });
+  expect((await h.app()).uninstall.undispatchedDestroyRunId).toBeUndefined();
+});
+
+test("force removal passes the exact reviewed destroy ID only through a current owner session", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_detach_post" });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error" });
+  const current = (await h.ledger.getCapsule(CAPSULE))!;
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("destroy_review_post", now - 2_000, { operation: "destroy" }));
+  await h.ledger.putApplyRun(applyRun("destroy_failed_current", "destroy_review_post", now - 1_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 500,
+    diagnostics: [{ severity: "error", code: "runtime_safety_mismatch", message: "Stopped before dispatch" }],
+  }));
+  const body = {
+    expectedStateVersionId: current.currentStateVersionId,
+    expectedStateGeneration: current.currentStateGeneration,
+    expectedInstallConfigId: current.installConfigId,
+    expectedUpdatedAt: current.updatedAt,
+    expectedUndispatchedDestroyRunId: "destroy_failed_current",
+  };
+  let proofs = 0;
+  const reviewed: unknown[] = [];
+  Object.assign(h.operations.capsules, {
+    canDetachUndispatchedDestroy: async (_candidate: Capsule, runId: string) => {
+      proofs++;
+      return runId === body.expectedUndispatchedDestroyRunId;
+    },
+    forceRemoveCapsule: async (_id: string, _reason: string, _authority: unknown, value: unknown) => {
+      reviewed.push(value);
+      return { ...current, status: "destroyed" as const };
+    },
+  });
+  const ok = await h.request("/force-remove", h.owner, "POST", body);
+  expect(ok.status).toBe(200);
+  expect((await ok.json()).forceRemoved).toBe(true);
+  expect(reviewed).toHaveLength(1);
+  expect(reviewed[0]).toMatchObject({ expectedUndispatchedDestroyRunId: body.expectedUndispatchedDestroyRunId });
+  expect(proofs).toBe(1);
+
+  const missing = await h.request("/force-remove", h.owner, "POST", {
+    ...body, expectedUndispatchedDestroyRunId: "",
+  });
+  expect(missing.status).toBe(400);
+  expect((await h.request("/force-remove", h.owner, "POST", {
+    ...body, expectedUndispatchedDestroyRunId: "destroy_other",
+  })).status).toBe(409);
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", addedBy: OWNER,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+  expect((await h.request("/force-remove", h.stranger, "POST", body)).status).toBe(403);
+  Object.assign(h.operations.capsules, { canDetachUndispatchedDestroy: undefined });
+  expect((await h.request("/force-remove", h.owner, "POST", body)).status).toBe(409);
+  expect(reviewed).toHaveLength(1);
+
+  await h.ledger.putCapsule({ ...current, status: "destroyed" });
+  expect((await h.request("/force-remove", h.owner, "POST", body)).status).toBe(409);
+  const old = await h.request("/force-remove", h.owner, "POST");
+  expect(old.status).toBe(200);
+  expect((await old.json()).alreadyDeleted).toBe(true);
+});
 
 test("an installed app reports its state, uninstall grace before scheduling and its repository", async () => {
   const h = await fixture({

@@ -8260,6 +8260,83 @@ function registerPhoneOpenCases() {
       });
     }
 
+    for (const disconnected of [true, false]) {
+      test(`a confirmed pre-dispatch failure can only detach the reviewed app after a lost response (disconnected=${disconnected})`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const errors = pageErrors(page);
+        const shown = { ...PORTABLE_CAPSULES.ws_alpha[0], status: "error", currentStateVersionId: "sv_preserved" };
+        const failure = "run_local_stop";
+        const writes: { route: string; body: unknown }[] = [];
+        let hint: string | undefined;
+        let detached = false;
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const { pathname } = new URL(request.url());
+          if (request.method() !== "GET") {
+            writes.push({ route: request.method() + " " + pathname, body: request.postDataJSON() });
+            if (pathname === base + "/force-remove") detached = true;
+            return route.fulfill({ status: 502, json: { error: "lost_response" } });
+          }
+          if (pathname === base) return route.fulfill({ json: {
+            capsule: detached ? { ...shown, status: "destroyed" } : shown,
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          } });
+          if (pathname === base + "/app") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, detached ? {
+              status: "destroyed", applied: false, state: "uninstalled", primaryAction: "reinstall",
+            } : {
+              status: "error", applied: true, state: "needs_attention", viewerRole: "owner",
+              primaryAction: disconnected ? "fix_connection" : "none",
+              latestRun: { id: failure, type: "destroy_apply", status: "failed", errorCode: "runtime_safety_mismatch",
+                createdAt: "2026-10-28T00:00:00.000Z" },
+              problems: [
+                ...(disconnected ? [
+                  { code: "connection_unavailable", severity: "error", connectionId: "conn_old", provider: "cloudflare", connectionStatus: "revoked" },
+                  { code: "oidc_issuer_mismatch", severity: "error" },
+                ] : []),
+                { code: "run_failed", severity: "error", runId: failure, runType: "destroy_apply", errorCode: "runtime_safety_mismatch" },
+              ],
+              uninstall: { mode: "none", ...(hint ? { undispatchedDestroyRunId: hint } : {}),
+                requiredConnectionIds: ["conn_old"], impact: { usedBy: [] } },
+            }),
+          } });
+          return route.fallback();
+        });
+        const panel = page.getByTestId("app-problems");
+        const detach = panel.getByRole("button", { name: "Remove from Takosumi", exact: true });
+        await page.goto(`/apps/${CAPSULE_ID}#attention`);
+        await expect(panel).toBeVisible();
+        await expect(detach).toHaveCount(0);
+        hint = "some_other_failure";
+        await page.reload();
+        await expect(panel).toBeVisible();
+        await expect(detach).toHaveCount(0);
+        hint = failure;
+        await page.reload();
+        await expect(detach).toBeEnabled();
+        await expect(panel).toContainText("You can stop managing this app");
+        await expect(panel.getByRole("button", { name: /Retry|Try again|Choose connection for uninstall/ })).toHaveCount(0);
+        await detach.click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toContainText("No deletion request will be sent to the cloud");
+        await expect(dialog).toContainText("may still incur charges");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        await detach.click();
+        await dialog.getByRole("button", { name: "Remove from Takosumi", exact: true }).click();
+        await expect(page).toHaveURL(/\/$/u);
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText("Check cloud data and charges with the provider");
+        expect(writes).toEqual([{ route: `POST ${base}/force-remove`, body: {
+          expectedStateVersionId: shown.currentStateVersionId, expectedStateGeneration: shown.currentStateGeneration,
+          expectedInstallConfigId: shown.installConfigId, expectedUpdatedAt: shown.updatedAt,
+          expectedUndispatchedDestroyRunId: failure,
+        } }]);
+        expect(errors).toEqual([]);
+      });
+    }
+
     for (const [entry, lost, failed, concurrentSchedule] of [
       ["attention", false], ["danger", false], ["attention", true],
       ["attention", false, "destroy_plan"], ["attention", true, "destroy_apply"],
@@ -8416,6 +8493,7 @@ function registerPhoneOpenCases() {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const errors = pageErrors(page);
         const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        if (paid) await withBrowserBilling(page);
         const planId = "run_seamless_destroy_plan";
         const offerId = "aer_1800000000000_" + "d".repeat(32) + "_" + "c".repeat(64);
         const quotes: string[] = [];

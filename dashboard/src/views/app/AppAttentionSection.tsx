@@ -30,7 +30,7 @@ import {
   primaryProblem,
 } from "../../lib/app-page.ts";
 import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-url.ts";
-import { appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, isAppRemovalRun, undispatchedRemoval } from "../../lib/app-access.ts";
 import {
   appUninstallAuthorizationBlocked,
   appUninstallBanner,
@@ -362,7 +362,8 @@ export default function AppAttentionSection(props: {
   // The uninstall card replaces the connection problem card. Preserve the
   // owner's local removal choice there without duplicating the cloud action.
   const detachOnFailedRemoval = () => Boolean(props.actions.detach && props.canUninstall !== false &&
-    !scheduled() && !outcomeUnknown() && uninstallFailed() && uninstallConnectionNotice());
+    !scheduled() && uninstallFailed() &&
+    (undispatchedRemoval(app()) || (!outcomeUnknown() && uninstallConnectionNotice())));
   const detachButton = () => (
     <Show when={props.actions.detach}>
       {(detach) => <Button type="button" variant="secondary"
@@ -796,8 +797,8 @@ export default function AppAttentionSection(props: {
                   </Show>
                 </>
               }>
-                <strong>{t("app.problem.connectionErrorTitle")}</strong>
-                <p>{t("app.uninstall.forceRemoveHint")}</p>
+                <strong>{t(undispatchedRemoval(app()) ? "app.uninstall.undispatchedTitle" : "app.problem.connectionErrorTitle")}</strong>
+                <p>{t(undispatchedRemoval(app()) ? "app.uninstall.undispatchedHint" : "app.uninstall.forceRemoveHint")}</p>
                 <Show when={!uninstallFailed()?.runId}><p>{runFailureHint(uninstallFailed()?.errorCode)}</p></Show>
               </Show>
               <Show when={authorizationBlocked()}>

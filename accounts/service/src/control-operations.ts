@@ -464,9 +464,13 @@ export interface ControlPlaneOperations {
       id: string,
       reason: string,
       expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
-      reviewed?: Pick<Capsule, "currentStateVersionId" | "currentStateGeneration" | "installConfigId" | "updatedAt">,
+      reviewed?: Pick<Capsule, "currentStateVersionId" | "currentStateGeneration" | "installConfigId" | "updatedAt"> & {
+        readonly expectedUndispatchedDestroyRunId?: string;
+      },
       owner?: Pick<CommitCapsuleForceRemovalInput, "expectedAppAuthority" | "expectedWorkspaceOwnerId">,
     ): Promise<Capsule>;
+    /** Exact read-only Core proof for the current failed pre-dispatch destroy. */
+    canDetachUndispatchedDestroy?(capsule: Capsule, attemptId: string): Promise<boolean>;
     /** Stage one of a two-stage uninstall; absent on hosts without it. */
     scheduleCapsuleUninstall?(
       id: string,

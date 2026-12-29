@@ -481,6 +481,28 @@ export async function readCapsuleAppView(
   ]);
   if (source.failed || adopted.failed) incomplete.add("version");
   if (displays.failed) incomplete.add("links");
+  const failedDestroy = latestRun?.type === "destroy_apply" && latestRun.status === "failed" &&
+    latestRun.errorCode === "runtime_safety_mismatch" &&
+    problems.some((problem) => (problem.code === "run_failed" || problem.code === "uninstall_failed") &&
+      problem.runId === latestRun.id && problem.runType === "destroy_apply" &&
+      problem.errorCode === "runtime_safety_mismatch") &&
+    problems.every((problem) => problem.code === "connection_unavailable" ||
+      problem.code === "oidc_issuer_mismatch" ||
+      ((problem.code === "run_failed" || problem.code === "uninstall_failed") &&
+        problem.runId === latestRun.id && problem.runType === "destroy_apply" &&
+        problem.errorCode === "runtime_safety_mismatch"));
+  const candidateDestroy = viewerRole === "owner" && owner?.ownerAccountId === ctx.session.subject &&
+    ctx.session.credential === "session" && applied && capsule.status === "error" &&
+    overview.view.state === "needs_attention" && failedDestroy &&
+    !["scheduled", "destroying"].includes(capsule.uninstall?.phase ?? "") &&
+    !overview.view.progress.run && !overview.view.progress.review &&
+    !overview.view.progress.revisionPreparing && !overview.view.progress.installPlanId &&
+    !overview.view.progress.revisionPlanId
+    ? latestRun?.id : undefined;
+  const detach = candidateDestroy && operations.capsules.canDetachUndispatchedDestroy
+    ? await optional(() => operations.capsules.canDetachUndispatchedDestroy!(capsule, candidateDestroy))
+    : undefined;
+  const undispatchedDestroyRunId = detach?.value === true ? candidateDestroy : undefined;
   // A checkout directory can contain many modules. Only the owner of a
   // screenless app needs the configured subdirectory to identify it.
   const configuredModulePath = viewerRole === "owner" && applied &&
@@ -504,9 +526,11 @@ export async function readCapsuleAppView(
     ...(configuredModulePath ? { configuredModulePath } : {}),
     links: { uses: overview.view.links.uses.map(enrich), usedBy: overview.view.links.usedBy.map(enrich) },
     version,
-    ...(destroyIds
-      ? { uninstall: { ...uninstall, ...(destroyIds.value ?? { recoveryConnectionIds: [] }) } }
-      : {}),
+    uninstall: {
+      ...uninstall,
+      ...(destroyIds ? destroyIds.value ?? { recoveryConnectionIds: [] } : {}),
+      ...(undispatchedDestroyRunId ? { undispatchedDestroyRunId } : {}),
+    },
     ...(incomplete.size ? { incomplete: [...incomplete].sort() } : {}),
   };
 }

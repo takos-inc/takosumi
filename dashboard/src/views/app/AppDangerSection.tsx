@@ -11,7 +11,7 @@ import {
 } from "../../lib/capsule-uninstall.ts";
 import { uninstallConnectionsHref } from "../../lib/app-url.ts";
 import { routeModule } from "../../lib/route-module.ts";
-import { appRemovalStateIssue } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, undispatchedRemoval } from "../../lib/app-access.ts";
 import { runFailureHint } from "../../lib/run-errors.ts";
 import { locale, t } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
@@ -87,7 +87,8 @@ export default function AppDangerSection(props: {
     (ctrl.busyDangerAction === undefined && ctrl.uninstallBusy());
   const detachBlocked = () =>
     otherDangerBusy(forceRemoveBusy()) || ctrl.reviewBusy() || ctrl.hasActiveReview() ||
-    ctrl.hasUninstallRecovery() || ctrl.uninstallPlanUnconfirmed() || Boolean(stateIssue());
+    ctrl.hasUninstallRecovery() || ctrl.uninstallPlanUnconfirmed() ||
+    (Boolean(stateIssue()) && !undispatchedRemoval(view()));
   const otherDangerBusy = (selfBusy: boolean) => ctrl.uninstallBusy() && !selfBusy;
   const recoveryErrorFallback = (error: unknown, retry: () => void) => (
     <LazySectionError
@@ -112,7 +113,7 @@ export default function AppDangerSection(props: {
         >
           {t("app.uninstall.forceRemoveCta")}
         </Button>
-        <p class="ap-muted">{t("app.uninstall.forceRemoveHint")}</p>
+        <p class="ap-muted">{t(undispatchedRemoval(view()) ? "app.uninstall.undispatchedHint" : "app.uninstall.forceRemoveHint")}</p>
       </div>
     </Show>
   );
@@ -122,7 +123,8 @@ export default function AppDangerSection(props: {
       id={props.id ?? "danger"}
       title={t("app.uninstall.title")}
       subtitle={
-        stateIssue() ? runFailureHint(stateIssue())
+        undispatchedRemoval(view()) ? t("app.uninstall.undispatchedTitle")
+          : stateIssue() ? runFailureHint(stateIssue())
           : view().uninstall.mode === "discard"
             ? t("app.uninstall.bodyUnapplied", { name: ctrl.displayName() })
             : uninstallConnectionNotice() ? undefined : t("app.uninstall.bodyImmediate")

@@ -10,6 +10,22 @@ export function appRemovalStateIssue(view: Pick<CapsuleAppView, "latestRun" | "p
   return view.problems.find(runRequiresStateCheck)?.errorCode;
 }
 
+/** A verified pre-dispatch failure can retire only the matching management
+ * assignment. It cannot make the remote state safe for another operation. */
+export function undispatchedRemoval(view: CapsuleAppView): string | undefined {
+  const run = view.latestRun;
+  const id = view.uninstall.undispatchedDestroyRunId;
+  if (view.viewerRole !== "owner" || !view.applied || view.status !== "error" ||
+    view.state !== "needs_attention" || view.uninstall.scheduled ||
+    view.progress.run || view.progress.review || view.progress.revisionPreparing ||
+    typeof id !== "string" || !id.trim() || run?.id !== id ||
+    run.type !== "destroy_apply" || run.status !== "failed" ||
+    run.errorCode !== "runtime_safety_mismatch") return;
+  if (view.problems.some(problem => runRequiresStateCheck(problem) &&
+    (problem.errorCode !== run.errorCode || problem.runId !== id || problem.runType !== run.type))) return;
+  return id;
+}
+
 export async function resolveAppRole(input: {
   readonly capsuleId: string;
   readonly accountId?: string;
