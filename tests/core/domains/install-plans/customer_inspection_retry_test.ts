@@ -4,7 +4,9 @@ import {
   assertImmutableScope, assertTransitionGitInstallPlanInput, InMemoryGitInstallPlanStore,
   publicGitInstallPlan, type GitInstallPlanStore, type StoredGitInstallPlan,
 } from "../../../../core/domains/install-plans/store.ts";
-import { deterministicInstallSourceId } from "../../../../core/domains/install-plans/source-reservation.ts";
+import {
+  deterministicInitialCapsuleId, deterministicInstallSourceId, deterministicPlanRunId,
+} from "../../../../core/domains/install-plans/source-reservation.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema }
   from "../../../../worker/src/d1_opentofu_store.ts";
@@ -55,7 +57,7 @@ function retry(current: StoredGitInstallPlan, at: string, suffix: string, revisi
   };
 }
 
-async function fixture(kind: "memory" | "d1") {
+async function fixture(kind: "memory" | "d1", initial = failedAttempt()) {
   const at = new Date().toISOString();
   const workspace = { id: workspaceId, handle: "retry", displayName: "Retry", type: "personal" as const,
     ownerUserId: actor, createdAt: at, updatedAt: at };
@@ -71,12 +73,50 @@ async function fixture(kind: "memory" | "d1") {
     await control.putWorkspace(workspace);
     store = new D1GitInstallPlanStore(db);
   }
-  const initial = failedAttempt();
   expect((await store.create(initial, authority)).status).toBe("created");
   return { store, initial };
 }
 
 for (const kind of ["memory", "d1"] as const) {
+  test(`${kind} keeps the first preparation and commits one current selection when returning to Install`, async () => {
+    const { completedAt: _done, diagnostic: _failure, ...inspected } = failedAttempt();
+    const { initial, store } = await fixture(kind, {
+      ...inspected, phase: "awaiting_input", awaitingInput: "inputs", installModulePath: ".",
+    });
+    const consent = {
+      ...initial.customerPreparationConsent!, phase: "plan_apply" as const, runnerPreferenceRevision: 10,
+      capsuleId: deterministicInitialCapsuleId(planId), planRunId: deterministicPlanRunId(planId),
+      confirmedGeneration: initial.generation,
+    };
+    const { awaitingInput: _wait, expiresAt: _expiry, ...ready } = initial;
+    const at = new Date().toISOString();
+    const next: StoredGitInstallPlan = { ...ready, generation: initial.generation + 1, updatedAt: at,
+      phase: "creating_capsule", creationAttempted: true, customerPlanApplyConsent: consent };
+    const input = { id: planId, expectedPhase: "awaiting_input" as const,
+      expectedGeneration: initial.generation, at, plan: next, expectedWorkspaceManagementAuthority: authority };
+    for (const changed of [
+      { sourceSnapshotId: "other" }, { sourceSyncRunId: "other" }, { installModulePath: "other" },
+      { compatibilityReportId: "other" }, { compatibilityCheckRunId: "other" },
+      { customerPlanApplyConsent: { ...consent, runnerPreferenceRevision: 7 } },
+      { customerPlanApplyConsent: { ...consent, registrationRevision: 3 } },
+      { customerPlanApplyConsent: { ...consent, connectionId: "other" } },
+      { customerPlanApplyConsent: { ...consent, confirmedGeneration: initial.generation - 1 } },
+      { customerPreparationConsent: { ...initial.customerPreparationConsent!, runnerPreferenceRevision: 10 } },
+    ]) {
+      expect(() => assertTransitionGitInstallPlanInput(initial, { ...input, plan: { ...next, ...changed } }))
+        .toThrow("immutable request scope changed");
+    }
+    expect((await store.transitionUnleased(input)).status).toBe("updated");
+    expect((await store.transitionUnleased(input)).status).toBe("conflict");
+    const saved = (await store.get(planId))!;
+    expect(saved.customerPreparationConsent?.runnerPreferenceRevision).toBe(8);
+    expect(saved.customerPlanApplyConsent?.runnerPreferenceRevision).toBe(10);
+    expect(publicGitInstallPlan(saved)).not.toHaveProperty("customerPlanApplyConsent");
+    expect(() => assertImmutableScope(saved, { ...saved,
+      customerPlanApplyConsent: { ...consent, runnerPreferenceRevision: 11 } }))
+      .toThrow("immutable request scope changed");
+  });
+
   test(`${kind} permits only a fresh customer inspection on the original snapshot`, async () => {
     const { store, initial } = await fixture(kind);
     const at = new Date(Date.now() + 1_000).toISOString();

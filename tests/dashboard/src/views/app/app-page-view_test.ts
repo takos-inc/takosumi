@@ -89,7 +89,8 @@ describe("installed app page", () => {
     expect(page).toContain('data-testid="app-header-update"');
     expect(page).toContain('data-testid="app-overview-uninstall"');
     expect(page).toContain('view.primaryAction === "view_resources" && view.screens.length === 0');
-    expect(page).toContain('"app.status.noScreen"');
+    expect(page).toContain('label: "app.status.ready", tone: installedWithoutScreens(view) ? "muted" : "ok"');
+    expect(page).toContain('!isOwner() || !installedWithoutScreens(view())');
     expect(page).toContain('t("app.jump.appSettings")');
     expect(page).toContain('t("app.jump.detailsHistory")');
     expect(page).toContain('managementRow("history", "app.history.title"');

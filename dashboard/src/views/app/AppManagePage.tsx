@@ -1038,15 +1038,16 @@ function AppManageContent({ page: props, reads, homeLink }: {
     />
   );
 
+  const installedWithoutScreens = (view: CapsuleAppView) =>
+    view.state === "installed" && managed() && appRole() === "owner" &&
+    !appViewIncomplete(view, "screens") && view.primaryAction === "view_resources" && view.screens.length === 0;
+
   const appStatusPill = (view: CapsuleAppView): { readonly label: MessageKey; readonly tone: Tone } | undefined => {
     switch (view.state) {
       case "installed":
         return updateAvailable(view)
           ? { label: "apps.state.updateAvailable", tone: "info" }
-          : managed() && appRole() === "owner" &&
-          !appViewIncomplete(view, "screens") && view.primaryAction === "view_resources" && view.screens.length === 0
-          ? { label: "app.status.noScreen", tone: "muted" }
-          : { label: "app.status.ready", tone: "ok" };
+          : { label: "app.status.ready", tone: installedWithoutScreens(view) ? "muted" : "ok" };
       case "needs_attention":
         return { label: "apps.state.needsAttention", tone: "danger" };
       case "installing":
@@ -1076,7 +1077,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
         const view = () => loaded().view;
         const statusPill = () => appStatusPill(view());
         const sourceModulePath = () => {
-          if (!isOwner() || statusPill()?.label !== "app.status.noScreen" || appViewIncomplete(view(), "version")) return;
+          if (!isOwner() || !installedWithoutScreens(view()) || appViewIncomplete(view(), "version") || updateAvailable(view())) return;
           const path = view().configuredModulePath;
           return typeof path === "string" && path !== "." && isCanonicalRepoDirPath(path) ? path : undefined;
         };

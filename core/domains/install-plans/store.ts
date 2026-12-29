@@ -1251,6 +1251,27 @@ function sameOrFirstOperatorPlanApplyApproval(
     candidate.confirmedGeneration === current.generation;
 }
 
+/** Only a new Plan/Apply decision can use the current selection of the
+ * original destination. The preparation receipt stays bound to its own
+ * revision, including when an installer returns from settings. */
+export function matchesCustomerInstallPreference(
+  plan: StoredGitInstallPlan, revision: number | undefined,
+): boolean {
+  const preparation = plan.customerPreparationConsent;
+  const original = preparation?.runnerPreferenceRevision;
+  if (typeof original !== "number" || !Number.isSafeInteger(original) || original < 1 ||
+    typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < original) return false;
+  if (revision === original) return true;
+  return plan.mode === "attempt" && plan.operation === "install" &&
+    plan.runnerComputeProvider === "customer" && plan.customerApprovalRequired === true &&
+    !plan.delegateCapsuleId && !plan.revision && !plan.preflight &&
+    !plan.operatorExecutionReview && !plan.operatorPlanApplyApproval && !plan.operatorRevisionApproval &&
+    plan.createdBy === plan.actorSubject && preparation?.actorAccountId === plan.actorSubject &&
+    preparation.phase === "source_preparation" && preparation.workspaceId === plan.workspaceId &&
+    preparation.runnerProfileId === plan.options.runnerProfileId &&
+    plan.sourceId === deterministicInstallSourceId(plan.id) && Boolean(plan.sourceSnapshotId);
+}
+
 function sameOrFirstCustomerPlanApplyConsent(
   current: StoredGitInstallPlan, next: StoredGitInstallPlan,
 ): boolean {
@@ -1268,7 +1289,13 @@ function sameOrFirstCustomerPlanApplyConsent(
     candidate.actorAccountId === preparation.actorAccountId &&
     candidate.workspaceId === preparation.workspaceId &&
     candidate.runnerProfileId === preparation.runnerProfileId &&
-    candidate.runnerPreferenceRevision === preparation.runnerPreferenceRevision &&
+    matchesCustomerInstallPreference(current, candidate.runnerPreferenceRevision) &&
+    (candidate.runnerPreferenceRevision === preparation.runnerPreferenceRevision ||
+      (!current.creationAttempted && !current.capsuleId && !current.planRunId &&
+        current.sourceId === next.sourceId && current.sourceSnapshotId === next.sourceSnapshotId &&
+        current.sourceSyncRunId === next.sourceSyncRunId && current.installModulePath === next.installModulePath &&
+        current.compatibilityCheckRunId === next.compatibilityCheckRunId &&
+        current.compatibilityReportId === next.compatibilityReportId)) &&
     candidate.registrationId === preparation.registrationId &&
     candidate.registrationRevision === preparation.registrationRevision &&
     candidate.connectionId === preparation.connectionId &&

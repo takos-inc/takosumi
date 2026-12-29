@@ -423,6 +423,13 @@ lightly edited for readers.
 
 `GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. `projection=home` selects the Home launcher response `{ projection: "home", apps, nextCursor?, appliedQuery? }`; it keeps the same safe launcher fields and authorization checks, reads dependency facts that affect lifecycle health, and skips uninstall-admission reads for applied apps. A draft without a saved state is checked against its mutation history before discard. Connection inventory is read only for apps with bindings. Unknown projections return `400`; an absent projection keeps the legacy response. An action is a navigation hint; the destination rechecks authority before acting. Using an app does not grant management access.
 
+On the Home projection, an owner may receive `removalIssue: "incomplete"`
+when a previously applied app needs a connection to finish an interrupted
+uninstall. This hint distinguishes unfinished removal from a normal connection
+repair. It never authorizes deletion or reconnection. Opening this entry lets
+the owner review what happened and, where available, remove it from Takosumi
+without deleting cloud resources. Older summaries can omit the hint.
+
 For `projection=home&q=...`, the server can examine up to three candidate pages in one request. Each candidate is checked against current access before matching. A response with `nextCursor` can have more matches on later pages, even when it contains no apps. The cursor is scoped to the same account, query and projection.
 
 Each entry also includes authorized `screens` and optional `incomplete` sections. An empty `screens` array means no authorized launch screens were found; `incomplete` containing `screens` means the read was unavailable or incomplete. Home can launch from the collection without fetching every app detail again. State uses the shared status derivation; source/version history and linked-app display metadata are read only for details. Install configs are batched per page, and screen-failure reads are shared only within the request.
@@ -1238,6 +1245,21 @@ review the latest release through the ordinary install flow. A Store response
 cannot confer creation authority or choose an executable revision.
 Use `GET /api/v1/install-plans/{installPlanId}?summary=0` for status only.
 This skips settings and connection enrichment. No status read advances a Run.
+
+#### Return from execution settings before installing
+
+Once the source has been inspected, a first install waiting for input can
+keep its approved source snapshot when the installer selects the same
+customer-funded execution destination again. Returning from settings only
+refreshes the available choice. The Install action sends a fresh
+`customerExecutionConsent` for the current preference revision with
+`continue: true` and the displayed generation on the same plan.
+
+The original preparation receipt is immutable. The installer, Workspace,
+registration, connection, revisions and selected profile must still match.
+A lost reply cannot replace the recorded decision. A later selection change
+blocks new work on that decision. The rule does not extend paid approvals,
+delegate access or the life of an expired attempt.
 
 #### Recheck a saved source after an interrupted inspection
 

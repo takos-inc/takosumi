@@ -865,7 +865,7 @@ function HomeAppTile(props: {
       case "update": return route() && !manageMode() ? undefined : STATE_MARK.needs_attention;
     }
     return STATE_MARK[props.app.state] ?? (managementOnly()
-      ? { label: "apps.state.noScreen", kind: "quiet" }
+      ? { label: "apps.state.settingsAndHistory", kind: "quiet" }
       : !route() && props.app.state === "ready"
         ? { label: props.app.screenReadComplete && !props.app.screensFailed
           ? "apps.state.noScreen" as const : "apps.state.screenPending" as const, kind: "quiet" as MarkKind }

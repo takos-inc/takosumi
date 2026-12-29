@@ -45,6 +45,20 @@ describe("Home launcher tiles", () => {
     }
     expect(homeSummaryAttention({ state: "needs_attention", primaryAction: "retry" })).toBeUndefined();
   });
+  test("an incomplete uninstall explains the owner's connection issue without changing access", () => {
+    const summary = {
+      role: "owner", state: "needs_attention", primaryAction: "fix_connection", applied: true, removalIssue: "incomplete",
+    } as const;
+    const attention = homeSummaryAttention(summary);
+    expect(attention).toBe("removal");
+    expect(homeAppOpens({ ...row("Mail", "needs_attention", true), attention })).toBe(false);
+    expect(homeSummaryAttention({ ...summary, role: "member" })).toBe("connection");
+    expect(homeSummaryAttention({ ...summary, applied: false })).toBe("connection");
+    expect(homeSummaryAttention({ ...summary, removalIssue: undefined })).toBe("connection");
+    expect(homeSummaryAttention({ ...summary, primaryAction: "review" })).toBe("review");
+    expect(homeSummaryAttention({ ...summary, state: "installed" })).toBeUndefined();
+  });
+
   test("a confirmed old sign-in route leads to the app page and cannot hide a stronger repair", () => {
     const issue = { state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" } as const;
     const attention = homeSummaryAttention(issue);

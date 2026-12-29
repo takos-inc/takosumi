@@ -52,6 +52,7 @@ export function registerHomeSearchCases(mode: string): void {
         { ...app("manage", "Takosumi"), primaryAction: "view_resources" },
         ...Array.from({ length: 4 }, (_, index) => ({
           ...app(`cloud_${index}`, `Cloud ${index + 1}`), state: "needs_attention", primaryAction: "fix_connection",
+          applied: true, ...(index === 1 ? { removalIssue: "incomplete" } : {}),
         })),
         { ...app("sign_in", "Old sign-in"), state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" },
       ];
@@ -73,7 +74,12 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(tiles.first()).toHaveAttribute("data-app-opens", "true");
       await expect(home.getByTestId("home-other-group")).toHaveCount(0);
       await expect(home.getByTestId("home-background-disclosure")).toHaveCount(0);
-      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("No screen available to open");
+      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("Settings and history");
+      const unfinished = home.locator('[data-capsule-id="cloud_1"]');
+      await expect(unfinished).toContainText("Review unfinished removal");
+      await expect(unfinished).not.toContainText("Check cloud connection");
+      await expect(unfinished).toHaveAttribute("data-app-opens", "false");
+      await expect(unfinished.locator(".av-tile")).toHaveAttribute("href", "/apps/cloud_1#attention");
       await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("Check cloud connection");
       await expect(home.locator('[data-capsule-id="sign_in"]')).toContainText("Check sign-in");
       await page.screenshot({ path: test.info().outputPath("home-unified-en-mobile.png"), fullPage: true });
@@ -99,7 +105,8 @@ export function registerHomeSearchCases(mode: string): void {
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(home.getByRole("searchbox", { name: "アプリを検索" })).toBeVisible();
       await expect(tiles).toHaveCount(7);
-      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("開ける画面がありません");
+      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("設定と履歴");
+      await expect(unfinished).toContainText("削除の続きを確認");
       await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("クラウド接続を確認");
       await page.setViewportSize({ width: 375, height: 812 });
       await expect.poll(() => tiles.evaluateAll(rows => {

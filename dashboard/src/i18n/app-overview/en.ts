@@ -58,7 +58,6 @@ export const enAppOverview: Record<keyof typeof jaAppOverview, string> = {
   "app.state.sentence.updatePreparing": "Getting a change ready.",
   "app.state.sentence.updating": "Applying a change.",
   "app.status.ready": "Installed",
-  "app.status.noScreen": "No screen available to open",
   "app.source.modulePath": "Module folder · {path}",
   "app.status.updating": "Updating",
   "app.uninstall.cancel": "Cancel uninstall",

@@ -2317,11 +2317,14 @@ test("paid confirmation adopts lost Capsule and Plan acknowledgements without la
 });
 
 test.each([
-  { preference: "workspace", registration: "workspace" },
-  { preference: "account", registration: "workspace" },
-  { preference: "account", registration: "account" },
-] as const)("registered customer Runner needs exact consent at both actions ($preference, $registration)",
-async ({ preference, registration }) => {
+  { preference: "workspace", registration: "workspace", returned: false },
+  { preference: "account", registration: "workspace", returned: false },
+  { preference: "account", registration: "account", returned: false },
+  { preference: "workspace", registration: "workspace", returned: true },
+  { preference: "account", registration: "workspace", returned: true },
+  { preference: "account", registration: "account", returned: true },
+] as const)("registered customer Runner needs exact consent at both actions ($preference, $registration, returned=$returned)",
+async ({ preference, registration, returned }) => {
   const fixture = attemptFixture({ compatibilityRootModuleVariableDeclarations: [] });
   const profile = "customer-oci";
   const digest = `sha256:${"a".repeat(64)}` as `sha256:${string}`;
@@ -2429,13 +2432,48 @@ async ({ preference, registration }) => {
   expect(refused.status).toBe(409);
   expect((await refused.json()).error.code).toBe("customer_execution_consent_required");
   expect(fixture.counts.capsule).toBe(0);
-  const confirmed = await patch(consent);
+  const beforeInstall = (await fixture.planStore.get(id))!;
+  const choose = (expectedRevision: number, runnerProfileId: string | null) =>
+    fixture.requestAsSession(endpoint + "/runner-preference", "PUT", { expectedRevision, runnerProfileId });
+  const confirmation = { ...consent, runnerPreferenceRevision: returned ? 3 : 1 };
+  if (returned) {
+    expect((await choose(1, null)).status).toBe(200);
+    expect((await patch(consent)).status).toBe(409);
+    expect((await choose(2, profile)).status).toBe(200);
+    expect(await preview()).toEqual({ ...destination, runnerPreferenceRevision: 3 });
+    expect((await patch(consent)).status).toBe(409);
+    expect((await patch({ ...confirmation, runnerPreferenceRevision: 4 })).status).toBe(409);
+    expect((await patch({ ...confirmation, registrationRevision: 3 })).status).toBe(409);
+    expect((await patch({ ...confirmation, connectionId: "conn_other" })).status).toBe(409);
+    connectionRevision = `sha256:${"b".repeat(64)}` as `sha256:${string}`;
+    expect((await patch({ ...confirmation, connectionRevision })).status).toBe(409);
+    connectionRevision = digest;
+    expect(await fixture.planStore.get(id)).toEqual(beforeInstall);
+    expect(fixture.counts.capsule).toBe(0);
+  }
+  const confirmed = await patch(confirmation);
   expect(confirmed.status).toBe(200);
   expect(fixture.counts.capsule).toBe(1);
-  expect((await fixture.planStore.get(id))?.customerPlanApplyConsent).toMatchObject({
+  const saved = (await fixture.planStore.get(id))!;
+  expect(saved.customerPlanApplyConsent).toMatchObject({
     phase: "plan_apply", scope: registration, ...(scopedPreference ? { preferenceScope: "account" } : {}),
     registrationId: "reg_customer01", connectionRevision: digest,
+    runnerPreferenceRevision: confirmation.runnerPreferenceRevision,
+    confirmedGeneration: beforeInstall.generation,
   });
+  expect(saved.customerPreparationConsent).toEqual(beforeInstall.customerPreparationConsent);
+  expect(saved.sourceSnapshotId).toBe(beforeInstall.sourceSnapshotId);
+  expect(saved.compatibilityReportId).toBe(beforeInstall.compatibilityReportId);
+  expect(fixture.syncRuns.size).toBe(1);
+  if (returned) {
+    expect((await patch(confirmation)).status).toBe(409);
+    expect(fixture.counts.capsule).toBe(1);
+    // A later preference change invalidates this new approval as well.
+    if (preference === "workspace") expect((await choose(3, profile)).status).toBe(200);
+    await reconcile();
+    expect(fixture.counts).toEqual({ source: 1, sync: 1, capsule: 1, plan: preference === "workspace" ? 0 : 1 });
+    return;
+  }
   connectionRevision = `sha256:${"b".repeat(64)}` as `sha256:${string}`;
   await reconcile();
   expect(fixture.counts.plan).toBe(0);

@@ -756,6 +756,8 @@ export interface AccessibleApp {
   readonly primaryAction: CapsuleAppView["primaryAction"];
   /** A verified registration issue. Contains no issuer URL or client ID. */
   readonly signInIssue?: "issuer_changed";
+  /** A failed removal on an applied app. Never a grant to remove it. */
+  readonly removalIssue?: "incomplete";
   /** Authorized launcher metadata, absent only on older servers. */
   readonly screens?: CapsuleAppView["screens"];
   readonly incomplete?: CapsuleAppView["incomplete"];

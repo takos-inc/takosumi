@@ -15,13 +15,22 @@ export type HomeAttention = "removal" | "connection" | "update" | "link" | "scre
 
 /** The authenticated Home summary already decides these safe attention labels. */
 export function homeSummaryAttention(
-  summary: { readonly state: string; readonly primaryAction?: string; readonly signInIssue?: "issuer_changed" },
+  summary: {
+    readonly state: string;
+    readonly primaryAction?: string;
+    readonly signInIssue?: "issuer_changed";
+    readonly role?: "owner" | "member";
+    readonly applied?: boolean;
+    readonly removalIssue?: "incomplete";
+  },
 ): HomeAttention | undefined {
   if (summary.state !== "needs_attention") return;
   switch (summary.primaryAction) {
     case "none": return summary.signInIssue === "issuer_changed" ? "sign_in" : undefined;
     case "review": return "review";
-    case "fix_connection": return "connection";
+    case "fix_connection":
+      return summary.role === "owner" && summary.applied === true && summary.removalIssue === "incomplete"
+        ? "removal" : "connection";
     case "fix_interface_link": return "link";
     case "retry_screen": return "screen";
     case "cancel_uninstall":

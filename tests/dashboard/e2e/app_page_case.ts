@@ -7155,7 +7155,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tiles).toHaveCount(5);
       await expect(page.getByTestId("home-other-group")).toHaveCount(0);
       const card = tiles.filter({ hasText: managed.name });
-      await expect(card).toContainText("No screen available to open");
+      await expect(card).toContainText("Settings and history");
+      await expect(tiles.filter({ hasText: "Shared project" })).not.toContainText("Settings and history");
+      await expect(tiles.filter({ hasText: "Incomplete" })).not.toContainText("Settings and history");
       const tileOrder = () => tiles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-capsule-id")));
       const initialOrder = await tileOrder();
       expect(initialOrder).toContain(CAPSULE_ID);
@@ -7166,7 +7168,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tiles).toHaveCount(5);
       expect(await tileOrder()).toEqual(expect.arrayContaining(initialOrder));
       await tiles.filter({ hasText: managed.name }).getByRole("link", { name: `Manage ${managed.name}`, exact: true }).click();
-      await expect(page.getByTestId("app-header")).toContainText("No screen available to open");
+      await expect(page.getByTestId("app-header")).toContainText("Installed");
+      await expect(page.getByTestId("app-header")).not.toContainText("No screen available to open");
       await expect(page.getByTestId("app-source-module")).toHaveText("Module folder · examples/opentofu-basic");
       await expect(page.getByTestId("app-header").getByRole("link", { name: "Open" })).toHaveCount(0);
       await capture(page, "home-no-screen-source");
@@ -7306,7 +7309,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       // The completed app has no launcher. It remains directly manageable.
       await expect(tile("Chat")).toHaveAttribute("data-app-state", "ready");
       await expect(tile("Chat")).toHaveAttribute("data-app-opens", "false");
-      await expect(tile("Chat")).toContainText("No screen available to open");
+      await expect(tile("Chat")).toContainText("Settings and history");
       await expect(tile("Chat").getByRole("link")).toHaveAttribute("href", "/apps/cap_chat");
       expect(errors).toEqual([]);
       traffic.assertNoFailures();
@@ -7612,10 +7615,31 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const tiles = page.getByTestId("home-app");
       const office = tiles.filter({ hasText: PORTABLE_EXPECTATIONS.appName });
       const shared = tiles.filter({ hasText: "Beta Office" });
-      await expect(office.locator("img")).toHaveAttribute("src", iconUrl);
-      await expect(office.locator("img")).toHaveJSProperty("naturalWidth", 64);
-      await expect(office.locator("img")).toHaveAttribute("referrerpolicy", "no-referrer");
+      const checkIcon = async (face: Locator) => {
+        const image = face.locator("img");
+        await expect(image).toHaveAttribute("src", iconUrl);
+        await expect(image).toBeVisible();
+        // WebKit can report the rendered SVG size for a styled <img>.
+        // Decode it in place and check the intrinsic asset separately.
+        const geometry = await image.evaluate(async (node: HTMLImageElement) => {
+          await node.decode();
+          const unstyled = new Image();
+          unstyled.referrerPolicy = "no-referrer";
+          unstyled.src = node.currentSrc;
+          await unstyled.decode();
+          const box = node.getBoundingClientRect();
+          const frame = node.parentElement!.getBoundingClientRect();
+          return {
+            size: [unstyled.naturalWidth, unstyled.naturalHeight],
+            fillsFace: box.width > 0 && box.width === box.height &&
+              box.width === frame.width && box.height === frame.height,
+          };
+        });
+        expect(geometry).toEqual({ size: [64, 64], fillsFace: true });
+      };
       const imageFace = office.locator(".av-tile-icon");
+      await checkIcon(imageFace);
+      await expect(office.locator("img")).toHaveAttribute("referrerpolicy", "no-referrer");
       await expect(imageFace).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await expect(imageFace).toHaveCSS("box-shadow", "none");
       await office.locator(".av-tile").hover();
@@ -7687,7 +7711,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
       await expect(page.locator("#settings")).not.toBeVisible();
       const headerFace = page.getByTestId("app-header").locator(".ap-icon");
-      await expect(headerFace.locator("img")).toHaveJSProperty("naturalWidth", 64);
+      await checkIcon(headerFace);
       await expect(headerFace).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await expect(headerFace).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
       await openAppPane(page, "settings");

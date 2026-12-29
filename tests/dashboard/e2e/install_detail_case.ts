@@ -5036,6 +5036,24 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.answers).toHaveLength(0);
       expect(f.mutations).not.toContain(applyMutation);
+
+      // Returning cannot consume the previous consent. One deliberate click
+      // uses the current setting and the already inspected source.
+      removed = false;
+      restored = true;
+      await returnFromSettings();
+      await expect(install).toBeEnabled();
+      expect(f.attempts.log.answers).toHaveLength(0);
+      await install.click();
+      await expect.poll(() => f.attempts.log.answers.length).toBe(1);
+      expect(f.attempts.log.answers[0]).toMatchObject({
+        continue: true,
+        customerExecutionConsent: { runnerProfileId: "mine", runnerPreferenceRevision: 4,
+          registrationId: "reg", registrationRevision: 3, connectionId: "conn",
+          connectionRevision: `sha256:${"a".repeat(64)}`, acceptedCustomerComputeCost: true },
+      });
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.latest()!.id).toBe(id);
     });
 
     test("registered customer destination needs the current connection consent at each Install action", async ({ page }) => {

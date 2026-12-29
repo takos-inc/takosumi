@@ -292,8 +292,9 @@ export async function readCapsuleAppHomeSummaries(
   capsules: readonly Capsule[],
   now: number,
   preloadedConfigs?: ReadonlyMap<string, InstallConfig>,
+  ownerCapsuleIds?: ReadonlySet<string>,
 ) {
-  return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, true);
+  return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, true, ownerCapsuleIds);
 }
 
 async function readCapsuleAppSummaryPage(
@@ -302,6 +303,7 @@ async function readCapsuleAppSummaryPage(
   now: number,
   preloadedConfigs: ReadonlyMap<string, InstallConfig> | undefined,
   homeProjection: boolean,
+  ownerCapsuleIds?: ReadonlySet<string>,
 ) {
   const configs = ctx.operations.capsules;
   const inventory = appReadInventory(ctx.operations, "workspace");
@@ -332,6 +334,17 @@ async function readCapsuleAppSummaryPage(
       ...(view.state === "needs_attention" && view.primaryAction === "none" &&
         view.problems.find((problem) => problem.severity === "error")?.code === "oidc_issuer_mismatch"
         ? { signInIssue: "issuer_changed" as const }
+        : {}),
+      ...(homeProjection && ownerCapsuleIds?.has(capsule.id) && view.applied &&
+        view.state === "needs_attention" && view.primaryAction === "fix_connection" &&
+        view.problems.some((problem) => problem.severity === "error" && (
+          problem.code === "uninstall_failed" || problem.code === "uninstall_blocked" ||
+          (problem.code === "run_failed" &&
+            (problem.runType === "destroy_plan" || problem.runType === "destroy_apply") &&
+            view.latestRun?.status === "failed" && view.latestRun.type === problem.runType &&
+            view.latestRun.id === problem.runId)
+        ))
+        ? { removalIssue: "incomplete" as const }
         : {}),
       ...(view.incomplete ? { incomplete: view.incomplete } : {}),
     };

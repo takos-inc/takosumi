@@ -1042,6 +1042,122 @@ async function putAppliedCloudflarePlan(h: Awaited<ReturnType<typeof fixture>>, 
   return { applied, requirement, now };
 }
 
+test("Home marks incomplete removal only for its owner, not an ordinary connection problem or a member", async () => {
+  const stateVersionId = "sv_home_removal_issue";
+  const h = await fixture({ requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER], currentStateVersionId: stateVersionId });
+  const { now } = await putAppliedCloudflarePlan(h, stateVersionId);
+  const bindings = await h.ledger.getProviderBindingSetByCapsule(CAPSULE, h.seeded.capsule.environment);
+  const connectionId = bindings!.bindings[0]!.connectionId;
+  await h.ledger.putConnection({
+    id: connectionId,
+    workspaceId: WORKSPACE,
+    scope: "workspace",
+    provider: FIXTURE_CLOUDFLARE_PROVIDER,
+    providerSource: FIXTURE_CLOUDFLARE_PROVIDER,
+    status: "verified",
+    materialization: "secret",
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: new Date(now - 120_000).toISOString(),
+    updatedAt: new Date(now - 90_000).toISOString(),
+    expiresAt: new Date(now - 60_000).toISOString(),
+  });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const memberAt = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: memberAt, updatedAt: memberAt,
+  });
+  const home = async (cookie: string, projection: "home" | null = "home") => {
+    const url = new URL(`${ORIGIN}/api/v1/apps${projection ? `?projection=${projection}` : ""}`);
+    const response = await handleControlRoute({
+      request: new Request(url, { headers: { cookie } }), url,
+      store: h.accounts, operations: h.operations,
+    });
+    expect(response?.status).toBe(200);
+    return (await response!.json() as { apps: { capsuleId: string; role: string; removalIssue?: string }[] }).apps[0]!;
+  };
+
+  expect(await h.app()).toMatchObject({ state: "needs_attention", primaryAction: "fix_connection" });
+  expect(await home(h.owner)).not.toHaveProperty("removalIssue");
+  expect((await home(h.stranger)).role).toBe("member");
+  expect(await home(h.stranger)).not.toHaveProperty("removalIssue");
+
+  const failedAt = Date.now() - 1_000;
+  await h.ledger.putPlanRun(planRun("home_update_plan", failedAt - 1));
+  await h.ledger.putApplyRun(providerFailedApply("home_update_apply", "home_update_plan", failedAt, "update"));
+  expect((await h.request("", h.owner, "DELETE")).status).toBe(202);
+  await advanceUninstall(h, { phase: "destroying", destroyStartedAt: new Date().toISOString() });
+  await advanceUninstall(h, { blockedReason: SCHEDULED_DESTROY_BLOCKED_REASONS.applyRefused });
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", primaryAction: "fix_connection",
+    problems: [{ code: "connection_unavailable" }, { code: "uninstall_blocked" }],
+  });
+  expect(await home(h.owner)).toMatchObject({ role: "owner", removalIssue: "incomplete" });
+  expect(await home(h.stranger)).not.toHaveProperty("removalIssue");
+  expect(await home(h.owner, null)).not.toHaveProperty("removalIssue");
+
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error" });
+  const destroyAt = Date.now() + 1;
+  await h.ledger.putPlanRun(planRun("home_teardown_plan", destroyAt, { operation: "destroy" }));
+  await h.ledger.putApplyRun(providerFailedApply("home_teardown_apply", "home_teardown_plan", destroyAt + 1, "destroy"));
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", primaryAction: "fix_connection",
+    problems: [{ code: "connection_unavailable" }, { code: "uninstall_failed", runType: "destroy_apply" }],
+  });
+  expect(await home(h.owner)).toMatchObject({ removalIssue: "incomplete" });
+  expect(await home(h.stranger)).not.toHaveProperty("removalIssue");
+});
+
+test("Home distinguishes a failed destroy Apply from a failed update when a connection is unavailable", async () => {
+  const stateVersionId = "sv_home_failed_destroy";
+  const h = await fixture({ requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER], currentStateVersionId: stateVersionId });
+  const { now } = await putAppliedCloudflarePlan(h, stateVersionId);
+  const bindings = await h.ledger.getProviderBindingSetByCapsule(CAPSULE, h.seeded.capsule.environment);
+  await h.ledger.putConnection({
+    id: bindings!.bindings[0]!.connectionId,
+    workspaceId: WORKSPACE,
+    scope: "workspace",
+    provider: FIXTURE_CLOUDFLARE_PROVIDER,
+    providerSource: FIXTURE_CLOUDFLARE_PROVIDER,
+    status: "revoked",
+    materialization: "secret",
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: new Date(now - 120_000).toISOString(),
+    updatedAt: new Date(now - 90_000).toISOString(),
+  });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const home = async () => {
+    const url = new URL(`${ORIGIN}/api/v1/apps?projection=home`);
+    const response = await handleControlRoute({
+      request: new Request(url, { headers: { cookie: h.owner } }), url,
+      store: h.accounts, operations: h.operations,
+    });
+    expect(response?.status).toBe(200);
+    return (await response!.json() as { apps: { removalIssue?: string }[] }).apps[0]!;
+  };
+
+  const base = Date.now() - 1_000;
+  await h.ledger.putPlanRun(planRun("home_update_failed_plan", base - 2));
+  await h.ledger.putApplyRun(providerFailedApply("home_update_failed_apply", "home_update_failed_plan", base - 1, "update"));
+  expect(await h.app()).toMatchObject({ state: "needs_attention", primaryAction: "fix_connection" });
+  expect(await home()).not.toHaveProperty("removalIssue");
+
+  await h.ledger.putPlanRun(planRun("home_destroy_failed_plan", base, { operation: "destroy" }));
+  await h.ledger.putApplyRun(providerFailedApply("home_destroy_failed_apply", "home_destroy_failed_plan", base + 1, "destroy"));
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", primaryAction: "fix_connection",
+    latestRun: { type: "destroy_apply", status: "failed" },
+    problems: [{ code: "connection_unavailable" }, { code: "run_failed", runType: "destroy_apply" }],
+  });
+  expect(await home()).toMatchObject({ removalIssue: "incomplete" });
+});
+
 test("a scheduled uninstall exposes an expired bound connection before any Destroy Run", async () => {
   const provider = FIXTURE_CLOUDFLARE_PROVIDER;
   const stateVersionId = "sv_expired_uninstall_connection";
