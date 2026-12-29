@@ -388,10 +388,11 @@ release evidence.
 Shared-account login requires both `HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER`
 and `HOSTED_OIDC_LOGIN_IP_RATE_LIMITER`. Normal staging code publication checks
 this composition before building, verifies both exact typed bindings against
-the serving Version, and performs one fresh anonymous login-start GET after
-activation. The GET follows no redirect and accepts only the expected Version
-redirecting to the staging issuer's authorization endpoint. It does not prove
-SSO completion. On failure, the incomplete receipt includes `loginStartFailure`
+the serving Version, and sends an anonymous login-start GET after activation.
+It follows no redirect. Only a valid redirect from the exact preceding Version
+allows another read, after one second and then three seconds, within a single
+ten-second timeout. The probe accepts only the new Version redirecting to
+the staging issuer's authorization endpoint. It does not prove SSO completion. On failure, the incomplete receipt includes `loginStartFailure`
 with a fixed reason and, when the request returned a response, its HTTP status
 and whether the serving Version matched. The receipt never retains a response
 body, raw Version header, cookie, redirect URL, or transport exception.

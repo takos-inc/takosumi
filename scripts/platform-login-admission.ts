@@ -103,7 +103,7 @@ export class PlatformLoginStartReadbackError extends Error {
   }
 }
 
-/** One fresh GET without a product session; do not follow its redirect. */
+/** Probe without a product session. Never follow a redirect or accept the old Version. */
 export async function verifyPlatformLoginStart(input: {
   readonly origin: string;
   readonly issuer: string;
@@ -116,7 +116,10 @@ export async function verifyPlatformLoginStart(input: {
   const signal = AbortSignal.timeout(10_000);
   const headers = new Headers(input.headers);
   headers.set("cache-control", "no-cache");
-  const retries = [150, 300] as const;
+  // A new Deployment can be visible before all edge routes have switched.
+  // Keep the three-request limit and one shared 10s deadline. Only the
+  // pinned predecessor's valid login redirect may consume that allowance.
+  const retries = [1_000, 3_000] as const;
   for (let attempt = 0; ; attempt++) {
     let response: Response;
     try {

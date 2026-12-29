@@ -54,7 +54,27 @@ test("fresh login-start smoke retries only a valid redirect from the exact known
     },
   });
   expect(calls).toBe(2);
-  expect(waits).toEqual([150]);
+  expect(waits).toEqual([1_000]);
+});
+
+test("a valid staging predecessor can outlive the first second without another upload", async () => {
+  const predecessorVersionId = "55555555-5555-4555-8555-555555555555";
+  let elapsed = 0;
+  const reads: number[] = [];
+  await verifyPlatformLoginStart({
+    origin, issuer, versionId, predecessorVersionId,
+    waitForRetry: async delay => { elapsed += delay; },
+    fetcher: async (_url, init) => {
+      expect(init.redirect).toBe("manual");
+      expect(init.cache).toBe("no-store");
+      reads.push(elapsed);
+      return new Response(null, { status: 302, headers: {
+        location: `${issuer}/oauth/authorize?state=fixture`,
+        "x-takosumi-version-id": elapsed < 2_500 ? predecessorVersionId : versionId,
+      } });
+    },
+  });
+  expect(reads).toEqual([0, 1_000, 4_000]);
 });
 
 test("login-start readback never retries an unknown predecessor or an unsafe predecessor response", async () => {
@@ -103,7 +123,7 @@ test("login-start readback stops after the bounded predecessor retry budget", as
     diagnostic: { reason: "serving_version_mismatch", servingVersion: "mismatch" },
   });
   expect(calls).toBe(3);
-  expect(waits).toEqual([150, 300]);
+  expect(waits).toEqual([1_000, 3_000]);
 });
 
 test("fresh login-start smoke reports sanitized failure evidence from one request", async () => {
