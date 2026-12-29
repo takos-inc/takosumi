@@ -2,7 +2,8 @@
  * Home launcher behavior: which tiles open an app, which wait, and their
  * order. Pure so tests can pin it without rendering the view.
  *
- * Every app the person can use or keep gets a tile; nothing is folded away.
+ * Search and management include every tile. The everyday view may fold
+ * verified connection, sign-in and management items behind one disclosure.
  * A tile opens the app's screen only when an authorized screen exists and the
  * app is not installing, being removed or stopped. Every other tile opens the
  * app page. The tiles that cannot be used yet "wait": they are drawn muted

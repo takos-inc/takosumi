@@ -1,4 +1,5 @@
 import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show, untrack } from "solid-js";
+import { ChevronDown } from "lucide-solid";
 import type { HomeApp } from "../../lib/home-apps.ts";
 import type { HomeInstallation } from "./HomeInstallTile.tsx";
 
@@ -12,6 +13,12 @@ export default function HomeAppGrid(props: {
   /** Index of the first nonlaunchable app, only when both groups are present. */
   readonly secondaryStart?: number;
   readonly secondaryLabel?: string;
+  readonly secondaryToggle?: {
+    readonly label: string;
+    readonly summary: string;
+    readonly expanded: boolean;
+    readonly onToggle: () => void;
+  };
   readonly restoreId?: string;
   readonly render: (app: Accessor<HomeApp>, position: Position) => JSX.Element;
   readonly renderInstallation: (activity: Accessor<HomeInstallation>, position: Position) => JSX.Element;
@@ -41,6 +48,21 @@ export default function HomeAppGrid(props: {
       ? [...shown, focused].sort((a, b) => (positions().get(a.id) ?? 0) - (positions().get(b.id) ?? 0))
       : shown;
   });
+  const groupMarker = Symbol("group");
+  const visibleRows = createMemo(() => {
+    const split = props.secondaryStart;
+    const rows: (string | typeof groupMarker)[] = [];
+    let group = split !== undefined && viewport().columns > 0;
+    for (const app of rendered()) {
+      if (group && (positions().get(app.id) ?? -1) >= split!) {
+        rows.push(groupMarker);
+        group = false;
+      }
+      rows.push(app.id);
+    }
+    if (group) rows.push(groupMarker);
+    return rows;
+  });
   // CSS handles the first frame. A guessed single column makes a long list
   // temporarily taller than the actual grid and corrupts Back scroll offsets.
   const position = (index: number): JSX.CSSProperties => {
@@ -65,9 +87,11 @@ export default function HomeAppGrid(props: {
       const afterRows = Math.ceil((count() - split) / columns);
       return {
         "--home-row-count": beforeRows + afterRows,
+        "--home-group-height": props.secondaryToggle ? "5rem" : "2.5rem",
         "--home-group-extra": "calc(var(--home-group-height) + var(--home-row-gap))",
         "grid-template-columns": `repeat(${columns}, minmax(0, 1fr))`,
-        "grid-template-rows": `repeat(${beforeRows}, var(--home-row-height)) var(--home-group-height) repeat(${afterRows}, var(--home-row-height))`,
+        "grid-template-rows": `repeat(${beforeRows}, var(--home-row-height)) var(--home-group-height)` +
+          (afterRows ? ` repeat(${afterRows}, var(--home-row-height))` : ""),
       };
     }
     // Let CSS size rows in rem. A saved pixel height prevents ResizeObserver
@@ -182,22 +206,29 @@ export default function HomeAppGrid(props: {
         {(_, index) => props.renderInstallation(() => props.installations[index()]!, () => position(index()))}
       </For>
     </Show>
-    {/* A search response replaces the preview objects. Keep the focused
-        tile by ID, but read its current role, actions and launch targets. */}
-    <For each={rendered().map(app => app.id)}>
-      {(id) => (
-        <Show when={props.apps[positions().get(id) ?? -1]}>
-          {(app) => <>
-            <Show when={boundary() !== undefined && viewport().columns > 0 && props.apps[props.secondaryStart!]?.id === id}>
-              <li class="av-home-group" data-testid="home-other-group"
-                style={{ "grid-row": Math.ceil(boundary()! / viewport().columns) + 1, "grid-column": "1 / -1" }}>
-                <h2>{props.secondaryLabel}</h2>
-              </li>
+    {/* Keep visual, keyboard and reading order aligned as screens resolve.
+        A keyed marker preserves app focus across a group change. */}
+    <For each={visibleRows()}>
+      {(key) => {
+        if (key === groupMarker) return (
+          <li class="av-home-group" data-testid="home-other-group"
+            style={{ "grid-row": Math.ceil((boundary() ?? 0) / Math.max(1, viewport().columns)) + 1, "grid-column": "1 / -1" }}>
+            <Show when={props.secondaryToggle} fallback={<h2>{props.secondaryLabel}</h2>}>
+              {(toggle) => <h2 class="av-home-disclosure">
+                <button type="button" class="av-home-disclosure-toggle" data-testid="home-background-disclosure"
+                  aria-expanded={toggle().expanded} onClick={toggle().onToggle}>
+                  <span>{toggle().label}</span>
+                  <span class="av-home-disclosure-summary">{toggle().summary}</span>
+                  <ChevronDown size={18} aria-hidden="true" />
+                </button>
+              </h2>}
             </Show>
-            {props.render(app, () => position(leading() + (positions().get(id) ?? 0)))}
-          </>}
-        </Show>
-      )}
+          </li>
+        );
+        return <Show when={props.apps[positions().get(key) ?? -1]}>
+          {(app) => props.render(app, () => position(leading() + (positions().get(key) ?? 0)))}
+        </Show>;
+      }}
     </For>
   </ul>;
 }

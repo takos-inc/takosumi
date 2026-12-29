@@ -6900,20 +6900,34 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
       await page.goto("/");
       const tiles = page.getByTestId("home-app");
-      await expect(tiles).toHaveCount(5);
+      // Known connection repair and verified management-only state share the
+      // background disclosure while incomplete and shared records stay visible.
+      await expect(tiles).toHaveCount(3);
+      const background = page.getByTestId("home-other-group");
+      const disclosure = background.getByTestId("home-background-disclosure");
+      await expect(disclosure).toHaveAccessibleName(/Other apps \(2\)/u);
+      await expect(disclosure).toContainText("Connection 1");
+      await expect(disclosure).toContainText("Management only 1");
       const card = tiles.filter({ hasText: managed.name });
-      await expect(card).toContainText("Management only");
-      await expect(tiles.filter({ hasText: "Management only" })).toHaveCount(1);
-      await expect(card).toHaveAttribute("data-app-opens", "false");
+      await expect(card).toHaveCount(0);
+      await expect(tiles.filter({ hasText: "Management only" })).toHaveCount(0);
       const tileOrder = () => tiles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-capsule-id")));
       const initialOrder = await tileOrder();
-      expect(initialOrder.indexOf("cap_usable")).toBeLessThan(initialOrder.indexOf(CAPSULE_ID));
+      expect(initialOrder).toEqual(["cap_usable", "cap_failed_read", "cap_shared"]);
+      await disclosure.click();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+      await expect(tiles).toHaveCount(5);
+      const expandedCard = tiles.filter({ hasText: managed.name });
+      await expect(expandedCard).toContainText("Management only");
+      await expect(expandedCard).toHaveAttribute("data-app-opens", "false");
+      expect((await tileOrder()).indexOf("cap_usable")).toBeLessThan((await tileOrder()).indexOf(CAPSULE_ID));
+      await disclosure.click();
+      await expect(tiles).toHaveCount(3);
       await page.getByTestId("home-manage-toggle").click();
       await expect(page.getByTestId("home-manage-toggle")).toHaveAttribute("aria-pressed", "true");
-      expect(await tileOrder()).toEqual(initialOrder);
-      await page.getByTestId("home-manage-toggle").click();
-      await expect(page.getByTestId("home-manage-toggle")).toHaveAttribute("aria-pressed", "false");
-      await card.getByRole("link", { name: managed.name, exact: true }).click();
+      await expect(tiles).toHaveCount(5);
+      expect(await tileOrder()).toEqual(expect.arrayContaining(initialOrder));
+      await tiles.filter({ hasText: managed.name }).getByRole("link", { name: `Manage ${managed.name}`, exact: true }).click();
       await expect(page.getByTestId("app-header")).toContainText("Management only");
       await expect(page.getByTestId("app-header").getByRole("link", { name: "Open" })).toHaveCount(0);
       expect(writes).toEqual([]);
@@ -7053,7 +7067,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await capture(page, "home-mixed");
       chatDeployed = true;
       await page.reload({ waitUntil: "domcontentloaded" });
+      // The completed app has no launcher. It remains directly manageable.
+      const others = page.getByTestId("home-background-disclosure");
+      await expect(others).toContainText("Management only 1");
+      await expect(tile("Chat")).toHaveCount(0);
+      await others.click();
       await expect(tile("Chat")).toHaveAttribute("data-app-state", "ready");
+      await expect(tile("Chat")).toHaveAttribute("data-app-opens", "false");
+      await expect(tile("Chat").getByRole("link")).toHaveAttribute("href", "/apps/cap_chat");
       expect(errors).toEqual([]);
       traffic.assertNoFailures();
     });

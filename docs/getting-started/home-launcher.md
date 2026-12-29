@@ -5,8 +5,10 @@ dashboard home (**Your apps**). **Open** at the end of installing then opens tha
 new tab too. You declare it in the repository's `.well-known/takosumi.json`
 ([Repository manifest](../reference/repository-manifest.md)).
 
-An app without this declaration also gets a tile on the home screen, but its tile opens the app's
-page instead of a screen.
+An app without a launcher opens its management page. When at least one app is
+ready to open, **Other apps** groups management-only tiles and apps that need a
+connection or sign-in update. Search and **Manage apps** include them without
+expanding the group. An installation, pending approval or removal stays visible.
 
 If Home shows **Check sign-in**, open the tile for details. An app that
 still uses an old Takosumi sign-in address needs help from the operator

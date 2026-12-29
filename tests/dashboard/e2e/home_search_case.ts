@@ -42,7 +42,7 @@ export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
 
-    test("mixed launcher leads with usable apps and labels the remaining records without hiding them", async ({ page }) => {
+    test("mixed launcher leads with usable apps and offers a single safe background disclosure", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.setViewportSize({ width: 375, height: 812 });
       const rows = [
@@ -66,20 +66,52 @@ export function registerHomeSearchCases(mode: string): void {
       await page.goto("/", { waitUntil: "domcontentloaded" });
       const home = page.getByTestId("home-apps");
       const tiles = home.getByTestId("home-app");
-      await expect(tiles).toHaveCount(7);
+      await expect(tiles).toHaveCount(1);
       await expect(tiles.first()).toHaveAttribute("data-capsule-id", "chat");
       await expect(tiles.first()).toHaveAttribute("data-app-opens", "true");
       const group = home.getByTestId("home-other-group");
-      await expect(group.getByRole("heading", { name: "Manage or review · 6" })).toBeVisible();
-      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("Management only");
-      await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("Check cloud connection");
-      await expect(home.locator('[data-capsule-id="sign_in"]')).toContainText("Check sign-in");
+      await expect(group.getByRole("heading", { name: /Other apps \(6\)/u })).toBeVisible();
+      const disclosure = group.getByTestId("home-background-disclosure");
+      await expect(disclosure).toHaveAccessibleName(/Other apps \(6\)/u);
+      await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+      await expect(disclosure).toContainText("Connection 4");
+      await expect(disclosure).toContainText("Sign-in setup 1");
+      await expect(disclosure).toContainText("Management only 1");
+      await expect(home.locator('[data-capsule-id="manage"]')).toHaveCount(0);
+      await expect(home.locator('[data-capsule-id="cloud_0"]')).toHaveCount(0);
+      await expect(home.locator('[data-capsule-id="sign_in"]')).toHaveCount(0);
       await expect.poll(async () => {
         const first = await tiles.first().boundingBox();
         const heading = await group.boundingBox();
-        const other = await home.locator('[data-capsule-id="manage"]').boundingBox();
-        return Boolean(first && heading && other && first.y + first.height <= heading.y && heading.y + heading.height <= other.y);
+        return Boolean(first && heading && first.y + first.height <= heading.y);
       }).toBe(true);
+      await expect.poll(() => tiles.first().evaluate(node =>
+        Boolean(node.compareDocumentPosition(document.querySelector('[data-testid="home-background-disclosure"]')!) &
+          Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+      await disclosure.focus();
+      await disclosure.press("Space");
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+      await expect(disclosure).toHaveAccessibleName(/Other apps \(6\)/u);
+      await expect(tiles).toHaveCount(7);
+      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("Management only");
+      await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("Check cloud connection");
+      await expect(home.locator('[data-capsule-id="sign_in"]')).toContainText("Check sign-in");
+      for (const width of [320, 375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 812 });
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        const bounds = await disclosure.boundingBox();
+        expect(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width).toBe(true);
+        expect(bounds?.height).toBeGreaterThanOrEqual(44);
+        await expect.poll(async () => {
+          const first = await tiles.first().boundingBox();
+          const second = await tiles.nth(1).boundingBox();
+          const control = await disclosure.boundingBox();
+          return Boolean(first && second && control && first.y + first.height <= control.y &&
+            control.y + control.height <= second.y);
+        }).toBe(true);
+      }
+      await disclosure.click();
+      await expect(tiles).toHaveCount(1);
       const search = home.getByRole("searchbox", { name: "Search your apps" });
       await search.fill("Cloud");
       await expect(tiles).toHaveCount(4);
@@ -88,12 +120,61 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(tiles).toHaveCount(1);
       await expect(group).toHaveCount(0);
       await search.fill("");
-      await expect(tiles).toHaveCount(7);
+      await expect(tiles).toHaveCount(1);
       await home.getByRole("button", { name: "Manage apps" }).click();
       await expect(tiles).toHaveCount(7);
       await expect(group).toBeVisible();
       await expect(tiles.first().locator(".av-tile")).toHaveAttribute("href", "/apps/chat");
       expect(writes).toEqual([]);
+    });
+
+    test("critical and still-unknown apps stay visible beside the background disclosure", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const rows = [
+        { ...app("chat", "Yurucommu"), screens: [{ interfaceId: "chat-home", url: "https://apps.example.test/chat" }] },
+        { ...app("manage", "Takosumi management"), role: "owner", primaryAction: "view_resources" },
+        { ...app("cloud", "Cloud connection"), state: "needs_attention", primaryAction: "fix_connection" },
+        { ...app("review", "Needs approval"), state: "needs_attention", primaryAction: "review" },
+        { ...app("remove", "Removal action"), state: "needs_attention", primaryAction: "cancel_uninstall" },
+        { ...app("installing", "Install in progress"), applied: true, state: "installing", primaryAction: "review" },
+        { ...app("unknown", "Unverified app"), primaryAction: "open" },
+      ];
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: rows } }));
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const tiles = home.getByTestId("home-app");
+      await expect(tiles).toHaveCount(5);
+      for (const id of ["chat", "review", "remove", "installing", "unknown"]) {
+        await expect(home.locator(`[data-capsule-id="${id}"]`)).toBeVisible();
+      }
+      await expect(home.locator('[data-capsule-id="manage"]')).toHaveCount(0);
+      await expect(home.locator('[data-capsule-id="cloud"]')).toHaveCount(0);
+      const disclosure = home.getByTestId("home-background-disclosure");
+      await expect(disclosure).toHaveAccessibleName(/Other apps \(2\)/u);
+      await disclosure.click();
+      await expect(tiles).toHaveCount(7);
+      await expect(home.locator('[data-capsule-id="review"]')).toBeVisible();
+      await expect(home.locator('[data-capsule-id="remove"]')).toBeVisible();
+      await expect(home.locator('[data-capsule-id="installing"]')).toBeVisible();
+    });
+
+    test("all apps remain visible when none is currently openable", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const rows = [
+        { ...app("manage", "Takosumi management"), role: "owner", primaryAction: "view_resources" },
+        { ...app("cloud", "Cloud connection"), state: "needs_attention", primaryAction: "fix_connection" },
+        { ...app("review", "Needs approval"), state: "needs_attention", primaryAction: "review" },
+      ];
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: rows } }));
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByTestId("home-app")).toHaveCount(3);
+      await expect(home.getByTestId("home-background-disclosure")).toHaveCount(0);
+      await expect(home.locator('[data-capsule-id="manage"]')).toBeVisible();
+      await expect(home.locator('[data-capsule-id="cloud"]')).toBeVisible();
+      await expect(home.locator('[data-capsule-id="review"]')).toBeVisible();
     });
 
     test("a verified safe failed update moves into the usable group without losing keyboard focus", async ({ page }) => {
