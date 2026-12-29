@@ -505,32 +505,38 @@ export function registerNavigationAccountCases(mode: string): void {
             await expect(order).toHaveValue("created");
             await options.click();
           }
-          let previousColumns = 0;
           for (const width of [320, 375, 414, 768, 1440]) {
             const label = `${name}-${language}-${theme}-${width}`;
             await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
             if (name === "home") {
               const apps = page.getByTestId("home-app");
-              await expect(apps).toHaveCount(homeApps.length);
-              for (const app of await apps.all()) await expect(app).toBeVisible();
-              const layout = () => apps.evaluateAll((nodes) => {
-                const bounds = nodes.map((node) => node.getBoundingClientRect());
-                return {
-                  columns: new Set(bounds.map((rect) => Math.round(rect.left))).size,
-                  rows: new Set(bounds.map((rect) => Math.round(rect.top))).size,
-                };
+              // At one column the last rows are intentionally virtualized.
+              // Visit both ends and prove the complete set, with no overlap
+              // between the app link and the separate touch menu.
+              const columns = width <= 414 ? 1 : width === 768 ? 2 : 3;
+              const expected = homeApps.map(app => app.capsuleId).sort();
+              const sample = () => apps.evaluateAll(nodes => nodes.map(node => {
+                const box = node.getBoundingClientRect();
+                const open = node.querySelector(".av-tile")!.getBoundingClientRect();
+                const menu = node.querySelector(".av-tile-menu-btn")!.getBoundingClientRect();
+                return { id: node.getAttribute("data-capsule-id"), x: Math.round(box.left),
+                  y: Math.round(box.top + scrollY), reachable: open.width >= 44 && open.height >= 44 &&
+                    menu.width >= 44 && menu.height >= 44 && open.right <= menu.left + 1 &&
+                    menu.right <= innerWidth + 1 && open.left >= -1 };
+              }));
+              await expect.poll(async () => new Set((await sample()).map(row => row.x)).size,
+                `${label} Home columns`).toBe(columns);
+              const head = await sample();
+              await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+              await expect.poll(async () => {
+                const rows = [...head, ...await sample()];
+                return { ids: Array.from(new Set(rows.map(row => row.id))).sort(),
+                  rows: new Set(rows.map(row => row.y)).size, reachable: rows.every(row => row.reachable) };
+              }, `${label} Home layout`).toEqual({
+                ids: expected, rows: Math.ceil(homeApps.length / columns), reachable: true,
               });
-              const columns = expect.poll(async () => (await layout()).columns, `${label} Home columns`);
-              if (width <= 414) {
-                await columns.toBe(3);
-              } else if (width === 768) {
-                await columns.toBeGreaterThanOrEqual(previousColumns);
-              } else {
-                await columns.toBeGreaterThan(previousColumns);
-              }
-              const measured = await layout();
-              expect(measured.rows, `${label} Home rows`).toBe(Math.ceil(homeApps.length / measured.columns));
-              previousColumns = measured.columns;
+              await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+              await expect.poll(async () => (await sample())[0]?.id).toBe(head[0]?.id);
             }
             await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth), label).toBeLessThanOrEqual(1);
             const size = await primary.boundingBox();
