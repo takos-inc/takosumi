@@ -203,8 +203,11 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
           await search.fill(query);
           const current = store.getByRole("button", { name: "手帳 21", exact: true });
           const kept = action === "no match yet" ? undefined : await current.elementHandle();
-          await store.getByRole("button", { name: "さらに読み込む" }).press("Enter");
+          if (action !== "no match yet") {
+            await store.getByRole("button", { name: "さらに読み込む" }).press("Enter");
+          }
           await pending.promise;
+          if (action === "no match yet") await expect(search).toBeFocused();
           if (action === "keep reading") await current.focus();
           release.resolve();
           if (action === "keep reading") {
@@ -213,7 +216,11 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
             expect(cursors).toEqual([null, "next-batch"]);
           } else {
             const retry = store.getByRole("button", { name: "再試行", exact: true });
-            await expect(retry).toBeFocused();
+            await expect(retry).toBeVisible();
+            // A background search must leave the insertion point in the
+            // field. An explicit keyboard request still moves focus to Retry.
+            if (action === "no match yet") await expect(search).toBeFocused();
+            else await expect(retry).toBeFocused();
             await expect(retry).toHaveAccessibleDescription("一覧の続きを読み込めませんでした。");
             await expect(cards).toHaveCount(action === "retry" ? 24 : 0);
             await retry.press("Space");

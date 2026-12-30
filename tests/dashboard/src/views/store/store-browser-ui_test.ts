@@ -386,8 +386,12 @@ describe("StoreBrowser install UI", () => {
 
     // E#8 / G#8: deferred locale re-sort, IME composition guard, active sort chip.
     expect(storeBrowserSource).toContain("{ defer: true }");
-    expect(storeBrowserSource).toContain("onCompositionStart={() => { searchComposing = true; }}");
-    expect(storeBrowserSource).toContain("if (!searchComposing && !e.isComposing) setSearchInput(e.currentTarget.value);");
+    expect(storeBrowserSource).toMatch(
+      /onCompositionStart=\{\(\) => \{\s*searchComposing = true;\s*setSearchEdited\(false\);/u,
+    );
+    expect(storeBrowserSource).toMatch(
+      /if \(searchComposing \|\| e\.isComposing\) return;\s*setSearchInput\(e\.currentTarget\.value\);/u,
+    );
     expect(storeBrowserSource).toContain('data-testid="tcs-active-sort-chip"');
     expect(storeBrowserSource).toContain('onSort("recommended")');
     expect(storeBrowserSource).toContain("const hasDisplayFilter = () => Boolean(activeStore()) || sort() !== \"recommended\";");
@@ -572,7 +576,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain(
       '<form class="tcs-search" role="search" aria-label={s("search", props.locale)} onSubmit={onSearch}>',
     );
-    expect(storeBrowserSource).toContain('if (state.loading) return s("loadingAnnounce", props.locale);');
+    expect(storeBrowserSource).toContain('if (state.loading || nextSearchPage()) return s("loadingAnnounce", props.locale);');
     expect(storeBrowserSource).toContain(
       '<p class="sr-only" role="status" aria-live="polite">\n        {catalogAnnouncement()}\n      </p>',
     );
@@ -743,7 +747,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('data-tcs-initial-load={initialCatalogPending() ? "" : undefined}');
     // The selected Store may have more pages even when the aggregate is done.
     expect(storeBrowserSource).toContain("tcsCatalogHealth(agg(), activeStore())");
-    expect(storeBrowserSource).toContain("<Show when={!health().complete && !initialCatalogPending()}>");
+    expect(storeBrowserSource).toContain("<Show when={!health().complete && !initialCatalogPending() && !nextSearchPage()}>");
     expect(storeBrowserSource).toContain("cancelInitialCoalesce?.();");
   });
 });
