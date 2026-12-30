@@ -5137,6 +5137,91 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(registrationReads).toBe(0);
     });
 
+    test("failed paid preparation offers one retry and rechecks the displayed terms before discarding", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator", resources: [],
+        failAt: { phase: "analyzing_compatibility", code: "source_sync_failed" },
+      });
+      let priceReviewId = "price-prepare";
+      await routeRunnerPreferenceRead(page, route => route.fulfill({ json: {
+        installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+        runnerPreference: { revision: 2, runnerProfileId: "paid" },
+        runnerExecutionReviews: { paid: { status: "ready", priceReviewId } },
+      } }));
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      const problem = page.getByTestId("install-attempt-problem");
+      const retry = problem.getByTestId("install-paid-retry");
+      const again = retry.getByRole("button", { name: "Try again", exact: true });
+      await expect(again).toBeEnabled();
+      await expect(problem.getByRole("button", { name: "Start over" })).toHaveCount(0);
+      await expect(retry.locator("details")).not.toHaveAttribute("open", "");
+      await expect(retry).toContainText("execution charges");
+      await expect(retry.locator("details")).toContainText("$0.10");
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.discards).toHaveLength(0);
+
+      priceReviewId = "price-updated";
+      await again.click();
+      await expect(retry.getByRole("alert")).toContainText("price review changed");
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.discards).toHaveLength(0);
+      await again.click();
+      await expect.poll(() => f.attempts.log.creates.length).toBe(2);
+      expect(f.attempts.log.discards).toHaveLength(1);
+      expect(f.attempts.log.creates[1]).toMatchObject({
+        source: { url: "https://github.com/example/cloudflare-service.git", ref: sourceCommit },
+        executionReview: { runnerProfileId: "paid", runnerPreferenceRevision: 2,
+          payer: "operator", priceReviewId, acknowledged: true },
+      });
+    });
+
+    test("a retry never spends against a newer attempt or a read-only surface", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator", resources: [],
+        failAt: { phase: "analyzing_compatibility", code: "source_sync_failed" },
+      });
+      let switchToViewer = false;
+      await routeRunnerPreferenceRead(page, async (route) => {
+        if (switchToViewer) await page.evaluate(() => Object.defineProperty(navigator, "userAgentData", {
+          configurable: true, value: { mobile: true, platform: "Android" },
+        }));
+        await route.fulfill({ json: {
+          installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } },
+        } });
+      });
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      const retry = page.getByTestId("install-paid-retry").getByRole("button", { name: "Try again" });
+      await expect(retry).toBeEnabled();
+      const attempt = f.attempts.latest()!;
+      const path = `/api/v1/install-plans/${attempt.id}`;
+      let discardRequests = 0;
+      await page.route(url => url.pathname === path, route => {
+        if (route.request().method() === "DELETE") {
+          discardRequests++;
+          return route.fulfill({ status: 409, json: { error: { code: "install_plan_generation_conflict" } } });
+        }
+        return route.fallback();
+      });
+      await retry.click();
+      await expect(page.getByTestId("install-attempt-problem")).toContainText("install changed");
+      expect(discardRequests).toBe(1);
+      await expect(retry).toBeEnabled();
+      switchToViewer = true;
+      const checked = page.waitForResponse(response => runnerPreferencePath(new URL(response.url())) &&
+        response.request().method() === "GET");
+      await retry.click();
+      await checked;
+      await expect(page.getByTestId("install-paid-retry")).toContainText("cannot approve execution charges");
+      await expect(retry).toHaveCount(0);
+      expect(discardRequests).toBe(1);
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.discards).toHaveLength(0);
+    });
+
     test("failed customer preparation retries once on the same destination with fresh consent", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "customer", customerApprovalRequired: true,
@@ -6076,14 +6161,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           capsuleId: capId, planRunId: planId } });
       await expandDetails(page, "install-customization");
       const domain = installSheet(page).getByRole("textbox", { name: domainField });
+      priceReviewId = "price-replacement";
       await domain.fill("new-paid.example.com");
       await domain.press("Enter");
       const replacement = page.getByTestId("install-paid-replacement-review");
       await expect(replacement).toBeVisible();
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.answers.length).toBeGreaterThan(0);
-      priceReviewId = "price-replacement";
-      await replacement.getByRole("button", { name: "Review execution charges" }).click();
+      await expect(replacement.getByRole("button", { name: "Review execution charges" })).toHaveCount(0);
+      await expect(replacement.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
       await expect(replacement.locator("details")).not.toHaveAttribute("open", "");
       await replacement.locator("summary").click();
       await expect(replacement).toContainText("$0.10");

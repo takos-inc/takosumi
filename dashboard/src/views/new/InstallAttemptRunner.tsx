@@ -355,58 +355,6 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   };
 
   const stage = () => attempt.view().stage;
-  const [paidReviewOffer, setPaidReviewOffer] = createSignal<{
-    readonly attemptId: string; readonly runnerProfileId: string; readonly revision: number;
-    readonly priceReviewId: string;
-  }>();
-  const [paidReviewProblem, setPaidReviewProblem] = createSignal<string>();
-  const [paidReviewBusy, setPaidReviewBusy] = createSignal(false);
-  const pendingPaidReviewKey = () => attempt.paidReplacementPending() && plan()
-    ? `${plan()!.id}:${plan()!.options.runnerProfileId ?? ""}:${plan()!.generation}` : undefined;
-  createEffect(on(pendingPaidReviewKey, () => {
-    setPaidReviewOffer(undefined);
-    setPaidReviewProblem(undefined);
-  }));
-  const checkPaidReplacement = async (approve: boolean) => {
-    const current = plan();
-    const profileId = current?.options.runnerProfileId;
-    const key = pendingPaidReviewKey();
-    if (!current || !profileId || !key || paidReviewBusy() || !props.sameSession()) return;
-    setPaidReviewBusy(true);
-    setPaidReviewProblem(undefined);
-    try {
-      const settings = await readInstallRunnerSettings(current.workspaceId || undefined, {
-        isCurrent: () => !disposed && props.sameSession() && pendingPaidReviewKey() === key,
-      });
-      if (pendingPaidReviewKey() !== key) return;
-      const decision = installExecutionDecision(profileId, settings);
-      if (decision.kind !== "operator") {
-        setPaidReviewOffer(undefined);
-        setPaidReviewProblem(decision.kind === "blocked" ? decision.reason : "selection_changed");
-        return;
-      }
-      const offered = paidReviewOffer();
-      if (!approve) {
-        setPaidReviewOffer({ attemptId: current.id, runnerProfileId: profileId,
-          revision: decision.revision, priceReviewId: decision.priceReviewId });
-        return;
-      }
-      if (!offered || offered.attemptId !== current.id || offered.runnerProfileId !== profileId ||
-        offered.revision !== decision.revision || offered.priceReviewId !== decision.priceReviewId) {
-        setPaidReviewOffer(undefined);
-        setPaidReviewProblem("review_changed");
-        return;
-      }
-      setPaidReviewOffer(undefined);
-      await attempt.confirmPaidReplacement({ runnerProfileId: profileId,
-        runnerPreferenceRevision: decision.revision, payer: "operator",
-        priceReviewId: decision.priceReviewId, acknowledged: true });
-    } catch {
-      if (pendingPaidReviewKey() === key) setPaidReviewProblem("unavailable");
-    } finally {
-      if (!disposed) setPaidReviewBusy(false);
-    }
-  };
   // Preparing the form is independent of creating or reopening an attempt.
   // A listing visit alone must never download it or start an installation.
   createEffect(() => {
@@ -426,7 +374,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   // Entering the install screen, a problem or the end moves focus to its
   // heading, so keyboard and screen reader users land where the page
   // changed. Moving within the screen keeps focus where the person types.
-  const place = () => (sourceMismatch() ? "source-mismatch" : completed() ? "complete" : onScreen() ? "screen" : stage());
+  const place = () => (sourceMismatch() ? "source-mismatch" : completed() ? "complete" :
+    attempt.paidReplacementPending() || attempt.customerReplacementPending() ? "replace" : onScreen() ? "screen" : stage());
   createEffect(on(place, (current, previous) => {
     // The sheet focuses its own heading once its delayed module has mounted.
     if (previous === undefined || current === previous || current === "screen") return;
@@ -539,28 +488,14 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
           </Match>
           <Match when={attempt.paidReplacementPending()}>
             <section class="iv-workbench" data-testid="install-paid-replacement-review">
-              <h2 data-stage-heading tabindex="-1">{t("installStore.executionConsentTitle")}</h2>
-              <p>{t("installStore.runnerOperatorSummary")}</p>
-              <details class="iv-disclosure">
-                <summary>{t("installStore.executionCostDetails")}</summary>
-                <p>{t("installStore.runnerOperatorCost")}</p>
-                <p>{t("installStore.executionConsentCap")}</p>
-                <p>{t("installStore.executionConsentHint")}</p>
-              </details>
-              <Show when={paidReviewProblem()}>{(reason) =>
-                <p role="alert">{t(executionReviewProblemKey(reason()))}</p>}</Show>
-              <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
-                <Button type="button" variant="primary" busy={paidReviewBusy()} disabled={paidReviewBusy()}
-                  onClick={() => void checkPaidReplacement(Boolean(paidReviewOffer()))}>
-                  {t(paidReviewOffer() ? "installStore.executionConsentButton" : "installStore.runnerReview")}
-                </Button>
-              </Show>
+              <h2 data-stage-heading tabindex="-1">{t("installStore.prepareAgain")}</h2>
+              <PreparationRetry operator attempt={attempt} sameSession={props.sameSession} />
             </section>
           </Match>
           <Match when={attempt.customerReplacementPending()}>
             <section class="iv-workbench" data-testid="install-customer-replacement-review">
               <h2 data-stage-heading tabindex="-1">{t("installStore.runnerCustomerRetryTitle")}</h2>
-              <CustomerRetry attempt={attempt} sameSession={props.sameSession} />
+              <PreparationRetry attempt={attempt} sameSession={props.sameSession} />
             </section>
           </Match>
           <Match when={onScreen()}>
@@ -774,70 +709,94 @@ function isEditablePreInputProblem(code: string | undefined): boolean {
 
 /** The only commit point is a click on a currently displayed, revalidated
  * destination. Reading settings must never discard an attempt or start a Run. */
-function CustomerRetry(props: {
+function PreparationRetry(props: {
   readonly attempt: InstallAttempt;
   readonly sameSession: () => boolean;
   readonly inline?: boolean;
+  readonly operator?: boolean;
 }) {
   type Consent = NonNullable<Awaited<ReturnType<typeof currentCustomerRunnerConsent>>>;
-  type Offer = { readonly label: string; readonly consent: Consent };
+  type Offer =
+    | { readonly payer: "customer"; readonly label: string; readonly consent: Consent }
+    | { readonly payer: "operator"; readonly label: string; readonly revision: number;
+        readonly priceReviewId: string; readonly totalInstallMaximumMicros?: number };
   const plan = () => props.attempt.response()?.installPlan;
-  const inspectionOnly = () => props.inline && plan()?.canRetryInspection === true;
+  const inspectionOnly = () => !props.operator && props.inline && plan()?.canRetryInspection === true;
   const identity = () => {
     const p = plan();
-    return p && props.sameSession() && !billingReadOnly()
-      ? JSON.stringify([p.id, p.workspaceId, p.generation, p.options.runnerProfileId, p.canRetryInspection]) : undefined;
+    const payer = props.operator ? "operator" : "customer";
+    if (!p || p.runnerComputeProvider !== payer || !props.sameSession() || billingReadOnly()) return;
+    const pending = props.operator ? props.attempt.paidReplacementPending() : props.attempt.customerReplacementPending();
+    if (!props.inline && !pending) return;
+    return JSON.stringify([payer, p.id, p.workspaceId, p.generation, p.options.runnerProfileId,
+      p.sourceSnapshotId, p.canRetryInspection, pending]);
   };
   const [offer, setOffer] = createSignal<Offer>();
+  const [readOnly, setReadOnly] = createSignal(billingReadOnly());
   const [problem, setProblem] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   let openedSettings = false;
   let sequence = 0;
   onCleanup(() => { sequence++; });
   const read = async (displayed?: Offer) => {
+    if (billingReadOnly()) { setReadOnly(true); setOffer(undefined); return; }
     const key = identity();
     const current = plan();
     const profileId = current?.options.runnerProfileId;
     if (!key || !current) return;
     if (!profileId) { setProblem("selection_changed"); return; }
-    if (displayed && (busy() || props.attempt.mutating() ||
-      (props.inline && props.attempt.view().primaryBlocked))) return;
+    if (busy() || (displayed && (displayed !== offer() || props.attempt.mutating() ||
+      (props.inline && props.attempt.view().primaryBlocked)))) return;
     const token = ++sequence;
     const isCurrent = () => token === sequence && identity() === key;
     setBusy(true);
     setProblem(undefined);
     try {
-      const settings = await readInstallRunnerSettings(current.workspaceId || undefined, { isCurrent });
+      const settings = await readInstallRunnerSettings(current.workspaceId || undefined, { isCurrent }, "current");
       if (!isCurrent()) return;
       const decision = installExecutionDecision(profileId, settings);
-      const consent = await currentCustomerRunnerConsent(profileId, settings, { isCurrent });
-      if (!isCurrent()) return;
-      if (decision.kind !== "customer" || !decision.approvalRequired || !consent) {
+      let next: Offer | undefined;
+      if (props.operator && decision.kind === "operator") {
+        next = { payer: "operator", label: decision.label, revision: decision.revision,
+          priceReviewId: decision.priceReviewId, totalInstallMaximumMicros: decision.totalInstallMaximumMicros };
+      } else if (!props.operator && decision.kind === "customer" && decision.approvalRequired) {
+        const consent = await currentCustomerRunnerConsent(profileId, settings, { isCurrent });
+        if (!isCurrent()) return;
+        if (consent) next = { payer: "customer", label: decision.label, consent };
+      }
+      if (!next) {
         setOffer(undefined);
-        setProblem(decision.kind === "blocked" ? decision.reason : "unavailable");
+        setProblem(decision.kind === "blocked" ? decision.reason :
+          decision.kind === "customer" && !props.operator ? "unavailable" : "selection_changed");
         return;
       }
-      setOffer({ label: decision.label, consent });
+      setOffer(next);
       if (!displayed) return;
-      if (displayed.label !== decision.label || JSON.stringify(displayed.consent) !== JSON.stringify(consent)) {
+      if (JSON.stringify(displayed) !== JSON.stringify(next)) {
         setProblem("review_changed");
         return;
       }
-      if (!isCurrent() || props.attempt.mutating()) return;
-      if (props.inline) {
-        if (props.attempt.view().primaryBlocked) return;
-        if (inspectionOnly()) {
-          await props.attempt.retryInspection(consent);
-        } else if (props.attempt.view().primary === "restart") {
-          await props.attempt.restart("original", undefined, consent);
-        }
-      } else {
-        await props.attempt.confirmCustomerReplacement(consent);
+      if (!isCurrent() || props.attempt.mutating() ||
+        (props.inline && props.attempt.view().primaryBlocked)) return;
+      if (next.payer === "operator") {
+        const approval = { runnerProfileId: profileId, runnerPreferenceRevision: next.revision,
+          payer: "operator", priceReviewId: next.priceReviewId, acknowledged: true } as const;
+        if (!props.inline) await props.attempt.confirmPaidReplacement(approval);
+        else if (props.attempt.view().primary === "restart") await props.attempt.restart("original", approval);
+      } else if (!props.inline) {
+        await props.attempt.confirmCustomerReplacement(next.consent);
+      } else if (inspectionOnly()) {
+        await props.attempt.retryInspection(next.consent);
+      } else if (props.attempt.view().primary === "restart") {
+        await props.attempt.restart("original", undefined, next.consent);
       }
     } catch {
       if (isCurrent()) { setOffer(undefined); setProblem("unavailable"); }
     } finally {
-      if (token === sequence) setBusy(false);
+      if (token === sequence) {
+        if (billingReadOnly()) { setReadOnly(true); setOffer(undefined); }
+        setBusy(false);
+      }
     }
   };
   createEffect(on(identity, (key) => {
@@ -858,16 +817,32 @@ function CustomerRetry(props: {
     onCleanup(() => window.removeEventListener("focus", returned));
   });
   return (
-    <div class="iv-customer-retry" data-testid={props.inline ? "install-customer-retry" : undefined}>
-      <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
+    <div class="iv-preparation-retry" data-testid={props.inline
+      ? props.operator ? "install-paid-retry" : "install-customer-retry" : undefined}>
+      <Show when={!readOnly() && !billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
         <Show when={offer()} fallback={busy() ? <p role="status">{t("installStore.executionChecking")}</p> : null}>
-          {(current) => <p id="iv-customer-retry-note">
-            <strong><bdi>{current().label}</bdi></strong>{" "}{t(inspectionOnly()
-              ? "installStore.runnerCustomerInspectionApproval" : "installStore.runnerCustomerApproval")}
-          </p>}
+          {(current) => <Show when={current().payer === "operator"} fallback={
+            <p id="iv-retry-note">
+              <strong><bdi>{current().label}</bdi></strong>{" "}{t(inspectionOnly()
+                ? "installStore.runnerCustomerInspectionApproval" : "installStore.runnerCustomerApproval")}
+            </p>
+          }>
+            <details class="iv-disclosure" open={problem() === "review_changed"}>
+              <summary>
+                <span id="iv-retry-note">{t("installStore.replacementFee")}</span>
+                <span class="iv-retry-cost">{t("installStore.executionCostDetails")}
+                  <ChevronDown size={16} aria-hidden="true" />
+                </span>
+              </summary>
+              <p>{t("installStore.installPriceParts")}</p>
+              <p>{t("installStore.runnerOperatorCost")}</p>
+            </details>
+          </Show>}
         </Show>
-        <Show when={problem()}>{(reason) =>
-          <p role="alert">{t(executionReviewProblemKey(reason()))}</p>}</Show>
+        <Show when={problem()} fallback={!props.inline && props.attempt.error()
+          ? <p role="alert">{props.attempt.error()}</p> : null}>
+          {(reason) => <p role="alert">{t(executionReviewProblemKey(reason()))}</p>}
+        </Show>
         <div class="iv-action-row">
           <Show when={offer()} fallback={<Show when={problem()}>
             <Button type="button" variant="secondary" busy={busy()} onClick={() => void read()}>
@@ -875,14 +850,16 @@ function CustomerRetry(props: {
             </Button>
           </Show>}>
             {(displayed) => <Button type="button" variant="primary" busy={busy()}
-              aria-describedby="iv-customer-retry-note"
+              aria-describedby="iv-retry-note"
               disabled={busy() || !props.sameSession() || props.attempt.mutating() !== undefined ||
                 (props.inline && props.attempt.view().primaryBlocked)}
               onClick={() => void read(displayed())}>
-              {t(inspectionOnly() ? "installStore.runnerCustomerRetryInspection" : "installStore.runnerCustomerRetry")}
+              {t(props.operator
+                ? props.inline ? "installStore.problem.retry" : "installStore.executionConsentButton"
+                : inspectionOnly() ? "installStore.runnerCustomerRetryInspection" : "installStore.runnerCustomerRetry")}
             </Button>}
           </Show>
-          <Show when={props.inline || problem()}>
+          <Show when={(props.inline && !props.operator) || problem()}>
             <Button variant="ghost" href="/account#runner-settings" target="_blank" rel="noopener noreferrer"
               onClick={() => { openedSettings = true; }}>
               {t("installStore.runnerSettings")}
@@ -913,14 +890,19 @@ function AttemptProblem(props: {
   const canShowDiscard = () => view().canDiscard || discarding();
   const diagnostic = () => props.attempt.response()?.installPlan.diagnostic;
   const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
-  const customerRetry = () => {
+  const inlineRetry = () => {
     const plan = props.attempt.response()?.installPlan;
-    return view().stage === "failed" && plan?.phase === "failed" &&
-      plan.runnerComputeProvider === "customer" && plan.customerApprovalRequired && !plan.capsuleId &&
-      !plan.planRunId && (plan.canRetryInspection === true
-        ? ["install_module_inspection_failed", "generic_opentofu_compatibility_analysis_failed"].includes(code() ?? "")
-        : view().primary === "restart" && ["source_sync_failed", "source_sync_runner_rejected",
-          "source_sync_runner_unavailable", "install_module_inspection_failed"].includes(code() ?? ""));
+    if (view().stage !== "failed" || plan?.phase !== "failed" || plan.capsuleId || plan.planRunId) return;
+    const customer = plan.runnerComputeProvider === "customer" && plan.customerApprovalRequired;
+    if (!customer && plan.runnerComputeProvider !== "operator") return;
+    if (plan.canRetryInspection === true) {
+      return customer && ["install_module_inspection_failed", "generic_opentofu_compatibility_analysis_failed"]
+        .includes(code() ?? "") ? "customer" : undefined;
+    }
+    if (view().primary === "restart" && ["source_sync_failed", "source_sync_runner_rejected",
+      "source_sync_runner_unavailable", "install_module_inspection_failed"].includes(code() ?? "")) {
+      return plan.runnerComputeProvider;
+    }
   };
   const planFailure = () => (view().stage === "failed" || view().stage === "retry") && code() === "plan_run_failed";
   const planRunId = () => props.attempt.response()?.installPlan.planRunId;
@@ -1022,10 +1004,11 @@ function AttemptProblem(props: {
           </Button>
         )}
       </Show>
-      <Show when={customerRetry()}>
-        <CustomerRetry inline attempt={props.attempt} sameSession={props.sameSession} />
+      <Show when={inlineRetry()} keyed>
+        {(payer) => <PreparationRetry inline operator={payer === "operator"}
+          attempt={props.attempt} sameSession={props.sameSession} />}
       </Show>
-      <Show when={!customerRetry() && (executionProblem(code())?.action === "settings" ||
+      <Show when={!inlineRetry() && (executionProblem(code())?.action === "settings" ||
         attemptProblemKey(code()) === "installStore.runnerProfileUnavailable" || code() === "source_sync_runner_rejected")}>
         <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
           {t("installStore.runnerSettings")}
@@ -1048,7 +1031,7 @@ function AttemptProblem(props: {
       </Show>
       <div class="iv-action-row">
         <Switch>
-          <Match when={view().primary === "retry" && !customerRetry()}>
+          <Match when={view().primary === "retry" && !inlineRetry()}>
             <Button
               type="button"
               variant="primary"
@@ -1068,7 +1051,7 @@ function AttemptProblem(props: {
               {t("installStore.problem.retry")}
             </Button>
           </Match>
-          <Match when={view().primary === "restart" && !customerRetry()}>
+          <Match when={view().primary === "restart" && !inlineRetry()}>
             <Button
               type="button"
               variant="primary"

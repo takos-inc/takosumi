@@ -285,7 +285,13 @@ async function discardInstallAttempt(
   pause: (milliseconds: number) => Promise<void> = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
   isCurrent: () => boolean = () => true,
+  approvedGeneration?: number,
 ): Promise<GitInstallPlanResponse | undefined> {
+  // An approved replacement applies only to the generation the user saw.
+  // Only an ordinary cancellation can follow a newer coordinator response.
+  if (approvedGeneration !== undefined && approvedGeneration !== plan.generation) {
+    throw new ControlApiError(409, "install_plan_generation_conflict", "Install changed before replacement.");
+  }
   const scope = { isCurrent };
   let expected = plan.generation;
   const confirmedDiscard = (reply: GitInstallPlanResponse | undefined) => {
@@ -320,6 +326,7 @@ async function discardInstallAttempt(
         throw cause;
       }
       const code = errorCode(cause);
+      if (approvedGeneration !== undefined) throw cause;
       if (code === "reconcile_in_progress") {
         const waitMs = DISCARD_LEASE_WAITS_MS[leaseWaits];
         if (waitMs === undefined) throw new InstallAttemptStillProcessingError();
@@ -1254,9 +1261,14 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     try {
       const created = await createGitInstallAttempt(workspaceId, request, key, {
         isCurrent,
-        ...(receipt
-          ? { beforeDispatch: () => retainInstallStartReceipt(receipt.storageKey, { key, ...(latest ? { latest } : {}) }) }
-          : {}),
+        beforeDispatch: () => {
+          // Session preflight can finish after this surface lost the ability to approve a new run.
+          if ((request.executionReview || request.customerExecutionConsent) &&
+            (!dispatchSession() || billingReadOnly())) {
+            throw new ControlApiError(409, "paid_execution_review_changed", "Execution approval is no longer current.");
+          }
+          if (receipt) retainInstallStartReceipt(receipt.storageKey, { key, ...(latest ? { latest } : {}) });
+        },
       });
       // A success status can reach the browser even when the receipt body is
       // lost. Keep the same key and pinned source until a receipt arrives.
@@ -1960,8 +1972,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           rows,
           linkedRows,
         });
+        if ((executionReview || customerExecutionConsent) && (!dispatchSession() || billingReadOnly())) return false;
         if (plan.phase !== "discarded" && replanDiscarded !== plan.id) {
-          const discarded = await discardInstallAttempt(plan, wait, isCurrent);
+          const discarded = await discardInstallAttempt(plan, wait, isCurrent,
+            executionReview || customerExecutionConsent ? current.installPlan.generation : undefined);
           if (!discarded || !isCurrent()) return false;
           forgetActivity();
           replanDiscarded = plan.id;
@@ -2282,9 +2296,11 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (!isCurrent()) return false;
       const latest = response() ?? current;
       if (module && (latest !== current || recoveryModule() !== module)) return false;
+      if ((executionReview || customerExecutionConsent) && (!dispatchSession() || billingReadOnly())) return false;
       const discarded = latest.installPlan.phase === "discarded"
         ? latest
-        : await discardInstallAttempt(latest.installPlan, wait, isCurrent);
+        : await discardInstallAttempt(latest.installPlan, wait, isCurrent,
+          executionReview || customerExecutionConsent ? current.installPlan.generation : undefined);
       const workspaceId = legacyWorkspaceContext;
       if (!discarded || !isCurrent() || (legacyWorkspaceContext && currentWorkspaceId() !== legacyWorkspaceSelection)) return false;
       if (module && recoveryModule() !== module) return false;
@@ -2316,6 +2332,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (started) setCustomerReplacementPending(undefined);
       return started;
     } catch (cause) {
+      if (isCurrent() && errorCode(cause) === "install_plan_generation_conflict") await refresh(expected);
       if (isCurrent()) setError(installErrorMessage(cause));
       return false;
     } finally {
@@ -2325,7 +2342,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
 
   const confirmPaidReplacement = async (executionReview: NonNullable<CreateGitInstallAttemptRequest["executionReview"]>) => {
     const pending = paidReplacementPending();
-    if (!pending || mutating()) return false;
+    if (!pending || mutating() || !dispatchSession() || billingReadOnly()) return false;
     setReplanStalled(false);
     return pending.kind === "replan"
       ? await replan(false, executionReview)

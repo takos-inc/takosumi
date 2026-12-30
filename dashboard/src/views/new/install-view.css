@@ -10,11 +10,15 @@
 .iv-section-head { display: grid; gap: var(--tg-s-1); margin-bottom: var(--tg-s-5); }
 .iv-workbench > .tg-btn:last-child { justify-self: start; margin-top: var(--tg-s-5); white-space: nowrap; }
 .iv-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-3); margin-top: var(--tg-s-5); }
-.iv-customer-retry { margin-top: var(--tg-s-4); }
-.iv-customer-retry p { margin: 0; line-height: 1.6; color: var(--tg-fg-muted); overflow-wrap: anywhere; }
-.iv-customer-retry strong { color: var(--tg-fg); }
-.iv-customer-retry p[role="alert"], .iv-customer-retry .iv-action-row { margin-top: var(--tg-s-2); }
-.iv-customer-retry + .iv-action-row { margin-top: var(--tg-s-2); }
+.iv-preparation-retry { margin-top: var(--tg-s-4); }
+.iv-preparation-retry p { margin: 0; line-height: 1.6; color: var(--tg-fg-muted); overflow-wrap: anywhere; }
+.iv-preparation-retry strong { color: var(--tg-fg); }
+.iv-preparation-retry p[role="alert"], .iv-preparation-retry .iv-action-row { margin-top: var(--tg-s-2); }
+.iv-preparation-retry + .iv-action-row { margin-top: var(--tg-s-2); }
+.iv-preparation-retry summary { flex-wrap: wrap; font-weight: 400; }
+.iv-retry-cost { display: inline-flex; align-items: center; gap: var(--tg-s-1); font-weight: 600; color: var(--tg-fg); }
+.iv-preparation-retry details[open] .iv-retry-cost svg { transform: rotate(180deg); }
+.iv-preparation-retry details[open] { padding-bottom: var(--tg-s-2); }
 .iv-workbench .iv-plan-failure-help { margin-block: var(--tg-s-3); }
 .iv-plan-failure-help { display: grid; gap: var(--tg-s-2); min-width: 0; max-width: 100%; font-size: var(--tg-fs-sm); font-weight: 400; overflow-wrap: anywhere; }
 .iv-plan-failure-help p { margin: 0; }
