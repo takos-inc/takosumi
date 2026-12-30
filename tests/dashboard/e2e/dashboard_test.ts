@@ -2808,8 +2808,18 @@ test.describe("Takosumi dashboard browser surface", () => {
   const rootReloadCard = /Something went wrong|問題が発生しました/u;
   const homeLink = (page: Page) =>
     page
-      .locator(".sidebar-nav")
+      .getByRole("navigation", { name: /^(Main menu|主なメニュー)$/u })
       .getByRole("link", { name: /^(Home|ホーム)$/u });
+  const activateHomeLink = async (page: Page, touch: boolean) => {
+    const link = homeLink(page);
+    await expect(link).toBeVisible();
+    if (touch) {
+      await expect(link).toBeInViewport({ ratio: 0.8 });
+      await link.tap();
+    } else {
+      await link.click();
+    }
+  };
 
   test("an unreadable run keeps the shell and shows its own recovery", async ({
     page,
@@ -3128,7 +3138,7 @@ test.describe("Takosumi dashboard browser surface", () => {
   }
 
   test("a page that fails to load keeps the nav and recovers on navigation", async ({
-    page,
+    page, hasTouch,
   }) => {
     test.skip(mode !== "portable", "blocking a route chunk is portable-only");
     const errors = pageErrors(page);
@@ -3151,7 +3161,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByText(rootReloadCard)).toHaveCount(0);
 
     // The chrome stays usable: leaving the broken page clears the error.
-    await homeLink(page).click();
+    await activateHomeLink(page, hasTouch);
     await expect(page).toHaveURL(/\/$/u);
     await expect(
       page.getByRole("heading", {

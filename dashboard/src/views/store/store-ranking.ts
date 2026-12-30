@@ -72,6 +72,18 @@ function normalizedSearchText(value: string): string {
   return value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
 }
 
+function searchableNames(app: TcsListing): string[] {
+  const slug = app.id.slice(app.id.lastIndexOf("/") + 1);
+  return [app.name.ja, app.name.en, app.suggestedName, slug].map(normalizedSearchText);
+}
+
+export function hasExactStoreMatch(matches: readonly TcsListing[], query: string): boolean {
+  const term = normalizedSearchText(query);
+  return Boolean(term) && matches.some(app =>
+    searchableNames(app).includes(term) || normalizedSearchText(app.id) === term
+  );
+}
+
 /** Only partition the matching results. Preserve recommendation order within
  * each group without rescoring the whole catalogue on every keystroke. */
 export function rankStoreMatches<T extends TcsListing>(matches: T[], query: string): T[] {
@@ -82,8 +94,7 @@ export function rankStoreMatches<T extends TcsListing>(matches: T[], query: stri
   const contains: T[] = [];
   const other: T[] = [];
   for (const app of matches) {
-    const slug = app.id.slice(app.id.lastIndexOf("/") + 1);
-    const names = [app.name.ja, app.name.en, app.suggestedName, slug].map(normalizedSearchText);
+    const names = searchableNames(app);
     if (names.includes(term) || normalizedSearchText(app.id) === term) exact.push(app);
     else if (names.some(name => name.startsWith(term))) prefix.push(app);
     else if (names.some(name => name.includes(term))) contains.push(app);

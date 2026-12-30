@@ -65,7 +65,7 @@ import {
 } from "takosumi-contract";
 import { appPageHref } from "../../lib/app-url.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
-import { rankStoreListings, rankStoreMatches, retainSpotlightSelection, selectAlgorithmicSpotlight } from "./store-ranking.ts";
+import { hasExactStoreMatch, rankStoreListings, rankStoreMatches, retainSpotlightSelection, selectAlgorithmicSpotlight } from "./store-ranking.ts";
 import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { installActivityLabel, installActivityMatchesSource, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
@@ -287,6 +287,7 @@ interface StoreShelf {
 // Back can follow fresh cursors to a result the user already paged to, but
 // must never walk an unbounded catalogue or trust a stale listing.
 const MAX_RETURN_PAGES = 3;
+const SEARCH_PAUSE_MS = 200;
 // Briefly coalesce multi-server and cold-inventory responses on initial /new
 // load so Spotlight, shelves, and the footer settle in one layout pass (<0.05 CLS)
 // without stalling behind a slow or unreachable secondary store.
@@ -381,6 +382,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   );
   const [rankingNow, setRankingNow] = createSignal(Date.now());
   const [searchInput, setSearchInput] = createSignal(props.catalogCache?.browse?.search ?? "");
+  // Restoring a saved search must not start a second walk of the catalogue.
+  const [searchEdited, setSearchEdited] = createSignal(false);
+  const offline = createOfflineState();
   const [activeStore, setActiveStore] = createSignal(props.catalogCache?.browse?.store ?? "");
   const [agg, setAgg] = createSignal<TcsAggregateState>(EMPTY);
   const [catalogStarted, setCatalogStarted] = createSignal(false);
@@ -435,15 +439,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     }
   };
 
-  async function loadPage(base: TcsAggregateState, returnPages = 1, retry = false) {
+  async function loadPage(base: TcsAggregateState, returnPages = 1, retry = false, selected = "") {
     const token = ++reqToken;
     cancelInitialCoalesce?.();
     cancelInitialCoalesce = undefined;
     const deadline = performance.now() + PAGE_TIMEOUT_MS;
-    const read = retry
-      ? (state: TcsAggregateState, timeout: number | undefined, progress: (part: TcsAggregateState) => void) =>
-        retryFailedTcs(state, timeout, progress, activeStore())
-      : loadMoreTcs;
+    const read = retry ? retryFailedTcs : loadMoreTcs;
     const coalesceInitial = base.items.length === 0 && !retry;
     let pendingPartial: TcsAggregateState | undefined;
     let coalesceTimer: number | undefined;
@@ -475,7 +476,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             }
           }, INITIAL_BATCH_COALESCE_MS);
         }
-      });
+      }, retry ? activeStore() : selected);
     } finally {
       clearCoalesce();
     }
@@ -493,8 +494,13 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       if (token !== reqToken) return;
       // loadMoreTcs skips exhausted or failed sources. An earlier failure
       // elsewhere must not strand a healthy Store on page one.
-      if (props.catalogCache?.browse?.focusListing !== returnTarget ||
-        more.status.some((server) => !server.ok && next.cursors[server.base] !== null)) break;
+      if (props.catalogCache?.browse?.focusListing !== returnTarget) {
+        // Don't repeat the very page the user interrupted on Back when
+        // their new input is already showing results. A miss still searches.
+        if (displayed().length > 0) setSearchEdited(false);
+        break;
+      }
+      if (more.status.some((server) => !server.ok && next.cursors[server.base] !== null)) break;
       loadedPages++;
       next = more;
     }
@@ -746,6 +752,28 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     const matches = filterTcsItems(storeScopedItems(), searchInput());
     return sort() === "recommended" ? rankStoreMatches(matches, searchInput()) : matches;
   });
+  // Only cursors are sent to the Store. A short pause keeps IME and fast
+  // typing local. Bound automatic reads to the pages Back can restore.
+  const nextSearchPage = createMemo(() => {
+    const query = searchInput().trim();
+    const state = agg();
+    if (!query || !searchEdited() || offline() || state.loading || !state.status.length ||
+      health().complete || failedPage() || loadFailed() || loadedPages >= MAX_RETURN_PAGES) return;
+    const matches = displayed();
+    if (matches.length >= state.limitPerServer || hasExactStoreMatch(matches, query)) return;
+    return { state, store: activeStore() };
+  });
+  createEffect(() => {
+    const next = nextSearchPage();
+    if (!next) return;
+    const timer = window.setTimeout(() => {
+      if (disposed || searchComposing || next !== nextSearchPage()) return;
+      setAgg({ ...next.state, loading: true });
+      void loadPage(next.state, 1, false, next.store);
+    }, SEARCH_PAUSE_MS);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+
   const [inventoryGraceDone, setInventoryGraceDone] = createSignal(false);
   createEffect(() => {
     if (inventoryGraceDone()) return;
@@ -771,7 +799,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const catalogAnnouncement = () => {
     if (!catalogStarted()) return "";
     const state = agg();
-    if (state.loading) return s("loadingAnnounce", props.locale);
+    if (state.loading || nextSearchPage()) return s("loadingAnnounce", props.locale);
     if (waitingInitialInventory()) return s("loadingAnnounce", props.locale);
     if (failedPage()) return s("pageFailed", props.locale);
     if (loadFailed()) return s("loadFailed", props.locale);
@@ -1309,13 +1337,19 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             name="storeSearch"
             type="search"
             value={searchInput()}
-            onCompositionStart={() => { searchComposing = true; }}
+            onCompositionStart={() => {
+              searchComposing = true;
+              setSearchEdited(false);
+            }}
             onCompositionEnd={(e) => {
               searchComposing = false;
               setSearchInput(e.currentTarget.value);
+              setSearchEdited(true);
             }}
             onInput={(e) => {
-              if (!searchComposing && !e.isComposing) setSearchInput(e.currentTarget.value);
+              if (searchComposing || e.isComposing) return;
+              setSearchInput(e.currentTarget.value);
+              setSearchEdited(true);
             }}
             onKeyDown={(e) => {
               if (searchComposing) return;
@@ -1601,7 +1635,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             when={loadFailed()}
             fallback={
               <Show
-                when={agg().loading || waitingInitialInventory()}
+                when={agg().loading || nextSearchPage() || waitingInitialInventory()}
                 fallback={
                   <Show
                     when={agg().status.length > 0}
@@ -1843,7 +1877,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           </button>
         </div>
       </Show>
-      <Show when={!health().complete && !initialCatalogPending()}>
+      <Show when={!health().complete && !initialCatalogPending() && !nextSearchPage()}>
         <div class="tcs-loadmore">
           <button
             type="button"

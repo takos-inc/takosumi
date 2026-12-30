@@ -441,9 +441,13 @@ export function loadMoreTcs(
   state: TcsAggregateState,
   timeoutMs = PAGE_TIMEOUT_MS,
   onProgress?: (partial: TcsAggregateState) => void,
+  selected = "",
 ): Promise<TcsAggregateState> {
-  const targets = state.servers.filter((s) => state.cursors[s.base] !== null);
-  if (targets.length === 0) return Promise.resolve({ ...state, done: true, loading: false });
+  const targets = state.servers.filter((s) => (!selected || s.base === selected) && state.cursors[s.base] !== null);
+  if (targets.length === 0) {
+    const done = state.servers.every((server) => state.cursors[server.base] === null);
+    return Promise.resolve({ ...state, done, loading: false });
+  }
   return readSelectedTcs(state, state, targets, timeoutMs, onProgress);
 }
 

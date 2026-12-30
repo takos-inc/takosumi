@@ -1479,6 +1479,102 @@ export function registerStoreReturnCases(mode: string): void {
       expect(fixture.listReads.get("alpha")).toBe(1);
     });
 
+    test("a typed Store search reaches the next page without sending the query or changing focus", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const fixture = await storeFixture(page, origin, ({ alpha }) => {
+        // A publisher or a description on page one can match before the actual app.
+        alpha[0]!.description.en = "Works with Pocket Canvas";
+        alpha[PAGE_SIZE]!.name.en = "Pocket Canvas";
+      });
+      const requests: string[] = [];
+      page.on("request", request => {
+        if (request.url().includes("/tcs-fixture/")) requests.push(request.url());
+      });
+      await page.addInitScript((store) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+      }, origin + "/tcs-fixture/alpha");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/new");
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      await expect(page.getByRole("button", { name: "Needle alpha app 01", exact: true })).toBeVisible();
+      await search.fill("Pocket Canvas");
+      const cards = page.locator("[data-tcs-listing-id] .tcs-card-open");
+      await expect(cards.first()).toHaveAccessibleName("Pocket Canvas");
+      await expect(cards).toHaveCount(2);
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("Pocket Canvas");
+      expect(fixture.listReads.get("alpha")).toBe(2);
+      expect(fixture.detailReads()).toBe(0);
+      expect(requests.some(url => /pocket|canvas|\/search\b/iu.test(decodeURIComponent(url)))).toBe(false);
+      await cards.first().click();
+      await expect.poll(fixture.detailReads).toBe(1);
+      await page.goBack();
+      await expect(search).toHaveValue("Pocket Canvas");
+      await expect(cards.first()).toBeFocused();
+      expect(fixture.listReads.get("alpha")).toBe(2);
+    });
+
+    test("a filtered Store search reads only its own next page and never retries a failed cursor", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const fixture = await storeFixture(page, origin);
+      let failures = 0;
+      await page.route("**/tcs-fixture/alpha/tcs/v2/listings?*", async (route) => {
+        if (new URL(route.request().url()).searchParams.get("cursor") !== "page-two") return route.fallback();
+        failures++;
+        await route.fulfill({ status: 503, body: "" });
+      });
+      await page.addInitScript((base) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([base + "/alpha", base + "/beta"]));
+      }, origin + "/tcs-fixture");
+      await page.goto("/new");
+      await page.getByRole("button", { name: "Display options" }).click();
+      await page.locator('select[name="storeSource"]').selectOption(origin + "/tcs-fixture/alpha");
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      await search.fill("Needle alpha app 48");
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await expect(retry).toBeVisible();
+      await expect(search).toBeFocused();
+      await search.fill("Needle alpha app 01");
+      await expect(page.getByRole("button", { name: "Needle alpha app 01", exact: true })).toBeVisible();
+      await expect(retry).toBeVisible();
+      expect(failures).toBe(1);
+      expect(fixture.listReads.get("beta")).toBe(1);
+      expect(fixture.detailReads()).toBe(0);
+    });
+
+    test("a missing name searches up to three pages and leaves the next cursor to the user", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      await storeFixture(page, origin);
+      const cursors: string[] = [];
+      const rows = listings("alpha", 4);
+      rows[3]!.name.en = "Compass";
+      await page.route(url => url.pathname === listPath("alpha"), async (route) => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        cursors.push(cursor ?? "first");
+        const index = cursor ? Number(cursor) : 0;
+        await route.fulfill({ json: {
+          items: [rows[index]],
+          ...(index < 3 ? { nextCursor: String(index + 1) } : {}),
+        } });
+      });
+      await page.addInitScript((store) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+      }, origin + "/tcs-fixture/alpha");
+      await page.goto("/new");
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      await expect(page.getByRole("button", { name: "Needle alpha app 01", exact: true })).toBeVisible();
+      await search.fill("Compass");
+      await expect(page.getByText(/Load more to search more listings/u).first()).toBeAttached();
+      await expect(search).toBeFocused();
+      expect(cursors).toEqual(["first", "1", "2"]);
+      await page.getByRole("button", { name: "Load more" }).click();
+      await expect(page.getByRole("button", { name: "Compass", exact: true })).toBeVisible();
+      expect(cursors).toEqual(["first", "1", "2", "3"]);
+    });
+
     test("exact app name comes first in Store search unless a sort is selected", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       const fixture = await storeFixture(page, origin, ({ alpha }) => {

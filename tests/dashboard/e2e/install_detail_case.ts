@@ -4000,17 +4000,28 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.filter((mutation) => mutation === attemptPost)).toHaveLength(1);
       expect(f.mutations).not.toContain(applyMutation);
     });
-    test("Stop installing from the sheet discards the whole attempt and returns to the same app", async ({ page }) => {
+    test("Stop installing from the sheet discards the whole attempt and returns to the same app", async ({ page, hasTouch }) => {
       const f = await detailFixture(page, base, true);
       await page.goto(sourceUrl);
       const sheet = await openInstallSheet(page);
       await expect(sheet).toHaveAttribute("data-install-state", "connections");
       const attemptId = new URL(page.url()).searchParams.get("installPlan");
-      await planPreview(page).getByRole("button", { name: "Cancel", exact: true }).click();
+      const cancel = planPreview(page).getByRole("button", { name: "Cancel", exact: true });
+      if (hasTouch) await cancel.tap();
+      else await cancel.click();
       await expect(installSheet(page)).toHaveCount(0);
       await expect(page.getByTestId("install-app-header")).toContainText("cloudflare-service");
-      await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
-      await expect(page.getByTestId("install-start")).toBeVisible();
+      const install = page
+        .getByTestId("install-start")
+        .getByRole("button", { name: "Install", exact: true });
+      await expect(install).toBeVisible();
+      await expect(install).toBeEnabled();
+      if (hasTouch) {
+        await expect(install).toBeInViewport({ ratio: 0.9 });
+        await install.tap({ trial: true });
+      } else {
+        await install.click({ trial: true });
+      }
       expect(f.mutations.filter((m) => m === `DELETE /api/v1/install-plans/${attemptId}`)).toHaveLength(1);
       expect(f.attempts.log.discards).toEqual([{ id: attemptId, expectedGeneration: f.attempts.latest()!.generation - 1 }]);
       // The page itself deletes nothing else: the coordinator owns the cleanup.

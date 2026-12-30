@@ -54,8 +54,11 @@ authority of an existing Capsule, Source, InstallConfig, Plan, or Run.
 The required Store discovery interface is limited to server info, paginated
 listings, and listing detail. The dashboard searches presentation metadata from
 already fetched listings locally and does not call the reserved TCS 2.0
-`/tcs/v2/listings/search` route. When more pages remain, Load more expands the
-local search set.
+`/tcs/v2/listings/search` route. After typing pauses, a search with no exact
+name match and fewer than a page of results can follow listing cursors up to
+three pages in total. A Store filter limits these reads to that Store. The
+query stays in the browser. The user can load subsequent pages or retry a
+failed page explicitly.
 
 An unavailable server-side search must therefore never make the Store, Git
 repository discovery, or the Add action unavailable. The Store exists to
