@@ -343,6 +343,12 @@ test("a previous rehearsal revision cannot authorize a new automatic installatio
 
 test("superseded app revisions confer no automatic creation authority in either environment", () => {
   const prior = [
+    ["jsoncrack.com", "7baa044d594c00d0cd43092fc104ba9b323b9e07"],
+    ["graphiql", "0c4e7d46e71371582d425d98604240a25318b3c8"],
+    ["graphiql", "69d7dccd32ba7b6e38ff23e9d7eaf3b5959e248a"],
+    ["jsoncrack.com", "65fad6480d944c4da9df01b37510343496ebffc1"],
+    ["vega-editor", "f655c06aa33937144f51332b5b4ea9e9806c3260"],
+    ["vega-editor", "24b0bba601d1ddbeeeda1be6dc7f078fd5173187"],
     ["takos", "35b0b86994d92173df57547668845a1696016887"],
     ["vyline", "1b9ef1a3fd94c828a16961dc06f5fb2c3b2b9d35"],
     ["takos-git", "d7eff6650ed132358fdce83a70e66f496f21a0dc"],
