@@ -46,7 +46,7 @@ export const jaHome = {
   "apps.unfinished.failed": "失敗",
   "apps.unfinished.paused": "一時停止中",
   "apps.unfinished.expired": "期限切れ",
-  "apps.unfinished.managementChanged": "ワークスペースの管理権限が変更されました",
+  "apps.unfinished.managementChanged": "アプリの管理状態が変わりました",
   "apps.unfinished.startAgain": "やり直しを確認",
   "apps.menuAria": "{name} のメニュー",
   "apps.menuManage": "管理・設定",

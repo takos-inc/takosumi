@@ -413,7 +413,7 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(section.getByRole("link", { name: "Review restart: Changed workspace setup" }))
         .toHaveAttribute("href", "/new?installPlan=" + changed.installPlan.id);
       await expect(section).toContainText("Expired setup · Expired");
-      await expect(section).toContainText("Changed workspace setup · Workspace management changed");
+      await expect(section).toContainText("Changed workspace setup · App management changed");
       await expect(section.getByRole("link")).toHaveCount(3);
       await expect(section).not.toContainText("app-");
       await expect(section).not.toContainText("No restart action");
@@ -422,6 +422,107 @@ export function registerHomeSearchCases(mode: string): void {
       expect(exactReads.sort()).toEqual([expired, valid, changed, hidden].map(row => row.installPlan.id).sort());
       expect(writes).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    });
+
+    test("Back from a recovery preserves the Home search, refetches and restores only the selected focus", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha"));
+      const id = "gip_1234567890abcdef";
+      const plan = { installPlan: { id, mode: "attempt", operation: "install", workspaceId: "ws_alpha",
+        createdBy: "sub_portable_e2e", phase: "awaiting_input", generation: 1,
+        capsule: { name: "Paused setup" }, source: { url: "https://github.com/example/paused.git", path: "." },
+        options: { modulePath: "." } }, userAction: { kind: "provide_inputs" }, links: { self: `/api/v1/install-plans/${id}` } };
+      const draft = { capsuleId: "draft_paused", name: "Paused setup app", role: "owner", applied: false,
+        state: "installing", primaryAction: "review" };
+      const appGate = heldResponse();
+      const plansGate = heldResponse();
+      let appDetailReads = 0;
+      let historyReads = 0;
+      let exactStatusReads = 0;
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const search = new URL(route.request().url()).searchParams;
+        const q = search.get("q") ?? "";
+        return route.fulfill({ json: search.get("projection") === "home"
+          ? { projection: "home", apps: [app("home_visible", "Needle example")].filter(row => row.name.toLowerCase().includes(q)),
+              ...(q ? { appliedQuery: q } : {}) }
+          : { apps: [draft] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/capsules/draft_paused/app", async route => {
+        appDetailReads++;
+        await appGate.ready;
+        return route.fulfill({ json: { app: { kind: "takosumi.capsule-app@v1", capsuleId: "draft_paused",
+          workspaceId: "ws_alpha", viewerRole: "owner", applied: false, state: "installing",
+          name: "Paused setup app", primaryAction: "review", problems: [], screens: [], version: {}, progress: {}, uninstall: {} } } });
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("includeFailed") === "1",
+        async route => {
+          historyReads++;
+          await plansGate.ready;
+          return route.fulfill({ json: { includeFailed: true, installPlans: [plan] } });
+        });
+      await page.route(url => url.pathname === `/api/v1/install-plans/${id}`, route => {
+        if (new URL(route.request().url()).search === "?summary=0") {
+          exactStatusReads++;
+          return route.fulfill({ json: plan });
+        }
+        return route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
+      });
+
+      const home = await openHome(page, { width: 390, height: 844 });
+      expect(historyReads).toBe(0);
+      await home.getByRole("searchbox", { name: "Search your apps" }).fill("needle");
+      await home.getByTestId("home-manage-toggle").click();
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      await expect.poll(() => appDetailReads).toBe(1);
+      await expect.poll(() => historyReads).toBe(1);
+      appGate.release();
+      plansGate.release();
+
+      const recovery = home.getByTestId("home-unfinished-installs");
+      const resume = recovery.getByRole("link", { name: "Continue: Paused setup" });
+      await expect(resume).toBeVisible();
+      await resume.click();
+      await expect(page).toHaveURL(new RegExp(`/new\\?installPlan=${id}$`));
+      const routeState = await page.evaluate(() => JSON.stringify(history.state));
+      expect(routeState).toMatch(/takosumiHomeRecoveryReturnFocus/);
+      expect(routeState).not.toContain(id);
+      expect(routeState).not.toContain("Paused setup");
+
+      await page.goBack();
+      await expect(page).toHaveURL(url => url.pathname === "/" && url.searchParams.get("manage") === "1");
+      const restoredHome = page.getByTestId("home-apps");
+      await expect(restoredHome.getByRole("searchbox", { name: "Search your apps" })).toHaveValue("needle");
+      const restoredRecovery = restoredHome.getByTestId("home-unfinished-installs");
+      const restored = restoredRecovery.getByRole("link", { name: "Continue: Paused setup" });
+      await expect(restored).toBeVisible();
+      await expect(restored).toBeFocused();
+      expect(historyReads).toBe(2);
+      expect(appDetailReads).toBe(2);
+      expect(exactStatusReads).toBe(2);
+      expect(writes).toEqual([]);
+      const returnedState = await page.evaluate(() => JSON.stringify(history.state));
+      expect(returnedState).not.toContain("takosumiHomeRecoveryReturnFocus");
+      expect(returnedState).not.toContain(id);
+      expect(returnedState).not.toContain("Paused setup");
+
+      const details = restoredRecovery.getByRole("link", { name: "Details: Paused setup app" });
+      await details.click();
+      await expect(page).toHaveURL(url => url.pathname === "/apps/draft_paused");
+      // The app became inaccessible while the owner was away. Do not retain
+      // a stale Details link or focus a different app with a similar name.
+      await page.route(url => url.pathname === "/api/v1/capsules/draft_paused/app",
+        route => route.fulfill({ status: 403, json: { error: { code: "forbidden" } } }));
+      await page.goBack();
+      await expect(restoredHome.getByRole("searchbox", { name: "Search your apps" })).toHaveValue("needle");
+      await expect(restoredRecovery.getByRole("button", { name: "Refresh" })).toBeFocused();
+      await expect(details).toHaveCount(0);
+      await expect(restored).toBeVisible();
+      expect(historyReads).toBe(3);
+      expect(exactStatusReads).toBe(3);
+      expect(writes).toEqual([]);
     });
 
     test("Manage refuses an unacknowledged or repeated pre-app history page", async ({ page }) => {

@@ -48,7 +48,7 @@ export async function readUnfinishedInstalls(
   const [{ getCapsuleApp }, { readOwnerUnfinishedAttempts, checkedRecoveries }] = await Promise.all([
     loadAppViewApi(), import("./home-install-attempts.ts"),
   ]);
-  const checked = await checkedRecoveries(candidates, isCurrent, async (app): Promise<UnfinishedInstall | undefined> => {
+  const appsRead = checkedRecoveries(candidates, isCurrent, async (app): Promise<UnfinishedInstall | undefined> => {
     let view;
     try {
       view = await getCapsuleApp(app.capsuleId, { signal, isCurrent, cache: "no-store" });
@@ -63,10 +63,12 @@ export async function readUnfinishedInstalls(
     const name = (typeof display === "string" ? display : display?.[locale()] ?? display?.ja ?? display?.en)?.trim() || view.name;
     return { kind: "app", id: view.capsuleId, name, state: view.state };
   });
+  const attemptsRead = readOwnerUnfinishedAttempts(subject, signal, isCurrent);
+  const [appsResult, attemptsResult] = await Promise.allSettled([appsRead, attemptsRead]);
   if (!isCurrent()) return [];
-  const attempts = await readOwnerUnfinishedAttempts(subject, signal, isCurrent);
-  if (!isCurrent()) return [];
-  return [...checked, ...attempts];
+  if (appsResult.status === "rejected") throw appsResult.reason;
+  if (attemptsResult.status === "rejected") throw attemptsResult.reason;
+  return [...appsResult.value, ...attemptsResult.value];
 }
 
 /** Home read model and compatibility adapter for older Takosumi servers. */

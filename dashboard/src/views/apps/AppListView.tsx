@@ -37,7 +37,7 @@ import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
-import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
+import { HOME_RECOVERY_RETURN_FOCUS, HOME_RETURN_FOCUS, matchingHomeApp, matchingHomeRecovery, useTabBrowse } from "../../lib/tab-browse.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
@@ -90,6 +90,10 @@ function Inner(props: { readonly subject: string }) {
   const browse = useTabBrowse(location.state);
   const navigate = useNavigate();
   const homeFocus = (state: unknown): HomeFocus | undefined => matchingHomeApp(browse?.memory.homeApp, state);
+  const entry = location.state;
+  const recoveryReturn = browse?.historyStep
+    ? matchingHomeRecovery(browse.memory.homeRecovery, entry)
+    : undefined;
   // Browser Back revisits the original Home entry. The app's Home link
   // restores the same selection in launch mode, even after opening a section.
   // History carries only an opaque key, never the search term or app data.
@@ -117,9 +121,38 @@ function Inner(props: { readonly subject: string }) {
     event.preventDefault();
     navigate(link.pathname + link.search + link.hash, { state });
   }
-  const entry = location.state;
+  const recoveryHref = (row: UnfinishedInstall) =>
+    row.kind === "attempt" ? `/new?installPlan=${encodeURIComponent(row.id)}` : appPageHref(row.id);
+  function rememberRecoveryFocus(event: MouseEvent, row: UnfinishedInstall) {
+    if (!browse || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+      event.shiftKey || event.altKey) return;
+    const link = event.currentTarget;
+    const href = recoveryHref(row);
+    if (!(link instanceof HTMLAnchorElement) || link.target || link.origin !== window.location.origin ||
+      link.pathname + link.search + link.hash !== href) return;
+    const sameSession = currentSessionCheck();
+    const workspaceId = currentWorkspaceId();
+    const item = link.closest("li");
+    const key = randomUuid();
+    const state = { [HOME_RECOVERY_RETURN_FOCUS]: key };
+    try {
+      window.history.replaceState({ ...window.history.state, ...state }, "");
+    } catch {
+      // Keep the original anchor usable if the browser declines this entry.
+      return;
+    }
+    browse.memory.homeQuery = query();
+    browse.memory.homeRecovery = {
+      key, href, top: item?.getBoundingClientRect().top ?? 0,
+      isCurrent: () => sameSession() && workspaceId === currentWorkspaceId(),
+    };
+    event.preventDefault();
+    navigate(href, { state });
+  }
   const initialQuery = homeFocus(entry)?.query ??
-    (browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
+    (recoveryReturn
+      ? browse?.memory.homeQuery
+      : browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
   const { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(initialQuery);
@@ -345,10 +378,12 @@ function Inner(props: { readonly subject: string }) {
     onCleanup(() => cancelAnimationFrame(frame));
   });
   const managing = createMemo(() => searchParams.manage === "1");
-  const [recoveryWanted, setRecoveryWanted] = createSignal(false);
+  const [recoveryWanted, setRecoveryWanted] = createSignal(recoveryReturn !== undefined);
   const [recoveryRows, setRecoveryRows] = createSignal<readonly UnfinishedInstall[]>();
   const [recoveryLoading, setRecoveryLoading] = createSignal(false);
   const [recoveryFailed, setRecoveryFailed] = createSignal(false);
+  const [recoveryReturnHandled, setRecoveryReturnHandled] = createSignal(false);
+  let recoverySection: HTMLElement | undefined;
   let recoveryRead = 0;
   let recoveryAbort: AbortController | undefined;
   const loadRecoveries = async () => {
@@ -377,6 +412,17 @@ function Inner(props: { readonly subject: string }) {
     if (managing()) void loadRecoveries();
     else setSearchParams({ manage: "1" }, { replace: true, scroll: false });
   };
+  const consumeRecoveryReturn = () => {
+    setRecoveryReturnHandled(true);
+    if (browse && browse.memory.homeRecovery?.key === recoveryReturn?.key) browse.memory.homeRecovery = undefined;
+    const currentState = window.history.state;
+    if (recoveryReturn && currentState && typeof currentState === "object" &&
+      currentState[HOME_RECOVERY_RETURN_FOCUS] === recoveryReturn.key) {
+      const nextState = { ...(currentState as Record<string, unknown>) };
+      delete nextState[HOME_RECOVERY_RETURN_FOCUS];
+      try { window.history.replaceState(nextState, ""); } catch { /* The consumed in-memory key still prevents a second restore. */ }
+    }
+  };
   const clearRecoveries = () => {
     recoveryRead += 1;
     recoveryAbort?.abort();
@@ -384,13 +430,34 @@ function Inner(props: { readonly subject: string }) {
     setRecoveryRows(undefined);
     setRecoveryLoading(false);
     setRecoveryFailed(false);
+    if (browse) browse.memory.homeRecovery = undefined;
   };
   createEffect(on(managing, (active) => {
     if (!active) clearRecoveries();
     else if (recoveryWanted()) void loadRecoveries();
-  }, { defer: true }));
+  }));
   createEffect(on(currentWorkspaceId, clearRecoveries, { defer: true }));
   onCleanup(() => recoveryAbort?.abort());
+  createEffect(() => {
+    if (!recoveryReturn || recoveryReturnHandled()) return;
+    onCleanup(onListInteraction(consumeRecoveryReturn));
+  });
+  createEffect(() => {
+    const visit = recoveryReturn;
+    if (!visit || recoveryReturnHandled() || !recoveryWanted() || recoveryLoading() ||
+      (!recoveryRows() && !recoveryFailed())) return;
+    // Match only links produced by the fresh, permission-checked response.
+    const target = Array.from(recoverySection?.querySelectorAll<HTMLAnchorElement>("li a[href]") ?? [])
+      .find((link) => link.origin === window.location.origin && link.pathname + link.search + link.hash === visit.href);
+    const action = target ?? recoverySection?.querySelector<HTMLButtonElement>(".av-recovery-heading button");
+    if (!action) { consumeRecoveryReturn(); return; }
+    const item = target?.closest<HTMLElement>("li") ?? action;
+    const frame = requestAnimationFrame(() => {
+      if (visit.isCurrent() && action.isConnected) restoreListFocus(action, visit.top, item);
+      consumeRecoveryReturn();
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
   let manageToggle: HTMLButtonElement | undefined;
   createEffect(() => {
     if (!managing()) return;
@@ -627,7 +694,7 @@ function Inner(props: { readonly subject: string }) {
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
             <Show when={managing()}>
-              <section class="av-recoveries" data-testid="home-unfinished-installs" aria-label={t("apps.unfinished.title")}>
+              <section ref={recoverySection} class="av-recoveries" data-testid="home-unfinished-installs" aria-label={t("apps.unfinished.title")}>
                 <div class="av-recovery-heading">
                   <Show when={recoveryRows() || recoveryFailed()}>
                     <h2 class="av-start-title">{t("apps.unfinished.title")}</h2>
@@ -647,8 +714,8 @@ function Inner(props: { readonly subject: string }) {
                             : row.state === "waiting" ? "apps.unfinished.paused"
                               : row.state === "expired" ? "apps.unfinished.expired" : "apps.unfinished.managementChanged"
                           : row.state === "needs_attention" ? "apps.state.needsAttention" : "apps.state.installing")}</span>{" "}
-                        <Button href={row.kind === "attempt" ? `/new?installPlan=${encodeURIComponent(row.id)}` : appPageHref(row.id)}
-                          variant="secondary" size="sm"
+                        <Button href={recoveryHref(row)} variant="secondary" size="sm"
+                          onClick={(event) => rememberRecoveryFocus(event, row)}
                           aria-label={`${t(row.kind === "attempt"
                             ? row.action === "start_again" ? "apps.unfinished.startAgain" : "installStore.continue"
                             : "common.details")}: ${row.name}`}>
