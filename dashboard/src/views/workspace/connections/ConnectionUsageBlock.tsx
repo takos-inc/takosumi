@@ -17,12 +17,9 @@ import {
 } from "../../../lib/billing-format.ts";
 import {
   budgetHeadline,
-  connectionUsageInlineSummary,
   isConnectionAllowance,
 } from "../../../lib/connection-usage-summary.ts";
 import { formatDate, formatDateTime, t } from "../../../i18n/index.ts";
-
-export { connectionUsageInlineSummary };
 
 function safeHttpsHref(raw: string | undefined): string | undefined {
   if (!raw) return undefined;

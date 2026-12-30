@@ -521,7 +521,7 @@ describe("Wave 18B — C11B-02, C11B-07, C11B-08: Cold hash CLS & narrow/desktop
     );
   });
 
-  test("C11B-08: connections-views.css prevents premature desktop truncation of inline usage pill", () => {
+  test("C11B-08: connections-views.css keeps connection status visible without a usage pill", () => {
     const desktopBlock = between(
       connectionsViewsCss,
       "@media (min-width: 721px)",
@@ -530,9 +530,7 @@ describe("Wave 18B — C11B-02, C11B-07, C11B-08: Cold hash CLS & narrow/desktop
     expect(desktopBlock).toMatch(
       /\.conn-details > summary \.conn-summary-badges\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*flex-shrink:\s*0;/u,
     );
-    expect(desktopBlock).toMatch(
-      /\.conn-usage-inline-pill\s*\{[^}]*flex-shrink:\s*0;[^}]*max-width:\s*15rem;/u,
-    );
+    expect(connectionsViewsCss).not.toContain("conn-usage-inline-pill");
   });
 });
 

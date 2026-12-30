@@ -15,8 +15,8 @@
  * 4. Behavioral verification of `ConnectionsTab.tsx`'s synchronous install-return
  *    pre-screen and OAuth callback sessionStorage round-trip.
  * 5. `connections-views.css` drops duplicated `.conn-usage-block` / `.conn-usage-meta`
- *    / `.conn-usage-bar*` rules owned by `ConnectionUsageBlock.css` while preserving
- *    `.conn-usage-inline-pill` and `.conn-usage-state`.
+ *    / `.conn-usage-bar*` rules owned by `ConnectionUsageBlock.css`.
+ *    `.conn-usage-state` belongs to the opened row.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -287,7 +287,20 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
     const runtimeImportCalls = [
       ...connectionsTabSource.matchAll(/(?<!typeof\s)import\(([^)]+)\)/gu),
     ];
-    expect(runtimeImportCalls.length).toBeGreaterThanOrEqual(7);
+    // The detail owns the full provider readout. Closed rows must not pull
+    // in an extra usage formatter (even lazily).
+    const modules = runtimeImportCalls.map((call) => call[1]);
+    expect(modules).not.toContain('"../../../lib/connection-usage-summary.ts"');
+    for (const module of [
+      "../connections/ConnectionCreateForm.tsx",
+      "../connections/ConnectionRowDetails.tsx",
+      "../connections/connection-row-actions.ts",
+      "../../../lib/connection-usage.ts",
+      "../../../lib/install-return-context.ts",
+      "../../../lib/uninstall-replacement-ready.ts",
+    ]) {
+      expect(modules).toContain(JSON.stringify(module));
+    }
     for (const match of runtimeImportCalls) {
       const idx = match.index ?? 0;
       const before = connectionsTabSource.slice(Math.max(0, idx - 60), idx);
@@ -708,7 +721,7 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
       expect(connectionsViewsCss).not.toMatch(removedSelector);
       expect(usageBlockCss).toMatch(removedSelector);
     }
-    expect(connectionsViewsCss).toMatch(/\.conn-usage-inline-pill\s*\{/u);
+    expect(connectionsViewsCss).not.toMatch(/\.conn-usage-inline-pill\s*\{/u);
     const rowDetailsCss = readSrc("views/workspace/connections/connection-row-details.css");
     expect(rowDetailsCss).toMatch(/\.conn-usage-state,\s*\.conn-apps\s*\{/u);
   });

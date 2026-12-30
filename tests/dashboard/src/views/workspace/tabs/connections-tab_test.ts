@@ -23,7 +23,7 @@ import {
 } from "../../../../../../dashboard/src/lib/connection-oauth-popup.ts";
 import {
   budgetHeadline,
-  connectionUsageInlineSummary,
+  isConnectionAllowance,
 } from "../../../../../../dashboard/src/lib/connection-usage-summary.ts";
 import { isUninstallReplacementReady } from "../../../../../../dashboard/src/lib/uninstall-replacement-ready.ts";
 import { isUninstallReplacementReady as reExportedReplacementReady } from "../../../../../../dashboard/src/lib/capsule-uninstall.ts";
@@ -294,7 +294,7 @@ describe("接続 shows which apps use each connection", () => {
       "utf8",
     );
     expect(source).toContain("getConnectionUsage(");
-    expect(source).toContain("MAX_AUTO_CONNECTION_USAGE_READS = 12");
+    expect(source).not.toContain("MAX_AUTO_CONNECTION_USAGE_READS");
     expect(rowDetailsSource).toContain("<ConnectionUsageBlock");
     expect(source).toContain("conn-summary-badges");
     expect(connectionsView).toContain("actions={");
@@ -311,8 +311,8 @@ describe("接続 shows which apps use each connection", () => {
     expect(rowDetailsSource).toContain('onClick={(event) => props.onRefreshProviderUsage(props.connection, event.currentTarget)}');
     expect(rowDetailsSource).toContain('t("common.retry")');
     expect(rowDetailsSource).toContain('aria-disabled={readState().status === "loading"}');
-    // Auto-read and disclosure-open reads share the same in-flight request;
-    // a retry or successful same-revision recheck can refresh a failed read.
+    // Disclosure-open reads share one in-flight request; a retry or successful
+    // same-revision recheck can refresh a failed read.
     expect(source).toContain('providerUsageReadState(connection)?.status === "loading"');
     expect(source).toContain('if (!retryButton && !force && fetchedUsageRevision.get(connection.id) === revision) return;');
     expect(source).toContain('providerUsageReadState(connection)?.status === "loading" && !force');
@@ -330,17 +330,17 @@ describe("接続 shows which apps use each connection", () => {
     expect(detailBody).toContain('{t("conn.usage.retry")}');
   });
 
-  test("provider usage is read at startup because closed rows show its inline summary", () => {
-    expect(source).toContain('const eligible = rows.filter(');
+  test("closed rows stay quiet while opened rows retain revision and retry protections", () => {
+    expect(source).not.toContain("createVisibleUsageObserver");
+    expect(source).not.toContain("conn-usage-inline");
+    expect(source).toContain('if (details.open && details !== openingReturn) refreshProviderUsageForConnection(row);');
+    expect(source).toContain('if (isOpen && !props.embedded) refreshProviderUsageForConnection(connection());');
     expect(source).toContain('refreshProviderUsageForConnection(row);');
     expect(source).toContain('providerUsageRevision(connection) !== checkedRevision');
-    expect(source).toContain('if (usage?.status === "unsupported") return undefined');
-    expect(source).toContain('connectionUsageInlineSummary(usage)');
-    expect(source).toContain('providerUsageInlineSummary(connection())');
     expect(source).toContain('refreshProviderUsageForConnection(connection, undefined, true)');
     expect(rowActionsSource).toContain('options.refreshProviderUsage?.();');
-    expect(jaConnectionUsage["conn.usage.inlineProviderUnreachable"]).toBe("利用量は確認できません");
-    expect(enConnectionUsage["conn.usage.inlineProviderUnreachable"]).toBe("Usage read failed");
+    expect(jaConnectionUsage["conn.usage.allowanceScope"]).toContain("契約全体の月間上限");
+    expect(enConnectionUsage["conn.usage.allowanceScope"]).toContain("monthly account limit");
   });
 });
 
@@ -398,7 +398,7 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(rowDetailsSource).toContain("onClick={() => pending().detachPopupWatch()}");
   });
 
-  test("usage status unavailable offers Retry while preserving manageUrl/focus, and open rows >= 12 refresh on revision change", () => {
+  test("usage status unavailable offers Retry while preserving manageUrl/focus, and open rows refresh on revision change", () => {
     expect(rowDetailsSource).toContain('status: "loading" | "error" | "unavailable"');
     expect(source).toContain('retryButton && prev[connection.id]?.status === "unavailable"');
     expect(source).toContain('summary.status !== "unavailable"');
@@ -407,10 +407,8 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
       source.indexOf("const watchUsage ="),
       source.indexOf("const refreshConnections ="),
     );
-    const openCheckIdx = watchUsageBody.indexOf("if (details.open)");
-    const autoUsageIdx = watchUsageBody.indexOf("if (!autoUsageIds().has(id))");
-    expect(openCheckIdx).toBeGreaterThan(0);
-    expect(autoUsageIdx).toBeGreaterThan(openCheckIdx);
+    expect(watchUsageBody).toContain("if (details.open && details !== openingReturn) refreshProviderUsageForConnection(row);");
+    expect(watchUsageBody).not.toContain("autoUsageIds");
   });
 
   test("Takoform resume action is a validated external owner link with its destination named", () => {
@@ -423,18 +421,14 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(enConnectionUsage["conn.usage.resumeApps"]).toBe("Review stopped apps on {host}");
   });
 
-  test("sub-cent USD headroom is visibly marked below one cent in English and Japanese", () => {
+  test("expanded USD headroom keeps sub-cent precision in English and Japanese", () => {
     const previous = locale();
-    const tinyBalance = {
-      status: "available" as const,
-      budgets: [{ asset: "USD", remaining: "0.004", limit: "10.00" }],
-    };
     try {
       applyLocale("en", en, false);
-      expect(connectionUsageInlineSummary(tinyBalance)).toContain("less than");
+      expect(budgetHeadline({ asset: "USD", remaining: "0.004", limit: "10.00" })).toContain("$0.004");
       expect(budgetHeadline({ asset: "USD", spent: "1.009", spentIsEstimate: true })).toBe("Estimated spend this month $1.009");
       applyLocale("ja", ja, false);
-      expect(connectionUsageInlineSummary(tinyBalance)).toContain("未満");
+      expect(budgetHeadline({ asset: "USD", remaining: "0.004", limit: "10.00" })).toContain("$0.004");
     } finally {
       applyLocale(previous, previous === "ja" ? ja : en, false);
     }
@@ -526,7 +520,7 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(connectionsViewsCss).not.toMatch(/\.conn-usage-meta\s*\{/u);
     expect(connectionUsageBlockCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
     expect(connectionsViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
-    expect(connectionsViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(connectionsViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > \.tg-badge\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
     expect(connectionUsageBlockCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
   });
 
@@ -702,10 +696,10 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);
   });
 
-  test("Wave 12B/14C/16B slims cold /connections with lazy ConnectionRowDetails, ConnectionUsageBlock, connection-usage/summary, and extracted Direct Login reconnect", async () => {
-    // 1. Static imports stay slim on cold /connections: row details, row actions, inline summary, full block, usage fan-out, and direct login RPCs are all lazy.
+  test("Wave 12B/14C/16B slims cold /connections with lazy ConnectionRowDetails, ConnectionUsageBlock, and extracted Direct Login reconnect", async () => {
+    // 1. Static imports stay slim on cold /connections: row details, row actions, full block, usage fan-out, and direct login RPCs are all lazy.
     expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-usage-summary\.ts"/mu);
-    expect(source).toMatch(/routeModule\(\s*\(\) => import\("\.\.\/\.\.\/\.\.\/lib\/connection-usage-summary\.ts"\),?\s*\)/u);
+    expect(source).not.toContain('import("../../../lib/connection-usage-summary.ts")');
     expect(source).not.toMatch(/^import\s+ConnectionUsageBlock/mu);
     expect(source).toMatch(/const ConnectionRowDetails = lazy\(\s*routeModule\(\(\) => import\("\.\.\/connections\/ConnectionRowDetails\.tsx"\)\),\s*\);/u);
     expect(source).toMatch(/const loadRowActions = routeModule\(\s*\(\) => import\("\.\.\/connections\/connection-row-actions\.ts"\),\s*\);/u);
@@ -723,68 +717,31 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toContain("onFocus={preloadRowDetails}");
     expect(source).toContain("onTouchStart={preloadRowDetails}");
 
-    // 2. connectionUsageInlineSummary is re-exported by ConnectionUsageBlock and formats budgets/quotas cleanly.
+    // 2. Expanded usage shows full provider balances and keeps allowances
+    // distinct from ordinary budgets and from the account-wide limit.
     expect(usageBlockSource).toContain('from "../../../lib/connection-usage-summary.ts"');
-    expect(usageBlockSource).toContain("export { connectionUsageInlineSummary };");
-    expect(connectionUsageInlineSummary(undefined)).toBeUndefined();
-    expect(connectionUsageInlineSummary({ status: "unavailable" })).toBeUndefined();
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      quotas: [{ key: "req", used: 40, limit: 100, unit: "requests" }],
-    })).toBe("40 / 100 requests");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "12.50", limit: "25.00" }],
-    })).toContain("$12.50");
-    const usdInline = connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "9.95453429", limit: "10.00" }],
-    });
-    expect(usdInline).toContain("9.95");
-    expect(usdInline).not.toContain("9.95453429");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "0.004", limit: "10.00" }],
-    })).toContain("0.01");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "9.00", limit: "10.00" }],
-    })).toContain("9.00");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "9.00", limit: "10.00" }],
-    })).not.toContain("9.01");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "9.0000001", limit: "10.00" }],
-    })).toContain("9.00");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "0", limit: "10.00" }],
-    })).toContain("0.00");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "0.0199", limit: "10.00" }],
-    })).toContain("0.01");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "USD", remaining: "-9.95453429", limit: "10.00" }],
-    })).toContain("9.95453429");
-    expect(connectionUsageInlineSummary({
-      status: "available",
-      budgets: [{ asset: "EUR", remaining: "9.95453429", limit: "10.00" }],
-    })).toContain("9.95453429");
-    expect(budgetHeadline({ asset: "USD", remaining: "9.95453429", limit: "10.00" }))
+    expect(usageBlockSource).not.toContain("connectionUsageInlineSummary");
+    expect(isConnectionAllowance({ asset: "USD", remaining: "9.00", limit: "10.00" })).toBe(false);
+    expect(isConnectionAllowance({ asset: "USD", remaining: "9.00", held: "0.04" })).toBe(true);
+    expect(isConnectionAllowance({ asset: "USD", activeAllowances: 2 })).toBe(true);
+    expect(budgetHeadline({ asset: "USD", remaining: "9.95453429", limit: "10.00", held: "0.04", spent: "0.01" }))
       .toContain("9.95453429");
+    expect(budgetHeadline({ asset: "USD", remaining: "0", limit: "10.00" })).toContain("$0.00");
+    expect(budgetHeadline({ asset: "EUR", remaining: "9.95453429", limit: "10.00" })).toContain("9.95453429");
+    expect(budgetHeadline({ asset: "USD", spent: "0.00194053", spentIsEstimate: true }))
+      .toContain("0.00194053");
+    expect(budgetHeadline({ asset: "USD", held: "0.04", activeAllowances: 2 }))
+      .toContain("2");
+    expect(usageBlockSource).toContain('isConnectionAllowance(budget)');
+    expect(usageBlockSource).toContain('budget.spentIsEstimate === true');
+    expect(usageBlockSource).toContain('budget.held !== undefined');
     expect(usageBlockSource).toContain("periodLabel(budget.periodStart, budget.periodEnd, true)");
     expect(usageBlockSource).toContain("const datesDiffer = () =>");
     expect(usageBlockSource).toContain("<Show when={dates() && datesDiffer()}>");
     expect(jaConnectionUsage["conn.usage.period"]).toContain("集計期間");
     expect(jaConnectionUsage["conn.usage.budgetPeriod"]).toContain("利用枠の期間");
-    expect(jaConnectionUsage["conn.usage.lessThan"]).toBe("{amount} 未満");
     expect(enConnectionUsage["conn.usage.period"]).toContain("Reporting period");
     expect(enConnectionUsage["conn.usage.budgetPeriod"]).toContain("Allowance period");
-    expect(enConnectionUsage["conn.usage.lessThan"]).toBe("less than {amount}");
 
     // 3. reconnectErrorKey maps both OAuth popup and Direct Login typed errors to localized keys.
     expect(reconnectErrorKey(new ProviderOAuthPopupError("cancelled"))).toBe("conn.oauth.cancelled");

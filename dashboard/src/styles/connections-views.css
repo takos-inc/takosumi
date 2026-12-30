@@ -184,13 +184,6 @@
  * expanded usage-block rules (.conn-usage-block, .conn-usage-head,
  * .conn-usage-primary, .conn-usage-meta, .conn-usage-bar*) live in
  * views/workspace/connections/ConnectionUsageBlock.css. */
-.conn-usage-inline-pill {
-  min-width: 0;
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 @media (min-width: 721px) {
   .conn-details > summary .conn-summary-badges {
     flex-wrap: nowrap;
@@ -206,15 +199,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .conn-usage-inline-pill {
-    flex-shrink: 0;
-    max-width: 15rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
 }
 @media (max-width: 720px) {
-  .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
+  .conn-summary-badges > .tg-badge {
     white-space: normal;
     min-width: 0;
     overflow-wrap: anywhere;
@@ -236,7 +223,7 @@
   @container dashboard-shell (width < 18rem) {
     .connections-page .tg-page-title { font-size: var(--tg-fs-lg); }
   }
-  /* Align the name and provider with their status and usage. Repeating
+  /* Align the name and provider with their status. Repeating
      the same plug icon on every phone row leaves too little room for names. */
   .conn-details > summary.tg-settings-row {
     display: grid;
@@ -256,13 +243,12 @@
     min-height: 2.875rem;
     text-align: end;
   }
-  .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
+  .conn-summary-badges > .tg-badge {
     white-space: normal;
     min-width: 0;
     overflow-wrap: anywhere;
     max-width: 100%;
   }
-  .conn-summary-badges .conn-usage-inline-pill { order: 1; line-height: 1.3; }
   .conn-summary-badges .tg-badge:not(.tg-badge-muted) { padding-inline: 0; }
   .conn-details > summary .conn-chevron {
     grid-column: 3;

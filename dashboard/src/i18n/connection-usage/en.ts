@@ -2,14 +2,13 @@ import type { jaConnectionUsage } from "./ja.ts";
 
 export const enConnectionUsage: Record<keyof typeof jaConnectionUsage, string> = {
   "conn.usage.allowance": "Connection allowance ({asset})",
-  "conn.usage.allowanceInline": "Allowance · {balance}",
-  "conn.usage.allowanceScope": "These figures cover this connection. Your account total and monthly limit may differ.",
+  "conn.usage.allowanceScope": "This allowance applies to this connection. For your monthly account limit, see Billing and usage.",
+  "conn.usage.show": "Show usage",
   "conn.usage.accessRequired": "Usage unavailable. Check the connection and its permission to read usage.",
   "conn.usage.providerUnreachable": "The provider could not return usage. Try again in a moment.",
   "conn.usage.allowances": "Active allowances: {count}",
   "conn.usage.asOf": "As of {time}",
   "conn.usage.limit": "Limit {amount}",
-  "conn.usage.lessThan": "less than {amount}",
   "conn.usage.manage": "Manage on provider",
   "conn.usage.loading": "Loading usage…",
   "conn.usage.monthlyEstimatedSpend": "Estimated spend this month {amount}",
@@ -31,8 +30,5 @@ export const enConnectionUsage: Record<keyof typeof jaConnectionUsage, string> =
   "conn.usage.resumeApps": "Review stopped apps on {host}",
   "conn.usage.spent": "{amount} spent",
   "conn.usage.unavailable": "Usage unavailable",
-  "conn.usage.inlineAccessRequired": "Check access",
-  "conn.usage.inlineProviderUnreachable": "Usage read failed",
-  "conn.usage.inlineUnavailable": "Usage unavailable",
   "conn.usage.zeroLimit": "{used} used · limit {limit}",
 };

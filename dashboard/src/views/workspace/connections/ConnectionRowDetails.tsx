@@ -67,6 +67,7 @@ export interface ConnectionRowDetailsProps {
   readonly embedded?: boolean;
   readonly expiringSoon: boolean;
   readonly usageSummary: ConnectionUsageSummary | undefined;
+  readonly restored?: boolean;
   readonly usageReadState: ProviderUsageReadState | undefined;
   readonly onRefreshProviderUsage: (
     connection: ProviderConnection,
@@ -386,6 +387,25 @@ export default function ConnectionRowDetails(props: ConnectionRowDetailsProps) {
         </div>
       </Show>
       {usageLine()}
+      <Show when={props.restored && !props.embedded && props.connection.scope !== "operator" &&
+        props.connection.status === "verified" && !props.usageSummary && !props.usageReadState}>
+        <Button
+          variant="ghost"
+          size="sm"
+          type="button"
+          onClick={(event) => {
+            // A restored row has no live usage yet. Keep keyboard focus in the
+            // row when this action gives way to its progress and result.
+            const button = event.currentTarget;
+            if (button === document.activeElement) {
+              button.closest("details")?.querySelector("summary")?.focus({ preventScroll: true });
+            }
+            props.onRefreshProviderUsage(props.connection);
+          }}
+        >
+          {t("conn.usage.show")}
+        </Button>
+      </Show>
       <Show when={props.reconnectOAuthFallback?.connectionId === id() ? props.reconnectOAuthFallback : undefined}>
         {(pending) => (
           <Toast tone="neutral">
