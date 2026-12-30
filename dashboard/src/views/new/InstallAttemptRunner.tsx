@@ -58,6 +58,7 @@ import {
   attemptProblemKey,
   INSTALL_SCREEN_STAGES,
   installAttemptId,
+  preparationStatusKey,
   withInstallAttempt,
 } from "./install-attempt.ts";
 import {
@@ -385,6 +386,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     });
   }, { defer: true }));
 
+  const preparationStatus = () => preparationStatusKey(attempt.response()?.installPlan.phase);
   const preparingStatusText = () =>
     t(props.verifyingInstalled()
       ? "installStore.progress.checkingApps"
@@ -397,7 +399,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     if (done) return t("installStore.completeTitle");
     if (attempt.pendingBackgroundId() && !attempt.response()?.backgroundInstall)
       return t(attempt.response()?.backgroundPreparation === "active"
-        ? "installStore.progress.preparingHuman" : "installStore.progress.preparationUnknown");
+        ? preparationStatus() : "installStore.progress.preparationUnknown");
     const currentStage = stage();
     if (currentStage === "starting" || currentStage === "loading" || (currentStage === "candidate" && props.pendingStart() !== undefined)) {
       return preparingStatusText();
@@ -406,7 +408,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
       case "candidate":
         return "";
       case "reading":
-        return t("installStore.progress.preparingHuman");
+        return t(preparationStatus());
       case "choose_module":
         return t("installStore.moduleTitle");
       case "provide_inputs":
@@ -473,7 +475,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
               <InstallProgressCard
                 stage="preparing"
                 statusText={t(attempt.response()?.backgroundPreparation === "unknown"
-                  ? "installStore.progress.preparationUnknown" : "installStore.progress.preparingHuman")}
+                  ? "installStore.progress.preparationUnknown" : preparationStatus())}
                 accepted={attempt.response()?.backgroundPreparation === "active"}
                 hint={attempt.response()?.backgroundPreparation === "unknown"
                   ? t("installStore.progress.preparationUnknownHint") : undefined}

@@ -33,6 +33,7 @@ import {
   missingInterfaces,
   retainedInterfaceLinks,
   withInterfaceOverrides,
+  preparationStatusKey,
   progressSignature,
   replanRequest,
   reviewSummarySheet,
@@ -681,6 +682,14 @@ describe("words", () => {
 });
 
 describe("the one install screen", () => {
+  test("progress only names a step when the coordinator reports it", () => {
+    expect(preparationStatusKey(undefined)).toBe("installStore.progress.preparingHuman");
+    expect(preparationStatusKey("syncing_source")).toBe("installStore.progress.fetchingApp");
+    expect(preparationStatusKey("compiling_install")).toBe("installStore.progress.checkingSettings");
+    expect(preparationStatusKey("analyzing_compatibility")).toBe("installStore.progress.checkingCompatibility");
+    expect(preparationStatusKey("planning")).toBe("installStore.progress.preparingHuman");
+  });
+
   test("「許可してインストール」 waits with one reason until the Plan is ready", () => {
     const missing = inputs({ connections: [requirement({ candidates: [candidate] })], missing: ["connections"] });
     const secret = inputs({ variables: [{ name: "api_token", type: "string", required: true, sensitive: true }] });

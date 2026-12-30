@@ -80,6 +80,7 @@ import {
   sheetVariables,
   variableInitialText,
   versionSummaryLabel,
+  preparationStatusKey,
   type ApplyBlock,
   type InstallProgress,
 } from "./install-attempt.ts";
@@ -313,7 +314,7 @@ function ProgressLine(props: {
             <InstallProgressCard
               stage="preparing"
               statusText={t(props.attempt.submittingInstall()
-                ? "installStore.progress.submitting" : "installStore.progress.preparingHuman")}
+                ? "installStore.progress.submitting" : preparationStatusKey(props.attempt.response()?.installPlan.phase))}
               id={APPLY_REASON_ID}
               dispatched={props.attempt.installDispatched()}
               hint={!props.attempt.submittingInstall() &&

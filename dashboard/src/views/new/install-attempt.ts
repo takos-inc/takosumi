@@ -896,6 +896,21 @@ const NOTHING: Pick<
   "missingConnections" | "missingInterfaces" | "missingVariables" | "invalidVariables" | "readyToConfirm"
 > = { missingConnections: [], missingInterfaces: [], missingVariables: [], invalidVariables: [], readyToConfirm: false };
 
+/** Match the coordinator's reported phase. A pending POST or page restore
+ * alone is not evidence that a download has started. */
+export function preparationStatusKey(phase: GitInstallPlan["phase"] | undefined) {
+  switch (phase) {
+    case "syncing_source":
+      return "installStore.progress.fetchingApp";
+    case "compiling_install":
+      return "installStore.progress.checkingSettings";
+    case "analyzing_compatibility":
+      return "installStore.progress.checkingCompatibility";
+    default:
+      return "installStore.progress.preparingHuman";
+  }
+}
+
 function workingProgress(phase: GitInstallPlan["phase"]): InstallProgress {
   switch (phase) {
     case "compiling_install":

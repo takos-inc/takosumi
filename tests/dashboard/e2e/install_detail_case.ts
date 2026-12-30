@@ -2082,7 +2082,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "Install", exact: true }).click();
       // Preparation shows the 3-stage progress card on the same screen and offers no Apply.
       const progress = installSheet(page).getByTestId("install-progress");
-      await expect(progress).toContainText("Preparing this app…");
+      await expect(progress).toContainText("Fetching this app…");
       await expect(page).toHaveURL(/[?&]installPlan=gip_[0-9a-f]{16}/u);
       await expect(planPreview(page).getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
@@ -4129,7 +4129,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const f = await detailFixture(page, base, false, false, "not_applicable", { roundsPerPhase: 1_000 });
       await page.goto(sourceUrl);
       await page.getByRole("button", { name: "Install", exact: true }).click();
-      await expect(installSheet(page).getByTestId("install-progress")).toContainText("Preparing this app…");
+      await expect(installSheet(page).getByTestId("install-progress")).toContainText("Fetching this app…");
       await expect.poll(() => f.attempts.log.reconciles).toBeGreaterThan(0);
       await installSheet(page).getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
@@ -4872,6 +4872,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(sourceUrl);
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       const consent = page.getByTestId("install-execution-consent");
+      await expect(consent.getByTestId("install-store-paid-preparation-review")).toBeVisible();
+      await expect(consent.getByRole("button")).toHaveAccessibleDescription("Preparation is billed. You can review the changes before installing.");
       await expect(consent).toBeVisible();
       const settings = page.getByTestId("install-source-fields");
       await expect(settings).not.toHaveAttribute("open", "");
@@ -5056,7 +5058,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.latest()!.id).toBe(id);
     });
 
-    test("registered customer destination needs the current connection consent at each Install action", async ({ page }) => {
+    test("registered customer destination distinguishes preparation from installation and rechecks consent", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "customer", customerApprovalRequired: true,
         connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
@@ -5089,7 +5091,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(consent).toContainText("provider agreement");
       await expect(page.getByTestId("install-customer-execution-consent")).toBeHidden();
       expect(posted).toHaveLength(0);
-      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true });
+      await expect(start).toHaveAttribute("aria-describedby", "iv-customer-preparation");
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(start).toBeEnabled();
       await start.click();
       await expect.poll(() => posted.length).toBe(1);
@@ -5243,7 +5247,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
             registrationId: "reg", registrationRevision, connectionId: "conn", connectionRevision } } });
       });
       await page.goto(sourceUrl);
-      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true }).click();
       const problem = page.getByTestId("install-attempt-problem");
       await expect(problem).toHaveAttribute("data-install-stage", "failed");
       await expect(problem).toContainText("The app could not be fetched.");
@@ -5386,7 +5390,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
 
       await page.goto(sourceUrl);
-      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true }).click();
       const problem = page.getByTestId("install-attempt-problem");
       await expect(problem).toHaveAttribute("data-install-stage", "failed");
       const retry = problem.getByTestId("install-customer-retry");
@@ -5480,7 +5484,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(sourceUrl);
       await expect(page.getByTestId("install-customer-approval-required")).toBeVisible();
-      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true });
       await start.click();
       await expect.poll(() => posted.length).toBe(1);
       expect(registrationReads.length).toBeGreaterThan(0);
@@ -5562,7 +5566,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(page.getByTestId("install-customer-execution-consent")).toBeHidden();
         if (changedGeneration === "registration") registrationRevision = 4;
         else connectionRevision = `sha256:${"d".repeat(64)}`;
-        const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+        const start = page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true });
         await start.click();
         const blocked = page.getByTestId("install-execution-blocked");
         await expect(blocked).toContainText("changed");

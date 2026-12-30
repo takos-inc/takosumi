@@ -991,8 +991,9 @@ export default function AppInstallPage(props: {
       preferenceKey: preference.key(), localRevision: preference.revision(), separateFrom: relatedIds(),
     };
   });
-  const reviewAfterPreparation = () => fromStore() && !activeExecutionOffer()?.createWhenReady &&
-    !chooseDeployment() && !existingApps().length && !related().length && !partialInventory();
+  const reviewAfterPreparation = () => !activeExecutionOffer()?.createWhenReady &&
+    !existingApps().length && !related().length && !partialInventory();
+  const customerPreparation = () => customerDestination()?.approvalRequired === true && !billingReadOnly();
   const install = (
     separateFrom = "",
     verifiedDecision?: Exclude<InstallExecutionDecision, { readonly kind: "blocked" }>,
@@ -2002,9 +2003,8 @@ export default function AppInstallPage(props: {
                       </Show>
                     </Portal>}
                   </Show>
-                  <Show when={!needsExecutionSetup() && !runnerSettingsLoading() &&
-                    customerDestination()?.approvalRequired && !billingReadOnly()}>
-                    <p class="iv-setup-note" data-testid="install-customer-approval-required">
+                  <Show when={!needsExecutionSetup() && !runnerSettingsLoading() && customerPreparation()}>
+                    <p class="iv-setup-note" id="iv-customer-preparation" data-testid="install-customer-approval-required">
                       {t("installStore.runnerProfile")} · <bdi>{customerDestination()!.label}</bdi><br />
                       {t("installStore.runnerCustomerApproval")}
                     </p>
@@ -2055,6 +2055,7 @@ export default function AppInstallPage(props: {
                                 type="submit"
                                 variant="primary"
                                 size="lg"
+                                aria-describedby={customerPreparation() ? "iv-customer-preparation" : undefined}
                                 busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}
                                 disabled={!canStartInstall() || verifyingInstalled()}
                                 onPointerEnter={preloadInstallScreen}
@@ -2063,7 +2064,9 @@ export default function AppInstallPage(props: {
                               >
                                 {partialInventory() && !needsFreshInstalledBeforeStart()
                                   ? t("installStore.installSeparate")
-                                  : t("installStore.prepare")}
+                                  : customerPreparation()
+                                    ? t("installStore.executionConsentButton")
+                                    : t("installStore.prepare")}
                               </Button>
                             </div>
                             <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
