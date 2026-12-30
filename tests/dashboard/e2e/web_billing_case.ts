@@ -798,6 +798,8 @@ export function registerWebBillingCase(mode: string): void {
       await expect(panel.getByText("$2.13", { exact: true })).toBeVisible();
       await expect(panel.getByText("$12.00", { exact: true })).toBeVisible();
       await expect(panel.locator(".web-billing-meter span")).toHaveAttribute("style", /17\.76%/u);
+      await expect(panel.getByText("上限まであと $9.83（確保分を除く）")).toBeVisible();
+      await expect(panel.getByText("$0.03798725", { exact: false })).toBeHidden();
       await expect(panel.getByRole("button", { name: "この内容で契約" })).toHaveCount(0);
       await expect(panel.getByText("実行を解約")).toBeHidden();
       for (const width of [320, 390, 1280]) {
@@ -820,6 +822,7 @@ export function registerWebBillingCase(mode: string): void {
       await panel.getByText("明細と支払い履歴").focus();
       await page.keyboard.press("Enter");
       await expect(panel.getByText("$2.13198716", { exact: true })).toBeVisible();
+      await expect(panel.getByText("$0.03798725", { exact: false })).toBeVisible();
       await panel.getByText("支払い方法・契約・解約").click();
       await expect(panel.getByRole("button", { name: "アプリの稼働を解約" })).toBeVisible();
       expect(mutations).toEqual([]);

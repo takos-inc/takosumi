@@ -231,8 +231,7 @@ const WEB_BILLING_USAGE_FIELDS = [
   "basePaidMicros", "maximumMicros", "periodEnd", "projected", "reserved", "sandbox", "state", "usage",
 ] as const;
 function validWebBillingUsage(value: unknown): value is WebBillingUsage {
-  if (!object(value) || Object.keys(value).length !== WEB_BILLING_USAGE_FIELDS.length ||
-    WEB_BILLING_USAGE_FIELDS.some((field) => !Object.hasOwn(value, field))) return false;
+  if (!object(value) || WEB_BILLING_USAGE_FIELDS.some((field) => !Object.hasOwn(value, field))) return false;
   return typeof value.sandbox === "boolean" && typeof value.state === "string" &&
     ["unstarted", "current", "due", "pending", "failed", "action-required", "stopped"].includes(value.state) &&
     micros(value.basePaidMicros) && (value.maximumMicros === null || micros(value.maximumMicros)) &&
@@ -241,7 +240,9 @@ function validWebBillingUsage(value: unknown): value is WebBillingUsage {
 }
 function validUsageEnvelope(value: unknown): value is { kind: "usage"; usage: WebBillingUsage } {
   return object(value) && Object.keys(value).length === 2 && value.kind === "usage" &&
-    Object.hasOwn(value, "usage") && validWebBillingUsage(value.usage);
+    Object.hasOwn(value, "usage") && validWebBillingUsage(value.usage) &&
+    // The read-only endpoint must never deliver fields from the full Web plan.
+    Object.keys(value.usage).length === WEB_BILLING_USAGE_FIELDS.length;
 }
 /** Call after validating the provider's unsigned decimal amount. */
 function usageAtoms(value: string): bigint {

@@ -23,6 +23,7 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.web.applyCapChange": "Change limit",
   "billing.web.capChanged": "Monthly limit changed.",
   "billing.web.remaining": "{amount} left before the limit",
+  "billing.web.remainingAfterHold": "{amount} left after temporary holds",
   "billing.web.used": "Usage charges",
   "billing.web.reserved": "A separate hold of {amount} counts toward your limit. Only actual usage adds to your total.",
   "billing.web.basePaid": "Base fee (paid)",

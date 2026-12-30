@@ -121,6 +121,7 @@ function errorKey(error: unknown): string {
 /** Shared amounts, without checkout controls or service links. */
 function BillingTotals(props: { usage: WebBillingUsage; canChangeCap?: boolean; onCapChange?: () => void; capChangeBusy?: boolean }) {
   const share = () => recordedBillingShare(props.usage);
+  const remaining = () => props.usage.state === "current" ? webBillingRemaining(props.usage) : undefined;
   return (
     <>
       <div class="web-billing-primary">
@@ -141,9 +142,17 @@ function BillingTotals(props: { usage: WebBillingUsage; canChangeCap?: boolean; 
           <span style={{ width: `${(share() ?? 0) * 100}%` }} />
         </div>
       </Show>
-      <Show when={props.usage.periodEnd}>{end => (
-        <p class="web-billing-period">{t("billing.web.period", { date: formatDate(end()) })}</p>
-      )}</Show>
+      <Show when={props.usage.periodEnd || remaining()}>
+        <div class="web-billing-period">
+          <Show when={props.usage.periodEnd}>{end => (
+            <span>{t("billing.web.period", { date: formatDate(end()) })}</span>
+          )}</Show>
+          <Show when={remaining()}>{amount => (
+            <span>{t(/^0(?:\.0+)?$/u.test(props.usage.reserved)
+              ? "billing.web.remaining" : "billing.web.remainingAfterHold", { amount: amount() })}</span>
+          )}</Show>
+        </div>
+      </Show>
     </>
   );
 }
@@ -201,9 +210,6 @@ export function ReadOnlyBillingUsage(props: { onAvailability: (available: boolea
           <Show when={snapshot().state !== "unstarted" || snapshot().maximumMicros !== null}>
             <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
               <BillingTotals usage={snapshot()} />
-              <Show when={snapshot().state === "current" && webBillingRemaining(snapshot())}>{remaining => (
-                <p class="web-billing-period">{t("billing.web.remaining", { amount: remaining() })}</p>
-              )}</Show>
             </div>
             <Show when={!/^0(?:\.0+)?$/u.test(snapshot().reserved)}>
               <p class="web-billing-muted">{t("billing.web.reserved", {

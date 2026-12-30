@@ -59,6 +59,8 @@ test("usage read preserves the safe first-party error treatment", async () => {
 
 test("remaining cap uses the larger of posted plus reserved and projected totals, truncated to cents", () => {
   expect(webBillingRemaining(usage)).toBe("$9.83");
+  const plan = { ...usage, baseMicros: 2_000_000, active: { management: true, runtime: true } };
+  expect(webBillingRemaining(plan)).toBe("$9.83");
   expect(webBillingRemaining({ ...usage, projected: "1", basePaidMicros: 0, usage: "1", reserved: "0" }))
     .toBe("$11.00");
   expect(webBillingRemaining({ ...usage, projected: "11.99999999" })).toBe("< $0.01");

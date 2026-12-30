@@ -89,9 +89,14 @@
 .web-billing-meter span { display: block; height: 100%; border-radius: inherit; background: var(--tg-fg); }
 .web-billing-period {
   grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .25rem var(--tg-s-2);
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
 }
+.web-billing-period span { text-wrap: balance; }
 .web-billing .web-billing-cap-current { text-align: right; }
 .web-billing .web-billing-cap-edit { justify-self: end; margin: -.2rem -.25rem -.55rem; }
 .web-billing-cap-editor {

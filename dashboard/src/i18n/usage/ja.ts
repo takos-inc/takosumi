@@ -21,6 +21,7 @@ export const jaUsage = {
   "billing.web.applyCapChange": "上限を変更",
   "billing.web.capChanged": "月間上限を変更しました。",
   "billing.web.remaining": "上限まであと {amount}",
+  "billing.web.remainingAfterHold": "上限まであと {amount}（確保分を除く）",
   "billing.web.used": "従量料金",
   "billing.web.reserved": "このほかに {amount} を一時確保しています。実際に使った分だけが利用額に加わります。",
   "billing.web.basePaid": "基本料（支払済み）",
