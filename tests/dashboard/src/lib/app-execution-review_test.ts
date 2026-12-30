@@ -109,6 +109,39 @@ describe("manual app execution review", () => {
     });
   });
 
+  test("read-only clients get no purchase instructions or approval, including during confirmation", async () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const asDevice = (userAgent: string) => Object.defineProperty(globalThis, "navigator", {
+      configurable: true, value: { userAgent },
+    });
+    try {
+      for (const startReadOnly of [true, false]) {
+        asDevice(startReadOnly ? "Android WebView" : "Mozilla/5.0 (X11; Linux x86_64)");
+        let prompts = 0;
+        const sent: (string | undefined)[] = [];
+        const result = withAppExecutionReview({
+          action: "plan", capsuleId: "cap_1", isCurrent: () => true,
+          confirm: async () => {
+            prompts++;
+            asDevice("Android WebView");
+            return true;
+          },
+          send: async header => {
+            sent.push(header);
+            if (!header) throw required("plan");
+            return "unexpected approval";
+          },
+        });
+        await expect(result).rejects.toThrow(/この端末では実行料金を承認できません。$|cannot be approved on this device\.$/u);
+        expect(prompts).toBe(startReadOnly ? 0 : 1);
+        expect(sent).toEqual([undefined]);
+      }
+    } finally {
+      if (before) Object.defineProperty(globalThis, "navigator", before);
+      else Reflect.deleteProperty(globalThis, "navigator");
+    }
+  });
+
   test("mismatched review and uncertain result never open consent", async () => {
     for (const error of [required("plan"), new TypeError("network lost")]) {
       let confirmations = 0;

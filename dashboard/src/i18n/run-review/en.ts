@@ -19,7 +19,7 @@ export const enRunReview: Record<keyof typeof jaRunReview, string> = {
   "executionReview.details": "Pricing details",
   "executionReview.standardRate": "$0.01 per started minute, up to $0.10 for review and application together. No new base fee. App usage is billed separately.",
   "executionReview.configurationRate": "$0.01 per started minute. Preparation and application cost up to $0.10 each, $0.20 total. No new base fee.",
-  "executionReview.webOnly": "Execution charges cannot be approved on this device. Open this in the Web app to review them.",
+  "executionReview.webOnly": "Execution charges cannot be approved on this device.",
   "app.review.allowApply": "Apply changes",
   "app.review.allowUninstall": "Uninstall",
   "app.review.allowUpdate": "Update",

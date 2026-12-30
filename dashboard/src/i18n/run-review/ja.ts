@@ -17,7 +17,7 @@ export const jaRunReview = {
   "executionReview.details": "料金の詳細",
   "executionReview.standardRate": "開始した1分ごとに $0.01。内容の確認と適用を合わせて最大 $0.10 です。基本料の追加はなく、稼働料は別です。",
   "executionReview.configurationRate": "開始した1分ごとに $0.01。準備と適用はそれぞれ最大 $0.10、合計で最大 $0.20 です。基本料の追加はありません。",
-  "executionReview.webOnly": "この端末では実行料金を承認できません。Web で開いて確認してください。",
+  "executionReview.webOnly": "この端末では実行料金を承認できません。",
   "app.review.allowApply": "変更を適用",
   "app.review.allowUninstall": "アンインストール",
   "app.review.allowUpdate": "更新",

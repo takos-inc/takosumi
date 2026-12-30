@@ -29,6 +29,10 @@ export interface AppExecutionReviewRequest<T> {
   readonly send: (approvalHeader?: string) => Promise<T>;
 }
 
+function requireApprovalSurface(): void {
+  if (billingReadOnly() || isTakosEmbeddedRuntime()) throw new Error(t("executionReview.webOnly"));
+}
+
 /** User declined the new charge; callers keep the current draft/review. */
 export class AppExecutionReviewCancelled extends Error {
   constructor() {
@@ -51,7 +55,7 @@ export async function withAppExecutionReview<T>(request: AppExecutionReviewReque
     if (!review || !request.isCurrent()) throw cause;
     await ensurePageMessages("run-review");
     if (!request.isCurrent()) throw new AppExecutionReviewCancelled();
-    if (billingReadOnly() || isTakosEmbeddedRuntime()) throw new Error(t("executionReview.webOnly"));
+    requireApprovalSurface();
     const actionName = t(`executionReview.action.${review.action}`);
     const destination = review.computeProvider === "operator" && review.destinationLabel.trim() !== "Takoserver"
       ? `Takoserver (${review.destinationLabel.trim()})`
@@ -73,6 +77,8 @@ export async function withAppExecutionReview<T>(request: AppExecutionReviewReque
       cancelText: t("common.cancel"),
     });
     if (!accepted || !request.isCurrent()) throw new AppExecutionReviewCancelled();
+    // The billing capability can change while the dialog is open.
+    requireApprovalSurface();
     return await request.send(`confirm:${review.reviewId}`);
   }
 }
