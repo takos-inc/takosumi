@@ -28,7 +28,7 @@ import { createHomeLibrary, readUnfinishedInstalls, type HomeApp, type Unfinishe
 import Page from "../account/components/auth/Page.tsx";
 import IncomingOwnershipTransfers from "./IncomingOwnershipTransfers.tsx";
 import AppFace from "../../components/AppFace.tsx";
-import { resolveAppIcon } from "../../lib/app-face.ts";
+import { managedAppIcon } from "../../lib/app-face.ts";
 import { type AppState } from "../../lib/app-screens.ts";
 import { homeAppManagementOnly, homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
@@ -847,10 +847,7 @@ function HomeAppTile(props: {
       screenReadComplete: !props.app.screensFailed && props.app.screenReadComplete === true,
     });
   };
-  const icon = createMemo(() => {
-    const surface = props.app.surfaces[0];
-    return surface ? resolveAppIcon(surface.icon, surface.url) : {};
-  });
+  const icon = createMemo(() => managedAppIcon(props.app.surfaces, props.app.iconUrl));
   const mark = () => {
     if (props.app.state === "uninstalling" && props.app.uninstallScheduled) {
       return { label: "apps.state.uninstallScheduled" as MessageKey, kind: "warn" as MarkKind };
@@ -1050,7 +1047,7 @@ function HomeAppTile(props: {
               emojiClass="av-tile-emoji"
               monogramClass="av-tile-mono"
               name={name()}
-              iconUrl={props.app.iconUrl ?? icon().imageSrc}
+              iconUrl={icon().imageSrc}
               emoji={icon().emoji}
             />
             <Show when={manageMode() || props.opening}>

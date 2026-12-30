@@ -32,6 +32,7 @@ import {
   ChevronLeft, Clock3, FolderOpen, Link2, Plug, RefreshCw, Settings2, Smartphone, Trash2, Users,
 } from "lucide-solid";
 import AppFace from "../../components/AppFace.tsx";
+import { managedAppIcon } from "../../lib/app-face.ts";
 import LazySectionError from "../../components/LazySectionError.tsx";
 import { Badge, Button, EmptyState, Skeleton, Toast, type Tone } from "../../components/ui/index.ts";
 import {
@@ -904,14 +905,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
       ...(name ? { name } : {}),
     });
   };
-  const iconUrl = () => {
-    const icon = app()?.screens[0]?.icon;
-    return icon?.kind === "image" ? icon.url : app()?.iconUrl ?? installConfigValue()?.store?.iconUrl;
-  };
-  const iconEmoji = () => {
-    const icon = app()?.screens[0]?.icon;
-    return icon?.kind === "glyph" ? icon.glyph : undefined;
-  };
+  const face = createMemo(() =>
+    managedAppIcon(screens(), app()?.iconUrl ?? installConfigValue()?.store?.iconUrl));
   /** Open as a secondary action: screens listed, primary is something else. */
   const secondaryScreens = (view: CapsuleAppView) =>
     view.primaryAction !== "open" && screens().length > 0 &&
@@ -1142,8 +1137,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
               <header class="ap-header" data-testid="app-header">
                 <AppFace
                   name={displayName()}
-                  iconUrl={iconUrl()}
-                  emoji={iconEmoji()}
+                  iconUrl={face().imageSrc}
+                  emoji={face().emoji}
                   class="ap-icon"
                 />
                 <div class="ap-title">

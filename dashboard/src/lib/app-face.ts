@@ -125,3 +125,32 @@ export function resolveAppIcon(
   }
   return { emoji: icon };
 }
+
+/**
+ * Rendering the management UI must not invoke an installed app. An image
+ * declared by a screen can be a paid Worker request, even for a plain SVG.
+ * Prefer separate catalog artwork and keep the launch metadata untouched.
+ */
+export function managedAppIcon(
+  screens: readonly { readonly url: string; readonly icon?: string }[],
+  artwork?: string,
+): { readonly imageSrc?: string; readonly emoji?: string } {
+  const first = screens[0];
+  const face = resolveAppIcon(first?.icon, first?.url);
+  for (const image of [artwork, face.imageSrc]) {
+    // A repository path is not a dashboard asset. Do not resolve it against
+    // the current page or guess an external repository URL.
+    if (!image || (!isUrlString(image) && !/^\/(?![/\\])/u.test(image))) continue;
+    try {
+      const target = new URL(image, globalThis.location?.origin);
+      if (target.username || target.password || target.hash) continue;
+      // Include secondary screens, upgrades from HTTP and alternate ports.
+      const host = target.hostname.replace(/\.$/u, "");
+      if (screens.some(screen => new URL(screen.url).hostname.replace(/\.$/u, "") === host)) continue;
+      return { ...face, imageSrc: image };
+    } catch {
+      // An invalid address cannot establish an independent image host.
+    }
+  }
+  return face.emoji ? { emoji: face.emoji } : {};
+}

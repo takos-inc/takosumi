@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   appMonogram,
+  managedAppIcon,
   resolveAppIcon,
 } from "../../../../dashboard/src/lib/app-face.ts";
 
@@ -72,5 +73,29 @@ describe("resolveAppIcon", () => {
 
   test("an unparseable base URL degrades to no icon instead of throwing", () => {
     expect(resolveAppIcon("/i.svg", "not a url")).toEqual({});
+  });
+});
+
+describe("managedAppIcon", () => {
+  const screens = [
+    { url: "https://notes.example/home", icon: "/icons/notes.svg" },
+    { url: "https://editor.example/" },
+  ];
+  test("no automatic icon from a launch host, even via a different scheme, port or screen", () => {
+    expect(managedAppIcon(screens).imageSrc).toBeUndefined();
+    for (const url of [
+      "https://NOTES.example./icon.svg", "http://notes.example:8443/i.svg",
+      "https://editor.example/icon.svg", "public/icons/repository.svg", "not an image",
+    ]) expect(managedAppIcon(screens, url).imageSrc).toBeUndefined();
+  });
+  test("prefers published artwork, with an independent image or glyph as fallback", () => {
+    const logo = "https://catalog.example/icons/1234";
+    const icon = "https://cdn.example/notes.png";
+    const remote = [{ ...screens[0]!, icon }];
+    expect(managedAppIcon(screens, logo).imageSrc).toBe(logo);
+    expect(managedAppIcon([], logo).imageSrc).toBe(logo);
+    expect(managedAppIcon(remote, logo).imageSrc).toBe(logo);
+    expect(managedAppIcon(remote).imageSrc).toBe(icon);
+    expect(managedAppIcon([{ ...screens[0]!, icon: "📚" }]).emoji).toBe("📚");
   });
 });

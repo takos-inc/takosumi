@@ -7590,6 +7590,57 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(inventoryReads).toBe(1);
     });
 
+    test("Home and app management never invoke a deployed screen to show its icon", async ({ page, baseURL }) => {
+      const guest = "https://metered.example.test";
+      const iconUrl = `${baseURL}/__e2e/store-logo.svg`;
+      let stored = false;
+      const guests: string[] = [];
+      const writes: string[] = [];
+      const name = "My Notes";
+      const screens = [{
+        interfaceId: "if_notes", name: "app.launcher", url: guest + "/open",
+        icon: { kind: "image", url: guest + "/icons/notes.svg" },
+      }];
+      const display = () => ({
+        screens, displayName: { ja: name, en: name }, ...(stored ? { iconUrl } : {}),
+      });
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET")
+          writes.push(request.method());
+      });
+      await page.route(guest + "/**", route => {
+        guests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+      });
+      await page.route(iconUrl, route => route.fulfill({
+        contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"/>',
+      }));
+      await page.route("**/api/v1/apps**", route => route.fulfill({ json: { apps: [{
+        capsuleId: CAPSULE_ID, name, role: "owner", state: "installed", primaryAction: "open",
+        applied: true, ...display(),
+      }] } }));
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, route => route.fulfill({ json: {
+        app: appView(CAPSULE_ID, name, { viewerRole: "owner", ...display() }),
+      } }));
+      for (stored of [false, true]) {
+        for (const home of [true, false]) {
+          await page.goto(home ? "/" : `/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+          const face = page.locator(home ? ".av-tile-icon" : ".ap-icon");
+          await expect(face).toBeVisible();
+          if (stored) {
+            await expect(face.locator("img")).toHaveAttribute("src", iconUrl);
+            await face.locator("img").evaluate(node => (node as HTMLImageElement).decode());
+          } else {
+            await expect(face).toHaveText("MN");
+            await expect(face.locator("img")).toHaveCount(0);
+          }
+          await expect(page.locator(`a[href="${guest}/open"]`).first()).toBeVisible();
+          expect(guests).toEqual([]);
+          expect(writes).toEqual([]);
+        }
+      }
+    });
+
     test("Home keeps app icons, searches without app detail reads and manages from the app overview", async ({ page, baseURL }) => {
       // Pin only Date, leaving real input, debounce and animation timers running.
       // The first clear must fall inside the browse cache even on a busy host.
