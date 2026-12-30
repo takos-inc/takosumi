@@ -45,27 +45,25 @@ export async function readUnfinishedInstalls(
   }
   if (!isCurrent()) return [];
   if (!complete) throw new Error("Account app history did not finish");
-  const { getCapsuleApp } = await loadAppViewApi();
-  const checked: UnfinishedInstall[] = [];
-  for (const app of candidates) {
-    if (!isCurrent()) return [];
+  const [{ getCapsuleApp }, { readOwnerUnfinishedAttempts, checkedRecoveries }] = await Promise.all([
+    loadAppViewApi(), import("./home-install-attempts.ts"),
+  ]);
+  const checked = await checkedRecoveries(candidates, isCurrent, async (app): Promise<UnfinishedInstall | undefined> => {
     let view;
     try {
       view = await getCapsuleApp(app.capsuleId, { signal, isCurrent, cache: "no-store" });
     } catch (cause) {
       // Membership can disappear between the account page and the app read.
-      if (cause instanceof ControlApiError && (cause.status === 403 || cause.status === 404)) continue;
+      if (cause instanceof ControlApiError && (cause.status === 403 || cause.status === 404)) return;
       throw cause;
     }
-    if (!isCurrent()) return [];
-    if (view.capsuleId !== app.capsuleId || view.viewerRole !== "owner" || view.applied !== false ||
-      (view.state !== "installing" && view.state !== "needs_attention")) continue;
+    if (!isCurrent() || view.capsuleId !== app.capsuleId || view.viewerRole !== "owner" || view.applied !== false ||
+      (view.state !== "installing" && view.state !== "needs_attention")) return;
     const display = view.displayName;
     const name = (typeof display === "string" ? display : display?.[locale()] ?? display?.ja ?? display?.en)?.trim() || view.name;
-    checked.push({ kind: "app", id: view.capsuleId, name, state: view.state });
-  }
+    return { kind: "app", id: view.capsuleId, name, state: view.state };
+  });
   if (!isCurrent()) return [];
-  const { readOwnerUnfinishedAttempts } = await import("./home-install-attempts.ts");
   const attempts = await readOwnerUnfinishedAttempts(subject, signal, isCurrent);
   if (!isCurrent()) return [];
   return [...checked, ...attempts];

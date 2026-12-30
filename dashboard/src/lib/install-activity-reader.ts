@@ -1,3 +1,4 @@
+import { installActivityTitle } from "./install-activity-title.ts";
 import { batch, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import type { InstallActivityStage, VerifiedInstallActivity } from "./install-activity-feed.ts";
 import { appOwnershipAvailable, ControlApiError } from "./control-api-core.ts";
@@ -21,25 +22,6 @@ const POLL_MS = 8_000;
 const FAST_REFRESHES = 30;
 const SLOW_POLL_MS = 60_000;
 const ACCEPTANCE_CHECK_MS = 60_000;
-
-function repositoryLabel(value: string): string {
-  let path = value.trim();
-  try {
-    path = new URL(path).pathname;
-  } catch {
-    const colon = path.indexOf(":");
-    if (colon >= 0) path = path.slice(colon + 1);
-  }
-  const part = path.split(/[\\/]/u).filter(Boolean).at(-1) ?? "";
-  const safe = part.replace(/\.git$/iu, "").replace(/[^\p{L}\p{N}._ -]/gu, "").trim();
-  return safe.slice(0, 80) || "App";
-}
-
-function humanActivityLabel(capsuleName: string | undefined, repositoryUrl: string): string {
-  const candidate = capsuleName?.trim() ?? "";
-  const looksLikeGeneratedId = /^(?:app[-_])?[a-f0-9]{8}-[a-f0-9-]{20,}$/iu.test(candidate);
-  return candidate && !looksLikeGeneratedId ? candidate : repositoryLabel(repositoryUrl);
-}
 
 // Unknown IDs hold every new install. A slow or failed status read for a
 // previously verified ID can only conflict with that same repository.
@@ -221,7 +203,7 @@ export function followInstallActivity(
           ...(plan.installModulePath ?? plan.options.modulePath
             ? { modulePath: plan.installModulePath ?? plan.options.modulePath }
             : {}),
-          label: humanActivityLabel(plan.capsule.name, plan.source.url),
+          label: installActivityTitle(plan),
           stage,
           ...(stage === "setup" && plan.operation === "install" && !plan.capsuleId && !plan.planRunId &&
             !plan.source.authConnectionId && !result.backgroundPreparation && !result.backgroundInstall &&

@@ -46,6 +46,8 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "apps.unfinished.empty": "No unfinished installations need your review.",
   "apps.unfinished.failed": "Failed",
   "apps.unfinished.paused": "Paused",
+  "apps.unfinished.expired": "Expired",
+  "apps.unfinished.managementChanged": "Workspace management changed",
   "apps.unfinished.startAgain": "Review restart",
   "apps.menuAria": "Menu for {name}",
   "apps.menuManage": "Manage & settings",

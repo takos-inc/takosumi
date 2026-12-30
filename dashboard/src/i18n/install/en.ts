@@ -244,6 +244,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.executionCostDetails": "Pricing details",
   "installStore.executionConsentButton": "Prepare to install",
   "installStore.executionConsentHint": "Installing the app costs up to another $0.10. App hosting is billed separately.",
+  "installStore.storePreparationReview": "Preparation is billed. You can review the changes before installing.",
   "installStore.executionChecking": "Checking…",
   "installStore.executionReviewChanged": "The destination or price review changed. Nothing was started here. Review it again.",
   "installStore.executionSelectionChanged": "The execution destination changed in another screen.",

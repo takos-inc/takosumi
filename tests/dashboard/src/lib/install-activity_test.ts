@@ -54,8 +54,7 @@ function installWindow() {
 }
 
 function installDocument() {
-  const doc = new EventTarget() as EventTarget & { hidden: boolean };
-  doc.hidden = false;
+  const doc = Object.assign(new EventTarget(), { hidden: false, documentElement: { lang: "" } });
   Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
   return doc;
 }

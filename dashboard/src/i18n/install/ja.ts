@@ -242,6 +242,7 @@ export const jaInstall = {
   "installStore.executionCostDetails": "料金の詳細",
   "installStore.executionConsentButton": "インストールの準備をする",
   "installStore.executionConsentHint": "インストール時に別途最大 $0.10 かかります。アプリの稼働料金は別です。",
+  "installStore.storePreparationReview": "準備は有料です。変更内容を確認してからインストールできます。",
   "installStore.executionChecking": "確認しています…",
   "installStore.executionReviewChanged": "実行先または料金確認が変わりました。ここでは開始していません。内容を確認し直してください。",
   "installStore.executionSelectionChanged": "別の画面で実行先が変更されました。",

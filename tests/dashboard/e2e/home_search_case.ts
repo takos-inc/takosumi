@@ -303,14 +303,14 @@ export function registerHomeSearchCases(mode: string): void {
     test("Manage reopens the owner's failed or paused pre-app setup without starting work", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const plan = (id: string, name: string, phase: string, createdBy = "sub_portable_e2e", capsuleId?: string) => ({
-        installPlan: { id, createdBy, phase, capsule: { name }, ...(capsuleId ? { capsuleId } : {}) },
+        installPlan: { id, createdBy, mode: "attempt", phase, capsule: { name }, ...(capsuleId ? { capsuleId } : {}) },
         userAction: phase === "failed" ? { kind: "retry", restart: true, code: "source_sync_failed" } : { kind: "provide_inputs" },
       });
-      const failed = plan("gip_failed", "Failed Plan", "failed", "sub_portable_e2e", "cap_reserved_not_created");
-      const paused = plan("gip_paused", "Paused Plan", "awaiting_input");
-      const transferred = plan("gip_transferred", "Other person", "failed", "another_account");
-      const attached = plan("gip_attached", "Has app", "reviewable", "sub_portable_e2e", "cap_attached");
-      const revoked = plan("gip_revoked", "Access removed", "failed");
+      const failed = plan("gip_0000000000000001", "Failed Plan", "failed", "sub_portable_e2e", "cap_reserved_not_created");
+      const paused = plan("gip_0000000000000002", "Paused Plan", "awaiting_input");
+      const transferred = plan("gip_0000000000000003", "Other person", "failed", "another_account");
+      const attached = plan("gip_0000000000000004", "Has app", "reviewable", "sub_portable_e2e", "cap_attached");
+      const revoked = plan("gip_0000000000000005", "Access removed", "failed");
       const historyReads: string[] = [];
       const exactReads: string[] = [];
       const writes: string[] = [];
@@ -332,7 +332,7 @@ export function registerHomeSearchCases(mode: string): void {
       await page.route(url => /^\/api\/v1\/install-plans\/gip_/u.test(url.pathname), route => {
         const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
         exactReads.push(id);
-        if (id === "gip_revoked") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
+        if (id === "gip_0000000000000005") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
         const result = [failed, paused, transferred, attached].find((entry) => entry.installPlan.id === id);
         return route.fulfill({ json: result ?? { error: { code: "not_found" } }, status: result ? 200 : 404 });
       });
@@ -342,23 +342,91 @@ export function registerHomeSearchCases(mode: string): void {
       await home.getByRole("button", { name: "Find unfinished installations" }).click();
       const recovery = home.getByTestId("home-unfinished-installs");
       await expect(recovery.getByRole("link", { name: "Review restart: Failed Plan" }))
-        .toHaveAttribute("href", "/new?installPlan=gip_failed");
+        .toHaveAttribute("href", "/new?installPlan=gip_0000000000000001");
       await expect(recovery.getByRole("link", { name: "Continue: Paused Plan" }))
-        .toHaveAttribute("href", "/new?installPlan=gip_paused");
+        .toHaveAttribute("href", "/new?installPlan=gip_0000000000000002");
       await expect(recovery).toContainText("Failed Plan · Failed");
       await expect(recovery).toContainText("Paused Plan · Paused");
       await expect(recovery).not.toContainText("Other person");
       await expect(recovery).not.toContainText("Has app");
       await expect(recovery).not.toContainText("Access removed");
       expect(historyReads).toEqual(["?open=1&includeFailed=1", "?open=1&includeFailed=1&cursor=next"]);
-      expect(exactReads).toEqual(["gip_failed", "gip_paused", "gip_revoked"]);
+      expect(exactReads).toEqual(["gip_0000000000000001", "gip_0000000000000002", "gip_0000000000000005"]);
       expect(writes).toEqual([]);
       await expect(home.getByTestId("home-app")).toHaveCount(0);
     });
 
+    test("Manage offers current setups and owner-confirmed invalidated restarts only", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.addInitScript(() => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_current");
+      });
+      const attempt = (digit: number, workspaceId = "ws_current") => ({
+        installPlan: { id: "gip_" + String(digit).repeat(16), mode: "attempt", operation: "install", workspaceId,
+          createdBy: "sub_portable_e2e", phase: "awaiting_input",
+          capsule: { name: "app-5799245d6a2b4f66a4aac07cdf057762" },
+          source: { url: "https://github.com/example/notebook.git", path: "." },
+          installModulePath: "examples/opentofu-basic" },
+        userAction: { kind: "provide_inputs" },
+      });
+      const expired = { ...attempt(1), installPlan: { ...attempt(1).installPlan, capsule: { name: "Expired setup" } },
+        invalidated: "install_attempt_expired", userAction: { kind: "retry", code: "install_attempt_expired", restart: true } };
+      const old = attempt(2);
+      const legacy = { ...old, installPlan: { ...old.installPlan, mode: undefined } };
+      const valid = attempt(3);
+      const changed = attempt(4);
+      const hidden = attempt(5);
+      const nonactionable = { ...attempt(6), installPlan: { ...attempt(6).installPlan,
+        capsule: { name: "No restart action" } }, invalidated: "workspace_management_changed",
+        userAction: { kind: "retry", code: "workspace_management_changed", restart: false } };
+      const wrongWorkspace = { ...attempt(7, "ws_other"), installPlan: { ...attempt(7, "ws_other").installPlan,
+        capsule: { name: "Wrong workspace" } } };
+      const changedCurrent = { ...changed, installPlan: { ...changed.installPlan, capsule: { name: "Changed workspace setup" } },
+        invalidated: "workspace_management_changed",
+        userAction: { kind: "retry", code: "workspace_management_changed", restart: true } };
+      const exactReads: string[] = [];
+      const writes: string[] = [];
+      page.on("request", req => {
+        if (req.method() !== "GET" && new URL(req.url()).pathname.startsWith("/api/v1/")) writes.push(req.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("includeFailed") === "1",
+        route => route.fulfill({ json: { includeFailed: true,
+          installPlans: [expired, legacy, valid, changed, hidden, nonactionable, wrongWorkspace] } }));
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        exactReads.push(id);
+        if (id === hidden.installPlan.id) return route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
+        const item = id === changed.installPlan.id ? changedCurrent : [expired, legacy, valid].find(row => row.installPlan.id === id);
+        return route.fulfill({ json: item });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: "Find unfinished installations" }).click();
+      const section = page.getByTestId("home-unfinished-installs");
+      await expect(section.getByRole("link", { name: "Continue: notebook example" }))
+        .toHaveAttribute("href", "/new?installPlan=" + valid.installPlan.id);
+      await expect(section.getByRole("link", { name: "Review restart: Expired setup" }))
+        .toHaveAttribute("href", "/new?installPlan=" + expired.installPlan.id);
+      await expect(section.getByRole("link", { name: "Review restart: Changed workspace setup" }))
+        .toHaveAttribute("href", "/new?installPlan=" + changed.installPlan.id);
+      await expect(section).toContainText("Expired setup · Expired");
+      await expect(section).toContainText("Changed workspace setup · Workspace management changed");
+      await expect(section.getByRole("link")).toHaveCount(3);
+      await expect(section).not.toContainText("app-");
+      await expect(section).not.toContainText("No restart action");
+      await expect(section).not.toContainText("Wrong workspace");
+      await expect(section.getByRole("button", { name: "Refresh" })).toBeVisible();
+      expect(exactReads.sort()).toEqual([expired, valid, changed, hidden].map(row => row.installPlan.id).sort());
+      expect(writes).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    });
+
     test("Manage refuses an unacknowledged or repeated pre-app history page", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
-      const plan = { installPlan: { id: "gip_repeat", createdBy: "sub_portable_e2e", phase: "failed",
+      const plan = { installPlan: { id: "gip_0000000000000006", mode: "attempt", createdBy: "sub_portable_e2e", phase: "failed",
         capsule: { name: "Repeated setup" } }, userAction: { kind: "retry", restart: true } };
       let acknowledged = false;
       await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
@@ -371,7 +439,7 @@ export function registerHomeSearchCases(mode: string): void {
           ? { includeFailed: true, installPlans: [plan], ...(cursor ? {} : { nextCursor: "next" }) }
           : { installPlans: [] } });
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans/gip_repeat", route =>
+      await page.route(url => url.pathname === "/api/v1/install-plans/gip_0000000000000006", route =>
         route.fulfill({ json: plan }));
       await page.goto("/", { waitUntil: "domcontentloaded" });
       const home = page.getByTestId("home-apps");

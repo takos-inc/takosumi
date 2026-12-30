@@ -358,7 +358,9 @@ function Inner(props: { readonly subject: string }) {
     recoveryAbort = controller;
     const read = ++recoveryRead;
     const session = currentSessionCheck();
-    const isCurrent = () => !controller.signal.aborted && recoveryRead === read && session() && managing();
+    const workspaceId = currentWorkspaceId();
+    const isCurrent = () => !controller.signal.aborted && recoveryRead === read &&
+      session() && workspaceId === currentWorkspaceId() && managing();
     setRecoveryFailed(false);
     setRecoveryLoading(true);
     try {
@@ -375,16 +377,19 @@ function Inner(props: { readonly subject: string }) {
     if (managing()) void loadRecoveries();
     else setSearchParams({ manage: "1" }, { replace: true, scroll: false });
   };
-  createEffect(on(managing, (active) => {
-    if (active && recoveryWanted()) { void loadRecoveries(); return; }
-    if (active) return;
+  const clearRecoveries = () => {
     recoveryRead += 1;
     recoveryAbort?.abort();
     setRecoveryWanted(false);
     setRecoveryRows(undefined);
     setRecoveryLoading(false);
     setRecoveryFailed(false);
+  };
+  createEffect(on(managing, (active) => {
+    if (!active) clearRecoveries();
+    else if (recoveryWanted()) void loadRecoveries();
   }, { defer: true }));
+  createEffect(on(currentWorkspaceId, clearRecoveries, { defer: true }));
   onCleanup(() => recoveryAbort?.abort());
   let manageToggle: HTMLButtonElement | undefined;
   createEffect(() => {
@@ -622,13 +627,13 @@ function Inner(props: { readonly subject: string }) {
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
             <Show when={managing()}>
-              <section class="av-start" data-testid="home-unfinished-installs" aria-label={t("apps.unfinished.title")}>
-                <div class="av-start-copy">
-                  <h2 class="av-start-title">{t("apps.unfinished.title")}</h2>
-                </div>
-                <div class="av-start-actions">
-                  <Button type="button" variant="secondary" busy={recoveryLoading()} onClick={findRecoveries}>
-                    {t(recoveryRows() || recoveryFailed() ? "common.retry" : "apps.unfinished.find")}
+              <section class="av-recoveries" data-testid="home-unfinished-installs" aria-label={t("apps.unfinished.title")}>
+                <div class="av-recovery-heading">
+                  <Show when={recoveryRows() || recoveryFailed()}>
+                    <h2 class="av-start-title">{t("apps.unfinished.title")}</h2>
+                  </Show>
+                  <Button type="button" variant="secondary" size="sm" busy={recoveryLoading()} onClick={findRecoveries}>
+                    {t(recoveryFailed() ? "common.retry" : recoveryRows() ? "common.refresh" : "apps.unfinished.find")}
                   </Button>
                 </div>
                 <Show when={recoveryLoading()}><p role="status">{t("common.loading")}</p></Show>
@@ -637,8 +642,10 @@ function Inner(props: { readonly subject: string }) {
                   {(rows) => <Show when={rows().length > 0} fallback={<p role="status">{t("apps.unfinished.empty")}</p>}>
                     <ul>
                       <For each={rows()}>{(row) => <li>
-                        <span>{row.name} · {t(row.kind === "attempt"
-                          ? row.state === "failed" ? "apps.unfinished.failed" : "apps.unfinished.paused"
+                        <span><bdi>{row.name}</bdi> · {t(row.kind === "attempt"
+                          ? row.state === "failed" ? "apps.unfinished.failed"
+                            : row.state === "waiting" ? "apps.unfinished.paused"
+                              : row.state === "expired" ? "apps.unfinished.expired" : "apps.unfinished.managementChanged"
                           : row.state === "needs_attention" ? "apps.state.needsAttention" : "apps.state.installing")}</span>{" "}
                         <Button href={row.kind === "attempt" ? `/new?installPlan=${encodeURIComponent(row.id)}` : appPageHref(row.id)}
                           variant="secondary" size="sm"

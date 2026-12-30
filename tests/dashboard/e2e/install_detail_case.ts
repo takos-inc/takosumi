@@ -5282,7 +5282,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(settingsReads).toBeGreaterThanOrEqual(3);
     });
 
-    test("failed customer compatibility inspection retries the same snapshot without creating another plan", async ({ page }) => {
+    for (const reopened of [false, true]) test(reopened
+      ? "a compatibility retry after reopening can resume setup without starting the install"
+      : "failed customer compatibility inspection retries the same snapshot without creating another plan", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "customer", customerApprovalRequired: true,
         failAt: { phase: "analyzing_compatibility", code: "install_module_inspection_failed" },
@@ -5330,6 +5332,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const url = new URL(request.url());
         const path = url.pathname;
         if (request.method() === "GET") {
+          if (current?.installPlan.phase === "awaiting_input" && path === `/api/v1/install-plans/${attemptId}`) {
+            return route.fulfill({ json: current });
+          }
           const response = f.attempts.handle({ method: "GET", path });
           if (!response) return route.fallback();
           return route.fulfill({ status: response.status, json: decorateFailed(response.json) });
@@ -5392,6 +5397,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.latest()?.planRunId).toBeUndefined();
       expect(f.attempts.log.answers).toHaveLength(0);
 
+      const activity = () => page.evaluate(() => JSON.stringify(Object.entries(localStorage)
+        .filter(([key]) => key.startsWith("takosumi.installActivity."))));
+      if (reopened) {
+        await page.reload();
+        await expect(retry.getByRole("button", { name: "Retry compatibility check", exact: true })).toBeEnabled();
+        expect(await activity()).not.toContain(attemptId);
+        expect(retryPatches).toHaveLength(0);
+      }
       await retry.getByRole("button", { name: "Retry compatibility check", exact: true }).click();
       const sheet = installSheet(page);
       await expect(sheet.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
@@ -5410,6 +5423,23 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(current.installPlan.compatibilityCheckRunId).toBe("ccr-customer-inspection-new");
       expect(current.installPlan.compatibilityReportId).toBe("report-customer-inspection-new");
       expect(current.installPlan.planRunId).toBeUndefined();
+      expect(await activity()).toContain(attemptId);
+      expect(await activity()).not.toMatch(/github\.com|customer-connection|customer-registration|snapshot-customer/);
+      if (reopened) {
+        const mutations = [...f.mutations];
+        await page.goto("about:blank");
+        await page.goto(sourceUrl);
+        const resume = page.locator("a.iv-activity").filter({ hasText: "Continue setup" });
+        await expect(resume).toBeVisible();
+        await resume.click();
+        await expect(sheet.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+        expect(new URL(page.url()).searchParams.get("installPlan")).toBe(attemptId);
+        expect(createPosts).toBe(1);
+        expect(itemDeletes).toBe(0);
+        expect(retryPatches).toHaveLength(1);
+        expect(retryReconciles).toBe(1);
+        expect(f.mutations).toEqual(mutations);
+      }
       expect(f.mutations.some(entry => /\/apply$/u.test(entry))).toBe(false);
     });
 
@@ -5758,6 +5788,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           url.pathname.endsWith("/source-ref-resolutions/stable-semver"),
         route => route.fulfill({ json: { tag: "v2.0.0", commit } }));
         await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
+        await expect(page.getByTestId("install-store-paid-preparation-review")).toHaveCount(0);
         await page.getByTestId("install-execution-consent").getByRole("button", {
           name: "Install", exact: true,
         }).click();
@@ -5800,6 +5831,33 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         expect(f.attempts.log.creates).toHaveLength(1);
       });
     }
+
+    test("an unreviewed Store source discloses paid preparation and later change review before consent", async ({ page }) => {
+      const store = "https://store.example.test";
+      const id = "tako/unreviewed-demo";
+      const git = "https://github.com/example/unreviewed-demo";
+      const path = "deploy/takoform-edge-v2";
+      const listing = { id, source: { git, path }, suggestedName: "unreviewed-demo",
+        name: { en: "Unreviewed demo" }, createdAt: now, updatedAt: now };
+      const f = await detailFixture(page, base, false, false, "estimated", {
+        runnerComputeProvider: "operator", modules: [{ path, providers: [] }],
+      });
+      await page.addInitScript((value) => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
+      await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
+      await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
+      await routeRunnerPreferenceRead(page,
+        route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerConnectionNames: { paid: "Takoserver" }, runnerPreference: { revision: 1, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 } } } }));
+      await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
+      const consent = page.getByTestId("install-execution-consent");
+      const review = consent.getByTestId("install-store-paid-preparation-review");
+      await expect(review).toBeVisible();
+      const action = consent.getByRole("button", { name: "Prepare to install", exact: true });
+      await expect(action).toBeEnabled();
+      await expect(action).toHaveAccessibleDescription("Preparation is billed. You can review the changes before installing.");
+      expect(f.attempts.log.creates).toHaveLength(0);
+    });
 
     for (const changed of [false, true]) {
       test(`the quoted install budget ${changed ? "stops when the quote changes" : "covers both steps without a second payment prompt"}`, async ({ page }) => {

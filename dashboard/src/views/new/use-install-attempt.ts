@@ -796,9 +796,15 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   // Only a user-initiated, accepted preparation creates a local pointer.
   // Resume reads current permissions and prices, without restoring consent.
   let preparedPointer: string | undefined;
+  // An explicit inspection retry can finish in a reopened tab. It may restore
+  // a setup link, never the original install click or its spending consent.
+  let inspectionRetry: Pick<GitInstallPlan, "id" | "generation" | "sourceSnapshotId" | "workspaceId"> | undefined;
   const rememberPrepared = (next: GitInstallPlanResponse) => {
     const plan = next.installPlan;
-    if (preparedPointer === plan.id || untrack(startedInSessionId) !== plan.id ||
+    const retried = inspectionRetry?.id === plan.id && plan.generation > inspectionRetry.generation &&
+      plan.workspaceId === inspectionRetry.workspaceId && plan.sourceSnapshotId === inspectionRetry.sourceSnapshotId &&
+      plan.runnerComputeProvider === "customer" && plan.customerApprovalRequired === true;
+    if (preparedPointer === plan.id || (!retried && untrack(startedInSessionId) !== plan.id) ||
       !dispatchSession() || next.invalidated || plan.operation !== "install" || plan.planRunId ||
       (plan.runnerComputeProvider !== "operator" && !plan.customerApprovalRequired)) return;
     const accepted = plan.runnerComputeProvider === "operator" &&
@@ -821,6 +827,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const forgetActivity = () => {
     const plan = untrack(response)?.installPlan;
     if (plan && plan.createdBy === options.principalId) {
+      if (preparedPointer === plan.id) preparedPointer = undefined;
       options.repositories?.delete(plan.id);
       forgetInstallActivity(activityOwner(), plan.id);
     }
@@ -856,6 +863,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     setArmed(false);
     setAutoApplyArmed(false);
     setStartedInSessionId(undefined);
+    inspectionRetry = undefined;
     setLocked(false);
     setSubmitPending(false);
     setSubmittingInstall(false);
@@ -2395,6 +2403,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     setArmed(false);
     setAutoApplyArmed(false);
     setDirectInstallId(undefined);
+    const { id, generation, workspaceId, sourceSnapshotId } = fresh.installPlan;
+    inspectionRetry = { id, generation, workspaceId, sourceSnapshotId };
     const next = await answer({ retryInspection: true, customerExecutionConsent }, "answer");
     if (!next) return false;
     drive();

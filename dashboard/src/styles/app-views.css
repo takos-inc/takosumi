@@ -87,6 +87,36 @@
   background: color-mix(in srgb, var(--tg-fg) 4%, var(--tg-bg-elev));
   color: var(--tg-fg);
 }
+/* Manage only. The action stays aligned even for long repository names. */
+.av-recoveries {
+  margin-block: var(--tg-s-5);
+  max-width: 42rem;
+}
+.av-recovery-heading,
+.av-recoveries li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tg-s-3);
+  padding-block: var(--tg-s-2);
+}
+.av-recovery-heading { flex-wrap: wrap; }
+.av-recoveries ul { list-style: none; margin: 0; padding: 0; }
+.av-recoveries li { border-top: 1px solid var(--tg-line); }
+.av-recoveries li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}
+.av-recoveries bdi { color: var(--tg-fg); font-weight: 600; }
+.av-recoveries li > a {
+  flex: none;
+  min-height: var(--tg-control-height);
+  max-width: 50%;
+  white-space: normal;
+}
+
 /* ===== app launcher (home) =====
  * A phone-home-screen grid: each app is one tappable icon tile (icon + name),
  * with compact sharing and state captions. */

@@ -991,6 +991,8 @@ export default function AppInstallPage(props: {
       preferenceKey: preference.key(), localRevision: preference.revision(), separateFrom: relatedIds(),
     };
   });
+  const reviewAfterPreparation = () => fromStore() && !activeExecutionOffer()?.createWhenReady &&
+    !chooseDeployment() && !existingApps().length && !related().length && !partialInventory();
   const install = (
     separateFrom = "",
     verifiedDecision?: Exclude<InstallExecutionDecision, { readonly kind: "blocked" }>,
@@ -2009,6 +2011,11 @@ export default function AppInstallPage(props: {
                   </Show>
                   <Show when={activeExecutionOffer()}>
                     {(offer) => <section class="iv-execution-consent" data-testid="install-execution-consent">
+                      <Show when={reviewAfterPreparation()}>
+                        <p class="muted" id="iv-preparation-review" data-testid="install-store-paid-preparation-review">
+                          {t("installStore.storePreparationReview")}
+                        </p>
+                      </Show>
                       <Show when={offer().createWhenReady && offer().installerMcp}>
                         <p id="iv-installer-mcp-consent" data-testid="install-installer-mcp-consent">
                           {t("installStore.installerMcpConsent")}
@@ -2020,7 +2027,7 @@ export default function AppInstallPage(props: {
                       <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
                         <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
                           aria-describedby={offer().createWhenReady && offer().installerMcp
-                            ? "iv-installer-mcp-consent" : undefined}
+                            ? "iv-installer-mcp-consent" : reviewAfterPreparation() ? "iv-preparation-review" : undefined}
                           onClick={() => install(offer().separateFrom, undefined, offer())}>
                           {t(offer().createWhenReady ? "installStore.installNowButton" :
                             offer().totalInstallMaximumMicros === 200_000
