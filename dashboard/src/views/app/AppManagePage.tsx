@@ -1154,7 +1154,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                     <div class="ap-header-badges">
                       <Show when={statusPill()}>
                         {(pill) => (
-                          <span data-testid="app-status-pill">
+                          <span class="ap-header-status" data-testid="app-status-pill">
                             <Badge tone={pill().tone}>
                               {t(pill().label)}
                             </Badge>

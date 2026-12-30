@@ -215,11 +215,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await link.click();
       const notice = page.locator('[data-problem="oidc_issuer_mismatch"]');
       await expect(notice).toContainText("削除・再適用せず");
-      await expect(notice.getByTestId("current-sign-in-origin")).toContainText("https://auth.example.test");
+      const address = notice.getByTestId("current-sign-in-origin");
+      await expect(address).toBeHidden();
+      await expect(page.getByTestId("app-status-pill")).toBeHidden();
+      await expect(page.getByTestId("app-problems")).toHaveAccessibleName("要対応");
       await expect(notice.locator('a[href^="https://auth.example.test"]')).toHaveCount(0);
       await expect(notice.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
       const reference = notice.getByTestId("sign-in-support-reference");
       await reference.locator("summary").click();
+      await expect(address).toBeVisible();
+      await expect(address).toContainText("https://auth.example.test");
       const field = reference.getByRole("textbox", { name: "問い合わせに必要な情報" });
       const details = await field.inputValue();
       expect(details.split("\n")).toEqual([
@@ -280,7 +285,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(help.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
       await expect(help.getByTestId("sign-in-support-reference")).toHaveCount(1);
       await expect(help).not.toContainText("以前のログイン先が設定されています");
+      await expect(help.getByTestId("current-sign-in-origin")).toBeHidden();
       await help.getByTestId("sign-in-support-reference").locator("summary").click();
+      await expect(help.getByTestId("current-sign-in-origin")).toBeVisible();
+      await expect(help.getByTestId("current-sign-in-origin")).toContainText("https://auth.example.test");
       await expect(help).toContainText("本人確認には使いません");
       await expect(help.getByRole("textbox", { name: "問い合わせに必要な情報" }))
         .not.toHaveValue(/auth\.example|client|secret/iu);
@@ -887,7 +895,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await offer.locator("details summary").click();
           await expect(offer).toContainText("$0.10");
         }
-        await expect(page.getByTestId("app-status-pill")).toContainText("Needs attention");
+        await expect(page.getByTestId("app-status-pill")).toBeHidden();
         await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
         await expect(card).toHaveAccessibleName("Needs attention");
         await expectNoHorizontalOverflow(page, "retry costs");
@@ -3949,7 +3957,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(header.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       await problem.locator("details.ap-problem-details > summary").click();
       await expect(problem.getByRole("link", { name: "View execution" })).toHaveAttribute("href", "/runs/run_failed_apply");
-      await expect(page.getByTestId("app-status-pill")).toContainText("Needs attention");
+      await expect(page.getByTestId("app-status-pill")).toBeHidden();
       await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
       await expect(app.getByTestId("app-problems")).toHaveAccessibleName("Needs attention");
       await capture(page, "app-page-needs-attention");
@@ -8425,7 +8433,10 @@ function registerPhoneOpenCases() {
           const more = panel.locator("details.ap-problem-details");
           await expect(page.getByTestId("app-header").getByRole("button", { name: /Check connection|Retry|Try again/ })).toHaveCount(0);
           await more.locator("summary").click();
-          await expect(signIn).toContainText("https://auth.example.test");
+          await expect(signIn).toBeVisible();
+          const origin = more.getByTestId("current-sign-in-origin");
+          await expect(origin).toBeVisible();
+          await expect(origin).toContainText("https://auth.example.test");
           await expect(more.getByTestId("app-removal-alternative")).toBeEnabled();
           await expect(more.locator("details")).toHaveCount(0);
           await expect(more.getByRole("button", { name: "Copy app details" })).toBeEnabled();

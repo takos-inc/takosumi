@@ -22,7 +22,8 @@
 .ap-icon img { width: 100%; height: 100%; object-fit: cover; }
 .ap-title { min-width: 0; }
 .ap-title h1 { margin: 0; font-size: var(--tg-page-heading); font-weight: 680; letter-spacing: -0.025em; line-height: 1.18; overflow-wrap: anywhere; }
-.ap-header-badges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); margin-top: var(--tg-s-2); }
+.ap-header-badges { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--tg-s-2); }
+.ap-header-badges > span { margin-top: var(--tg-s-2); }
 .ap-state { margin: var(--tg-s-2) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
 .ap-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--tg-s-2); min-width: 0; max-width: 100%; }
 

@@ -259,7 +259,12 @@ export function registerSharedStagingSignedOutCase(mode: string): void {
             ["/manifest.webmanifest", "/tako.png", "/favicon.ico"].includes(path);
           if (!(documents.has(path) || reads.has(path) || isAsset)) return reject("unexpected app request");
           try {
-            const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+            // Firefox can advertise zstd. The Playwright API client cannot
+            // decode it and would pass compressed HTML to route.fulfill.
+            // Only negotiate identity on the probe's intercepted reads.
+            const response = await route.fetch({
+              headers: { "accept-encoding": "identity" }, maxRedirects: 0, maxRetries: 0,
+            });
             const h = response.headers();
             if (response.url() !== url.href || h.location !== undefined || h["x-takosumi-version-id"] !== appVersion) {
               return reject("app destination or version mismatch");

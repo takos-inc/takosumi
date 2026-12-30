@@ -394,6 +394,9 @@ export default function AppAttentionSection(props: {
       };
       return (
         <div class="ap-problem-details-body">
+          <Show when={signInRecovery()?.currentLoginOrigin}>
+            {(origin) => <p data-testid="current-sign-in-origin">{t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></p>}
+          </Show>
           <p>{t("app.problem.signInReferenceHint")}</p>
           <textarea
             ref={field}
@@ -423,18 +426,15 @@ export default function AppAttentionSection(props: {
   const signInStatus = (insideDetails = false) => (
     <Show when={signInRecoveryWithoutProblem()}>
       {(recovery) => <div data-testid="sign-in-recovery-help">
-        <p class="ap-muted" role="status" data-testid="sign-in-recovery-status">
-          {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
-          <Show when={recovery().currentLoginOrigin}>
-            {(origin) => <> {t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></>}
-          </Show>
+        <p class="ap-muted">
+          <span role="status" data-testid="sign-in-recovery-status">
+            {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
+          </span>{" "}
+          <a class="ap-problem-run-link" href="/support">{t("app.problem.signInSupport")}</a>
         </p>
         {insideDetails
           ? <div data-testid="sign-in-support-reference">{signInSupportBody()}</div>
           : signInSupportDetails()}
-        <div class="ap-row-actions">
-          <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>
-        </div>
       </div>}
     </Show>
   );
@@ -644,9 +644,6 @@ export default function AppAttentionSection(props: {
         <Match when={problem().code === "oidc_issuer_mismatch"}>
           <strong>{t("app.problem.signInChanged")}</strong>
           <p>{t(app().viewerRole === "owner" ? "app.problem.signInOwner" : "app.problem.signInMember")}</p>
-          <Show when={signInRecovery()?.currentLoginOrigin}>
-            {(origin) => <p data-testid="current-sign-in-origin">{t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></p>}
-          </Show>
         </Match>
         <Match when={problem().code === "connection_unavailable"}>
           <strong>{t(connectionRecoveryCopy(problem().connectionStatus).title)}</strong>
@@ -704,9 +701,6 @@ export default function AppAttentionSection(props: {
           <p>{t("app.problem.errorHint")}</p>
         </Match>
       </Switch>
-      <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
-        {signInSupportDetails()}
-      </Show>
       <div class="ap-row-actions">
         {actionButton(problem(), lead)}
         <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
@@ -758,6 +752,9 @@ export default function AppAttentionSection(props: {
           </Button>
         </Show>
       </div>
+      <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
+        {signInSupportDetails()}
+      </Show>
       <Show when={problem().runId}>{(runId) => detailsDisclosure(runId())}</Show>
     </article>
   );
