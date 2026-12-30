@@ -189,7 +189,7 @@ export const jaAppManage = {
   "app.reAdoption.secretLengthInvalid": "8文字以上で入力してください。",
   "app.reAdoption.secretRequired": "続けるには、これらの設定を入力してください。",
   "app.reAdoption.secretTitle": "パスコードなどの保護された設定",
-  "app.reAdoption.secretSettingsHint": "変更内容を確認してから、アプリに反映できます。",
+  "app.reAdoption.secretSettingsHint": "更新前に変更内容を確認できます。",
   "app.reAdoption.secretSettingsRead": "パスコードなどを変更",
   "app.reAdoption.secretSettingsReread": "現在の設定を読み直す",
   "app.reAdoption.secretSettingsReview": "変更内容を確認",
