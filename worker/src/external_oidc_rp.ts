@@ -6,6 +6,7 @@ import {
   AUTH_STAGING_ISSUER,
 } from "../../deploy/accounts-cloudflare/src/auth-target.ts";
 import type { SharedAuthIdentity } from "./shared_auth_rpc.ts";
+import { sha256Digest } from "../../core/shared/runtime/digest.ts";
 
 /**
  * Direct external-OIDC Relying Party mode (ADR 0045).
@@ -383,6 +384,27 @@ export async function authenticateExternalOidcRequest(
     ...(session.sid ? { sid: session.sid } : {}),
     ...(session.email ? { email: session.email } : {}),
     ...(typeof session.emailVerified === "boolean" ? { emailVerified: session.emailVerified } : {}),
+  };
+}
+
+/** Server-only proof of the exact verified RP cookie used for an export.
+ * Never return the cookie, its plaintext, or a credential to a browser. */
+export async function readExternalOidcExportSession(
+  request: Request,
+  config: ExternalOidcConfig,
+  nowMs: number = Date.now(),
+): Promise<{ readonly accountId: string; readonly sid: string; readonly expiresAt: number;
+  readonly sessionProof: string } | null> {
+  if (new URL(request.url).origin !== config.origin) return null;
+  const cookie = readCookie(request.headers.get("cookie"), EXTERNAL_OIDC_SESSION_COOKIE);
+  if (!cookie) return null;
+  const session = await readVerifiedExternalOidcSession(request, config, nowMs);
+  if (!session?.sid || !/^hsid_[A-Za-z0-9_-]{43}$/u.test(session.sid)) return null;
+  return {
+    accountId: session.accountId, sid: session.sid, expiresAt: session.expiresAt,
+    sessionProof: await sha256Digest(encoder.encode(
+      JSON.stringify(["takosumi.state-export-rp-session@v1", config.origin, config.issuer, config.clientId, cookie])
+    )),
   };
 }
 

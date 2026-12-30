@@ -70,15 +70,31 @@ minutes or when the session expires, whichever comes first. This page never
 initiates a freeze or resumes a writer. An active Workspace requires separate
 operator coordination. Follow the [Workspace transfer procedure](../internal/workspace-management-quiescence.md#private-operator-decisions) for the stop, inventory and final release.
 
-The integration is opt-in on the existing staging shared-account origin. It
-requires a predeployed Control D1 schema, the original R2_STATE and crypto keys,
-the Hosted `readStateExportSession` binding, a verified `TAKOSUMI_STATE_EXPORT_TARGET`,
-a dedicated `STATE_EXPORT_REVIEWS` namespace for `StateExportReviewObject` and
-a `STATE_EXPORT_LIMITER` rate limiter. The limiter keys separate review and
-download attempts per account. No binding or migration is provisioned by this
-change. Never share the review namespace with another object role. Its alarm
-clears temporary review and decision data after the review window. Any durable
-operator audit must be kept separately without session proofs, recipients or State.
+The browser route requires a predeployed Control D1 schema, the original
+R2_STATE and encryption keys, a verified `TAKOSUMI_STATE_EXPORT_TARGET`, a
+dedicated `STATE_EXPORT_REVIEWS` namespace for `StateExportReviewObject` and
+a `STATE_EXPORT_LIMITER` rate limiter. Never share this namespace with another
+object role. The limiter keys separate review and download attempts per account.
+The alarm clears temporary reviews and decisions after expiry. Keep any durable
+audit separately without session proofs, recipient keys or State.
+
+The shared-account login mode determines how the owner proves identity.
+
+- In the external OIDC composition, the route is closed by default. It requires
+  explicit opt-in, the matching origin, issuer and client, the current issuer
+  grant and a predeployed Accounts database. The browser must use its original
+  authenticated session. On opening the page, the owner sees a freeze notice
+  before entering a recipient key if writes have not stopped. Each decision
+  verifies the live account, Workspace membership and app scope again.
+  Consumption checks the ownership epoch, storage root and frozen generation
+  before and after the one-use decision. Loss of a required check denies the
+  transfer. A lost download may need a fresh review.
+- The staging composition with a Hosted service uses its
+  `readStateExportSession` binding. The external OIDC route never falls back to
+  that service, a bearer token or a caller-supplied account.
+
+See [staging registration and rollback](platform-worker-deploy.md#staging-state-export).
+No part of the export procedure changes a deployment or enables the production route.
 
 ## Include the applied configuration
 

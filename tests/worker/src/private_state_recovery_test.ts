@@ -172,8 +172,8 @@ test("owner export binds membership and login to the persisted app owner and rej
   let grant: typeof consent | undefined = consent;
   let opens = 0;
   let allowRelease = true;
-  const run = () => exportOwnedState({
-    request: new Request("https://synthetic.invalid/account/state-export"),
+  const run = (signal?: AbortSignal) => exportOwnedState({
+    request: new Request("https://synthetic.invalid/account/state-export", { signal }),
     approvalRef: approval.approvalRef, selectedTargetId,
     readCurrentConsent: async () => grant,
     release: async value => allowRelease && !!grant && stableStringify(value) === stableStringify(grant),
@@ -197,10 +197,13 @@ test("owner export binds membership and login to the persisted app owner and rej
   const recipient = new Decrypter();
   recipient.addIdentity(identity);
   expect(await recipient.decrypt(await run())).toEqual(STATE);
+  const aborted = new AbortController();
+  const original = Bucket.prototype.get.bind(f.bucket);
+  get.mockImplementationOnce(async key => { aborted.abort(); return original(key); });
+  await expect(run(aborted.signal)).rejects.toThrow("private_state_export_refused");
   allowRelease = false;
   await deny();
   allowRelease = true;
-  const original = Bucket.prototype.get.bind(f.bucket);
   get.mockImplementationOnce(async key => { live = null; return original(key); });
   await deny();
   live = session;

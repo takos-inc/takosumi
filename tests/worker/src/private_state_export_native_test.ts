@@ -15,6 +15,9 @@ import { StateArtifactCrypto } from "../../../worker/src/state_crypto.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import type { D1Database, R2Bucket } from "../../../worker/src/bindings.ts";
 import type { PrivateStateExportApproval } from "../../../worker/src/private-state-export.ts";
+import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
+import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../accounts/service/src/d1-migrations.ts";
+import { issueSyntheticExportRpCookie, syntheticExportOidc } from "../../helpers/deploy-control/synthetic_export_oidc.ts";
 
 // Finish each response before sending more form requests over the same
 // Miniflare connection. These actions include single-use grants and
@@ -26,6 +29,8 @@ async function readStatus(response: { status: number; arrayBuffer(): Promise<Arr
 
 const entry = join(import.meta.dir, "private-export-fixture.ts");
 const fixture = `
+const fixtureOidc = ${JSON.stringify(syntheticExportOidc)};
+let grantCurrent = true;
 import { composePrivateWorkspaceTransfer, workspaceTransferObjectName } from "../../../worker/src/private-workspace-transfer.ts";
 export const Coordinator = composePrivateWorkspaceTransfer(env => ({
   sourceId: "source-test", database: env.DB, transfers: env.TRANSFERS,
@@ -49,6 +54,10 @@ export const Transfer = composePrivateStateExportWorker(env => createPrivateR2St
 }));
 export default { async fetch(request, env) {
   const url = new URL(request.url);
+  if (url.pathname === "/fixture/revoke-export-grant" && env.EXTERNAL_EXPORT === "true") {
+    grantCurrent = false;
+    return new Response(null, { status: 204 });
+  }
   if (url.pathname.startsWith("/operation/")) {
     const name = await workspaceTransferObjectName("source-test", url.searchParams.has("wrong") ? "other" : env.APPROVAL.workspaceId);
     const transfer = env.TRANSFERS.get(env.TRANSFERS.idFromName(name));
@@ -59,18 +68,31 @@ export default { async fetch(request, env) {
     if (req.headers.get("cookie") !== "synthetic=fixture") return null;
     return { accountId: "owner", workspaceId, capsuleId, sessionProof: "sha256:" + "e".repeat(64), expiresAt: Date.now() + 600000 };
   } };
-  return await platform.fetch(request, { ...env, TAKOSUMI_ENVIRONMENT: "staging", HOSTED: sessions, TAKOSUMI_CONTROL_DB: env.DB,
-    TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
-    TAKOSUMI_SHARED_AUTH_ORIGIN: "https://fixture.invalid", R2_STATE: env.STATE,
-    STATE_EXPORT_LIMITER: { limit: async () => ({ success: true }) } }) ?? new Response(null,{ status:404 });
+  const common = { ...env, TAKOSUMI_CONTROL_DB: env.DB, TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed",
+    TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account", R2_STATE: env.STATE,
+    STATE_EXPORT_LIMITER: { limit: async () => ({ success: true }) } };
+  const selected = env.EXTERNAL_EXPORT === "true" ? { ...common, TAKOSUMI_ENVIRONMENT: "production",
+    TAKOSUMI_SHARED_AUTH_ORIGIN: fixtureOidc.origin, TAKOSUMI_SHARED_AUTH_ISSUER: fixtureOidc.issuer,
+    TAKOSUMI_SHARED_AUTH_CLIENT_ID: fixtureOidc.clientId,
+    TAKOSUMI_SHARED_AUTH_CLIENT_SECRET: fixtureOidc.clientSecret,
+    TAKOSUMI_SHARED_AUTH_SESSION_SECRET: fixtureOidc.sessionSecret,
+    TAKOSUMI_ACCOUNTS_ISSUER: fixtureOidc.issuer, TAKOSUMI_ACCOUNTS_DB: env.ACCOUNTS_DB,
+    TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_STATE_EXPORT_EXTERNAL_OIDC_ENABLED: "true",
+    TAKOSUMI_FEDERATED_ASSERTION_ISSUER: { isHostedGrantCurrent: async ({ subject, sid }) =>
+      grantCurrent && subject === fixtureOidc.subject && sid === fixtureOidc.sid } }
+    : { ...common, TAKOSUMI_ENVIRONMENT: "staging", HOSTED: sessions,
+      TAKOSUMI_SHARED_AUTH_ORIGIN: "https://fixture.invalid" };
+  return await platform.fetch(request, selected) ?? new Response(null,{ status:404 });
 } };
 `;
 const caller = `
 export default { async fetch(request, env) {
-  if (new URL(request.url).pathname.startsWith("/operation/")) return env.PAGE.fetch(request);
+  if (new URL(request.url).pathname.startsWith("/operation/") ||
+      new URL(request.url).pathname === "/fixture/revoke-export-grant") return env.PAGE.fetch(request);
   if (["/account/state-export", "/.well-known/takosumi"].includes(new URL(request.url).pathname)) {
     const url = new URL(request.url);
-    return env.PAGE.fetch(new Request("https://fixture.invalid" + url.pathname + url.search, request));
+    const origin = env.EXTERNAL_EXPORT === "true" ? "https://app.takosumi.com" : "https://fixture.invalid";
+    return env.PAGE.fetch(new Request(origin + url.pathname + url.search, request));
   }
   if (new URL(request.url).pathname === "/http") return env.TRANSFER.fetch(request);
   try {
@@ -81,7 +103,8 @@ export default { async fetch(request, env) {
 
 const schema = closedD1Template("state-export", async directory => {
   const runtime = await isolatedD1Runtime({ modules: true, script: "export default {fetch(){return new Response(null)}}",
-    compatibilityDate: "2026-06-01", d1Databases: { DB: "export-test" }, d1Persist: join(directory, "d1") });
+    compatibilityDate: "2026-06-01", d1Databases: { DB: "export-test", ACCOUNTS_DB: "export-accounts" },
+    d1Persist: join(directory, "d1") });
   await withD1Cleanup(async () => {
     const db = await runtime.getD1Database("DB") as unknown as D1Database;
     await ensureD1OpenTofuLedgerSchema(db);
@@ -90,6 +113,10 @@ const schema = closedD1Template("state-export", async directory => {
       environment: "transfer-test", databaseRole: "in_place", releasePolicy: "in_place",
     }, "2026-12-01T00:00:00.000Z");
     await releaseControlD1MaintenanceFence(db, fence, "2026-12-01T00:01:00.000Z");
+    const accountsDb = await runtime.getD1Database("ACCOUNTS_DB") as unknown as D1Database;
+    for (const migration of (await loadD1AccountsMigrationCatalog()).migrations) {
+      await applyD1AccountsMigrationBatch(accountsDb, migration, 1_000 + migration.version);
+    }
   }, () => runtime.dispose());
 });
 afterAll(() => schema.close());
@@ -105,7 +132,10 @@ const script = await (async () => {
   return built.outputs[0]!.text();
 })().catch(async error => { await schema.close(); throw error; });
 
-async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDestination, bundle?: AppliedFiles) {
+async function transfer(bytes: Uint8Array, browser: boolean | "external" = false, verify?: VerifyDestination, bundle?: AppliedFiles) {
+  const external = browser === "external";
+  const sessionCookie = external ? (await issueSyntheticExportRpCookie()).sessionCookie : "synthetic=fixture";
+  const browserOrigin = external ? syntheticExportOidc.origin : "https://fixture.invalid";
   const identity = await generateIdentity();
   const key = "synthetic-native-state-export-fixture-key-0123456789abcdef";
   const sealed = await StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: key }).seal(bytes);
@@ -124,12 +154,14 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     durableObjectsPersist: join(seed.directory, "objects"), workers: [
     { name: "caller", compatibilityDate: "2026-06-01",
       modules: [{ type: "ESModule", path: "caller.mjs", contents: caller }],
+      bindings: { EXTERNAL_EXPORT: external ? "true" : "false" },
       serviceBindings: { PAGE: "owner", TRANSFER: { name: "owner", entrypoint: "Transfer" } } },
     { name: "owner", compatibilityDate: "2026-06-01", compatibilityFlags: ["nodejs_compat"],
       modules: [{ type: "ESModule", path: "export-native.mjs", contents: script }],
-      d1Databases: { DB: "export-test" }, r2Buckets: ["STATE", "R2_ARTIFACTS"],
+      d1Databases: { DB: "export-test", ACCOUNTS_DB: "export-accounts" }, r2Buckets: ["STATE", "R2_ARTIFACTS"],
       durableObjects: { STATE_EXPORT_REVIEWS: "StateExportReviewObject", TRANSFERS: "Coordinator" },
-      bindings: { TAKOSUMI_STATE_EXPORT_TARGET: "synthetic", TAKOSUMI_SECRET_STORE_PASSPHRASE: key, APPROVAL: approval } },
+      bindings: { TAKOSUMI_STATE_EXPORT_TARGET: "synthetic", TAKOSUMI_SECRET_STORE_PASSPHRASE: key,
+        EXTERNAL_EXPORT: external ? "true" : "false", APPROVAL: approval } },
   ] }, "database-and-bucket").catch(async error => { await seed.close(); throw error; });
   try {
     const database = await runtime.getD1Database("DB", "owner") as unknown as D1Database;
@@ -139,8 +171,17 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     const storageRoot = (await store.getCapsuleStorageRoot(capsuleId))!;
     if (browser) {
       const owners = new D1AppOwnershipStore(database, store);
-      expect(await owners.initializeOwnershipIfMissing({ ownerAccountId: "owner", ownershipEpoch: 0, managementEpoch: 0,
+      expect(await owners.initializeOwnershipIfMissing({ ownerAccountId: external ? syntheticExportOidc.subject : "owner",
+        ownershipEpoch: 0, managementEpoch: 0,
         managementState: "active", capsuleId, storageRoot })).toBeTrue();
+      if (external) {
+        const accountsDb = await runtime.getD1Database("ACCOUNTS_DB", "owner") as unknown as D1Database;
+        const accounts = new D1AccountsStore(accountsDb, { schemaMode: "predeployed" });
+        await accounts.saveAccount({ subject: syntheticExportOidc.subject, createdAt: Date.now(), updatedAt: Date.now() });
+        await store.putWorkspaceMember({ id: "wsm_export", workspaceId, accountId: syntheticExportOidc.subject,
+          status: "active", roles: ["viewer"], createdAt: seeded.workspace.createdAt,
+          updatedAt: seeded.workspace.updatedAt });
+      }
     }
     const stateRef = new ObjectKeyArtifactReferenceAllocator().allocate({ kind: "state", workspaceId,
       subject: { kind: "capsule", id: capsuleId }, environment, generation: 1, storageRoot });
@@ -194,9 +235,24 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     const request = () => runtime.dispatchFetch("https://fixture.invalid/");
     expect(await readStatus(await request())).toBe(403);
     if (browser) {
-      const original = await runtime.dispatchFetch("https://fixture.invalid/account/state-export?workspaceId=" + workspaceId +
+      if (external) {
+        const url = browserOrigin + "/account/state-export?workspaceId=" + workspaceId + "&capsuleId=" + capsuleId;
+        expect(await readStatus(await runtime.dispatchFetch(url))).toBe(403);
+        expect(await readStatus(await runtime.dispatchFetch(url, {
+          headers: { "sec-fetch-site": "cross-site", cookie: sessionCookie },
+        }))).toBe(403);
+        const active = await runtime.dispatchFetch(url, { headers: { cookie: sessionCookie } });
+        expect(active.status).toBe(409);
+        const body = await active.text();
+        expect(body).toContain("Before you export State");
+        expect(body).toContain(`href="/apps/${encodeURIComponent(capsuleId)}#version"`);
+        expect(body).not.toContain('href=""');
+        expect(body).not.toContain("Recipient age public key");
+        expect(body).not.toContain(sessionCookie);
+      }
+      const original = await runtime.dispatchFetch(browserOrigin + "/account/state-export?workspaceId=" + workspaceId +
         "&capsuleId=" + capsuleId, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded",
-          origin: "https://fixture.invalid", "sec-fetch-site": "same-origin", cookie: "synthetic=fixture" },
+          origin: browserOrigin, "sec-fetch-site": "same-origin", cookie: sessionCookie },
         body: "action=review&recipient=" + approval.ageRecipient });
       expect(await readStatus(original)).toBe(409);
       expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("active");
@@ -207,17 +263,20 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     expect((await decide("freeze"))?.status).toBe("frozen");
     expect(await readStatus(await runtime.dispatchFetch("https://fixture.invalid/http"))).toBe(404);
     if (browser) {
-      const origin = "https://fixture.invalid";
+      const origin = browserOrigin;
       const address = origin + "/account/state-export?workspaceId=" + workspaceId + "&capsuleId=" + capsuleId;
       // A cross-site rejection returns before the service binding reads the
       // form. Do not put that Miniflare socket back into the client's pool.
       const post = (body: string, site = "same-origin", from = origin) => runtime.dispatchFetch(address, { method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", origin: from, "sec-fetch-site": site,
           ...(site !== "same-origin" || from !== origin ? { connection: "close" } : {}),
-          cookie: "synthetic=fixture", "accept-language": "ja" }, body });
+          cookie: sessionCookie, "accept-language": "ja" }, body });
       const discovery = await runtime.dispatchFetch(origin + "/.well-known/takosumi?include=capabilities");
-      expect((await discovery.json() as { capabilities: { extensions: string[] } }).capabilities.extensions).toContain("takosumi.state-export.v1");
-      const initial = await runtime.dispatchFetch(address);
+      const details = await discovery.json() as { capabilities: { extensions: string[] },
+        endpoints: { extensions: Record<string, string> } };
+      expect(details.capabilities.extensions).toContain("takosumi.state-export.v1");
+      expect(details.endpoints.extensions["takosumi.state-export.v1"]).toBe(origin + "/account/state-export");
+      const initial = await runtime.dispatchFetch(address, external ? { headers: { cookie: sessionCookie } } : {});
       expect(initial.status).toBe(200);
       expect(initial.headers.get("cache-control")).toContain("no-store");
       expect(initial.headers.get("referrer-policy")).toBe("same-origin");
@@ -242,6 +301,7 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
         expect(text).not.toContain(sealed.contentDigest);
         expect(text).not.toContain(stateRef);
         expect(text).not.toContain("sha256:");
+        if (external) expect(text).not.toContain(sessionCookie);
         return /name="ref" value="([a-f0-9-]+)"/u.exec(text)![1]!;
       };
       const first = await requestReview();
@@ -261,6 +321,18 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
       expect(download.headers.get("content-disposition")).toContain(bundle ? "opentofu.zip.age" : "terraform.tfstate.age");
       const encryptedExport = new Uint8Array(await download.arrayBuffer());
       expect(await readStatus(await post("action=download&ref=" + second))).toBe(403);
+      if (external) {
+        const third = await requestReview();
+        expect(await readStatus(await post("action=approve&ref=" + third))).toBe(200);
+        const membership = await store.readWorkspaceMembership(workspaceId, syntheticExportOidc.subject);
+        expect(membership?.member.status).toBe("active");
+        await store.putWorkspaceMember({ ...membership!.member, status: "suspended" });
+        expect(await readStatus(await post("action=download&ref=" + third))).toBe(403);
+        await store.putWorkspaceMember(membership!.member);
+        expect(await readStatus(await post("action=resume"))).toBe(200);
+        expect(await readStatus(await runtime.dispatchFetch(origin + "/fixture/revoke-export-grant"))).toBe(204);
+        expect(await readStatus(await post("action=download&ref=" + third))).toBe(403);
+      }
       expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("frozen");
       const recipient = new Decrypter();
       recipient.addIdentity(identity);
@@ -320,6 +392,12 @@ test("owner reviews, cancels and downloads an encrypted State through the browse
   const bytes = new TextEncoder().encode(JSON.stringify({ version: 4, lineage: "synthetic", serial: 1, outputs: {}, resources: [] }));
   expect(await transfer(bytes, true)).toEqual(bytes);
 });
+
+test("external RP owner reviews, approves and downloads encrypted State; revoked issuer grant blocks another download", async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ version: 4, lineage: "synthetic-external-rp", serial: 1,
+    outputs: {}, resources: [] }));
+  expect(await transfer(bytes, "external")).toEqual(bytes);
+}, 20_000);
 
 test("workerd transfers a frozen Apply from native D1/R2 to the approved age identity", async () => {
   if (process.env.TAKOSUMI_TEST_STOCK_TOFU === "1") return verifyStockTransfer(bytes => transfer(bytes));
