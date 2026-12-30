@@ -38,8 +38,10 @@ export async function verifyStateExportReviewReadback(
   if (!object(data) || data.product !== "takosumi" || !object(data.capabilities) ||
     !Array.isArray(data.capabilities.extensions) ||
     data.capabilities.extensions.filter(value => value === token).length !== Number(enabled) ||
-    !object(data.endpoints) || !object(data.endpoints.extensions) ||
-    (enabled ? data.endpoints.extensions[token] !== origin + path : Object.hasOwn(data.endpoints.extensions, token))) {
+    !object(data.endpoints)) throw invalidRead();
+  // Discovery omits the map when there are no extension endpoints.
+  const extensions = data.endpoints.extensions === undefined ? {} : data.endpoints.extensions;
+  if (!object(extensions) || (enabled ? extensions[token] !== origin + path : Object.hasOwn(extensions, token))) {
     throw invalidRead();
   }
   const anonymous = await read(path + "?workspaceId=readback&capsuleId=readback", enabled ? 403 : 404);

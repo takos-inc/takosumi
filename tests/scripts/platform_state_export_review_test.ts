@@ -13,10 +13,11 @@ test("staging State export discovery, anonymous rejection and serving version mu
   const token = "takosumi.state-export.v1";
   const path = "/account/state-export";
   for (const enabled of [false, true]) {
-    for (const changed of ["", "capability", "endpoint", "status", "cache", "version", "wrong-worker"]) {
+    for (const changed of ["", "capability", "endpoint", "status", "cache", "version", "wrong-worker", "omitted", "invalid"]) {
       const shown = changed === "capability" ? !enabled : enabled;
       const status = changed === "status" ? 200 : enabled ? 403 : 404;
-      const extensions = changed === "endpoint" ? { [token]: "https://other.invalid/" } :
+      const extensions = changed === "omitted" ? undefined : changed === "invalid" ? null :
+        changed === "endpoint" ? { [token]: "https://other.invalid/" } :
         enabled ? { [token]: origin + path } : {};
       const calls: string[] = [];
       const result = verifyStateExportReviewReadback(version, enabled, {}, async (url, init) => {
@@ -30,7 +31,7 @@ test("staging State export discovery, anonymous rejection and serving version mu
         return discovery ? Response.json({ product: "takosumi", endpoints: { extensions },
           capabilities: { extensions: shown ? [token] : [] } }, { headers }) : new Response(null, { headers, status });
       });
-      if (changed) await expect(result).rejects.toThrow("public_readback_invalid");
+      if (changed && (enabled || changed !== "omitted")) await expect(result).rejects.toThrow("public_readback_invalid");
       else {
         await result;
         expect(calls).toEqual([origin + "/.well-known/takosumi?include=capabilities",
