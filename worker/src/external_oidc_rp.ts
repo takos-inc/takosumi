@@ -252,7 +252,7 @@ export async function handleExternalOidcRoute(
       vary: "Accept, Sec-Fetch-Site, Sec-Fetch-Mode, Origin",
     });
     headers.append("set-cookie", formatSetCookie(EXTERNAL_OIDC_TX_COOKIE, sealedTx, Math.floor(TX_TTL_MS / 1000)));
-    // The dashboard holds a Web Lock and fetches with redirect: "error".
+    // The dashboard holds a Web Lock and refuses HTTP redirects during fetch.
     // A redirect here makes it start a second transaction via /sign-in.
     // Negotiate only the response format. The client never gets the verifier.
     const origin = request.headers.get("origin");

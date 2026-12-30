@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, request, test } from "@playwright/test";
 import { validateExpectedWorkerVersionId } from "../../../scripts/dashboard-browser-e2e/live-inputs.ts";
 
@@ -103,7 +106,29 @@ export function assertSharedStagingAuthorize(value: unknown): void {
 export function registerSharedStagingSignedOutCase(mode: string): void {
   if (mode !== "public-live" || process.env.TAKOSUMI_E2E_SHARED_STAGING_SIGNED_OUT_PROFILE !== "1") return;
   // Apply only to the dedicated one-test run. OAuth URLs must stay out of traces.
-  test.use({ trace: "off", screenshot: "off" });
+  test.use({
+    trace: "off",
+    screenshot: "off",
+    launchOptions: async ({ launchOptions }, use) => {
+      if (process.platform !== "linux") return use(launchOptions);
+      // An empty cookie jar alone can still expose a host client-certificate
+      // picker. This public probe must not use an operator's browser identity.
+      const home = await mkdtemp(join(tmpdir(), "takosumi-signed-out-"));
+      try {
+        const env: Record<string, string> = {};
+        for (const key of ["PATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH", "FONTCONFIG_PATH", "FONTCONFIG_FILE"]) {
+          const value = process.env[key];
+          if (value !== undefined) env[key] = value;
+        }
+        await use({ ...launchOptions, env: {
+          ...env, HOME: home,
+          XDG_CONFIG_HOME: join(home, "config"), XDG_CACHE_HOME: join(home, "cache"),
+        } });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  });
   test.describe("shared staging identity", () => {
 
     test("shared staging signed-out public OIDC handoff", async ({ browser }) => {
@@ -166,8 +191,8 @@ export function registerSharedStagingSignedOutCase(mode: string): void {
       expect((jwksBody.keys as unknown[]).length).toBeGreaterThan(0);
 
       // A Playwright API re-fetch omits Chromium's Fetch Metadata. Only the SPA's
-      // exact redirect:error login fetch goes out natively. We verify its reply
-      // before locally fulfilling the issuer navigation, including on races.
+      // exact redirect:error login fetch goes out natively. Match its reply
+      // against the issuer navigation, which always terminates locally.
       const context = await browser.newContext({
         baseURL: APP_ORIGIN, serviceWorkers: "block", storageState: { cookies: [], origins: [] },
       });
@@ -185,7 +210,7 @@ export function registerSharedStagingSignedOutCase(mode: string): void {
         ]);
         let starts = 0, navigations = 0, checkedSession = false;
         let loginReply: Promise<string | undefined> | undefined;
-        let accepted: string | undefined;
+        let navigated: string | undefined;
         await context.routeWebSocket("**/*", async (socket) => {
           failures.push("unexpected socket");
           await socket.close();
@@ -205,11 +230,12 @@ export function registerSharedStagingSignedOutCase(mode: string): void {
             return route.fulfill({ status: 200, contentType: "application/javascript", body: "" });
           }
           if (url.origin === ISSUER_ORIGIN && url.pathname === "/oauth/authorize") {
-            const destination = await loginReply;
             if (!outgoing.isNavigationRequest() || outgoing.frame() !== page.mainFrame() ||
-              !destination || url.href !== destination || ++navigations !== 1) return reject("issuer handoff mismatch");
-            accepted = destination;
-            return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Local handoff stop</title>" });
+              !loginReply || ++navigations !== 1) return reject("issuer handoff mismatch");
+            // A local 204 retains the app document so Chromium can still
+            // return its JSON login response for the exact URL comparison.
+            navigated = url.href;
+            return route.fulfill({ status: 204 });
           }
           if (url.origin !== APP_ORIGIN) return reject("unexpected origin");
           if (url.href === loginUrl) {
@@ -217,7 +243,7 @@ export function registerSharedStagingSignedOutCase(mode: string): void {
               outgoing.headers().accept !== "application/vnd.takosumi.hosted-browser-login+json") {
               return reject("unexpected login start");
             }
-            loginReply = outgoing.response().then(async (reply) => {
+            loginReply = page.waitForResponse((reply) => reply.request() === outgoing).then(async (reply) => {
               if (!reply || reply.status() !== 200 || reply.url() !== loginUrl) throw new Error();
               const h = reply.headers();
               if (h.location !== undefined || h["x-takosumi-version-id"] !== appVersion ||
@@ -252,9 +278,11 @@ export function registerSharedStagingSignedOutCase(mode: string): void {
         });
         const response = await page.goto(INSTALL_PATH, { waitUntil: "domcontentloaded" });
         expect(response?.status()).toBe(200);
-        await expect.poll(() => failures.length > 0 || (!!accepted && page.url() === accepted),
+        await expect.poll(() => failures.length > 0 || (!!navigated && page.url() === APP_ORIGIN + RETURN_PATH),
           { timeout: 30_000 }).toBe(true);
+        const target = await loginReply;
         expect(failures).toEqual([]);
+        expect(!!target && target === navigated, "the SPA must navigate to the exact issued destination").toBe(true);
         expect(checkedSession).toBe(true);
         expect(starts).toBe(1);
         expect(navigations).toBe(1);

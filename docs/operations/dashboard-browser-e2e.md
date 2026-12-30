@@ -129,8 +129,11 @@ requires the two exact staging origins and immutable Version UUIDs, and uses
 fresh cookie-free request contexts. It fetches only allowlisted app documents,
 the signed-out dashboard session and issuer discovery/JWKS. A fresh Chromium
 page loads the real install link. It permits only the required app GETs and
-intercepts the issuer authorization navigation with a local response. Edge
-telemetry is fulfilled locally. Redirects, writes, an unexpected sign-in page,
+intercepts the issuer authorization navigation with a local 204. This keeps
+the original document available while the browser checks the JSON response.
+On Linux the probe launches with a temporary home to avoid selecting an
+operator's client certificate. The probe discards that home on exit.
+Edge telemetry is fulfilled locally. Redirects, writes, an unexpected sign-in page,
 wrong destinations or Version headers, unexpected login JSON, OAuth
 client/callback/scope/PKCE changes, or a changed install return path fail the
 case. It checks that the SPA starts exactly one JSON login from the canonical
