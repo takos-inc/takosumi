@@ -155,7 +155,7 @@ export function assertServingStateExportReviewClass(namedHandlers: readonly unkn
 }
 
 /** Compare the immutable provider responses as well as the config.
- * Deployment history cannot be reversed by removing the new namespace. */
+ * Disabling export must preserve the v10 migration and its namespace. */
 export function assertStateExportReviewVersionTransition(
   before: unknown, next: unknown, transition: ReviewTransition,
 ): void {
