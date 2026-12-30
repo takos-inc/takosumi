@@ -110,6 +110,9 @@ export function checkDashboardRouteAssets(
   for (const entry of ["ShellLayout", "AppListView", "RunView", "InstallView"]) {
     checkImports(js(entry), ["hosted-browser-login-"]);
   }
+  // ShellLayout speculatively loads the profile. If this pulls in the
+  // account route, its own loader cannot observe a failed preload and retry.
+  checkImports(js("ProfileSection"), ["AccountView-"]);
   const install = js("InstallView");
   const page = js("AppInstallPage");
   for (const entry of [install, page]) checkImports(entry, installDeferred);

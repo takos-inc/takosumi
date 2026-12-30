@@ -43,7 +43,6 @@ import {
 } from "../lib/run-quota.ts";
 import RunnerSettings from "../components/RunnerSettings.tsx";
 import CustomerComputePolicySettings from "../components/CustomerComputePolicySettings.tsx";
-import { ACCOUNT_SECTIONS, preloadAccountSection } from "../AccountView.tsx";
 
 // A shared issuer owns sign-in settings. Keep local password and passkey
 // controls out of the shared account page and off unrelated subroutes.
@@ -125,10 +124,17 @@ function contributionHref(href: string): string {
   return `${href}${separator}workspaceId=${encodeURIComponent(workspaceId)}`;
 }
 
+// The shell preloads this section before the account route may have started.
+// Importing the route here would also start its script outside routeModule.
+type ProfileLink = keyof typeof ACCOUNT_LINK_ICONS;
+
 export default function ProfileSection(props: {
   readonly session: SessionRecord;
+  readonly links: readonly { id: ProfileLink; href: string; labelKey: MessageKey }[];
+  readonly preloadSection: (id: ProfileLink) => void;
   readonly children?: JSX.Element;
 }) {
+  const preloadAccountSection = (id: ProfileLink) => props.preloadSection(id);
   const nav = useNavigate();
   let profileSectionRef: HTMLElement | undefined;
   let installTargetRowRef: HTMLDivElement | undefined;
@@ -345,9 +351,9 @@ export default function ProfileSection(props: {
 
       {props.children ?? (
         <nav class="tg-settings-group" aria-label={t("account.sectionsLabel")}>
-          <For each={ACCOUNT_SECTIONS.filter((item) => item.id !== "me")}>
+          <For each={props.links}>
             {(item) => {
-              const Icon = ACCOUNT_LINK_ICONS[item.id as keyof typeof ACCOUNT_LINK_ICONS];
+              const Icon = ACCOUNT_LINK_ICONS[item.id];
               return (
                 <A
                   href={item.href}

@@ -31,7 +31,9 @@ describe("AccountView", () => {
     expect(source).toContain('class="tg-settings-back"');
     expect(source).toContain('href="/account"');
     expect(profile).toContain('<nav class="tg-settings-group"');
-    expect(source).toContain("<ProfileSection session={props.session} />");
+    expect(source).toMatch(/<ProfileSection\s+session=\{props\.session\}\s+links=\{profileLinks\}\s+preloadSection=\{preloadAccountSection\}/u);
+    expect(profile).toContain("<For each={props.links}>");
+    expect(profile).not.toContain("../AccountView.tsx");
     expect(source).not.toContain("ConnectionsTab");
     expect(source).not.toContain("/account/connections");
     expect(source).toContain("<BillingTab actionTarget={billingActions()} />");
