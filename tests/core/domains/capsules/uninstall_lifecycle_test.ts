@@ -586,6 +586,12 @@ const nativeUninstallTemplate = closedD1Template("uninstall-native", async (dire
     activeNativeHandles.delete(handle);
   }
 });
+// Migrate and close the empty baseline before the first ownership race.
+// Each case still opens its own copy and must pass the same live D1 checks.
+beforeAll(async () => {
+  const initial = await nativeUninstallTemplate.open();
+  await initial.close();
+}, 30_000);
 afterAll(() => nativeUninstallTemplate.close());
 
 async function openNativeUninstallStore() {

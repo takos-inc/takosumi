@@ -209,8 +209,11 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     if (browser) {
       const origin = "https://fixture.invalid";
       const address = origin + "/account/state-export?workspaceId=" + workspaceId + "&capsuleId=" + capsuleId;
+      // A cross-site rejection returns before the service binding reads the
+      // form. Do not put that Miniflare socket back into the client's pool.
       const post = (body: string, site = "same-origin", from = origin) => runtime.dispatchFetch(address, { method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", origin: from, "sec-fetch-site": site,
+          ...(site !== "same-origin" || from !== origin ? { connection: "close" } : {}),
           cookie: "synthetic=fixture", "accept-language": "ja" }, body });
       const discovery = await runtime.dispatchFetch(origin + "/.well-known/takosumi?include=capabilities");
       expect((await discovery.json() as { capabilities: { extensions: string[] } }).capabilities.extensions).toContain("takosumi.state-export.v1");
