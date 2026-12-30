@@ -134,10 +134,14 @@ function safeChargeAmount(value: unknown): value is string {
   return Number(value) > 0;
 }
 
-function safeReply(value: unknown, requested: WebBillingCommand, accountOrigin: string, checkoutOrigin: string): boolean {
+function safeReply(value: unknown, requested: WebBillingCommand, accountOrigin: string, checkoutOrigin: string, expectedSandbox: boolean): boolean {
   if (!object(value)) return false;
-  if (value.kind === "state") return requested.kind === "state" && keys(value, ["kind", "plan"]) && safePlan(value.plan);
-  if (value.kind === "quote") return requested.kind === "quote" && keys(value, ["kind", "quote"]) && safeQuote(value.quote);
+  if (value.kind === "state") return requested.kind === "state" && keys(value, ["kind", "plan"]) && safePlan(value.plan) &&
+    object(value.plan) && value.plan.sandbox === expectedSandbox;
+  if (value.kind === "quote") return requested.kind === "quote" && keys(value, ["kind", "quote"]) && safeQuote(value.quote) &&
+    object(value.quote) && value.quote.maximumMicros === requested.maximumMicros &&
+    Array.isArray(value.quote.services) && value.quote.services.length === requested.services.length &&
+    value.quote.services.every((name: unknown, index: number) => name === requested.services[index]);
   if (value.kind === "cap-review") return requested.kind === value.kind &&
     keys(value, ["kind", "review", "previousMaximumMicros", "maximumMicros", "periodEnd"]) &&
     opaque(value.review) && positiveCents(value.previousMaximumMicros) &&
@@ -245,7 +249,8 @@ export async function handlePlatformWebBillingRequest(
     if (response.status !== 200) return fail(503, "billing_unavailable");
     const maxReplyBytes = parsed.kind === "quote" || parsed.kind === "state" ? 131_072 : parsed.kind === "resume-options" ? 65_536 : 16_384;
     const reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(response, request.signal, maxReplyBytes)));
-    if (!safeReply(reply, parsed, expectedAccount, checkoutOrigin)) return fail(503, "billing_unavailable");
+    const expectedSandbox = env.TAKOSUMI_ENVIRONMENT === "staging";
+    if (!safeReply(reply, parsed, expectedAccount, checkoutOrigin, expectedSandbox)) return fail(503, "billing_unavailable");
     if (billingMode === "usage") {
       if (reply.kind !== "state") return fail(503, "billing_unavailable");
       const plan = reply.plan;

@@ -5,6 +5,7 @@ import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
 import type { SharedAuthIdentity } from "../../../worker/src/shared_auth_rpc.ts";
 
 const origin = "https://app-staging.takosumi.com";
+const productionOrigin = "https://app.takosumi.com";
 const path = origin + WEB_BILLING_PATH;
 const id = "550e8400-e29b-41d4-a716-446655440000";
 const identity: SharedAuthIdentity = { kind: "authenticated", accountId: "tsub_current", sid: "grant_current" };
@@ -14,14 +15,17 @@ const plan = {
   projected: "0", periodEnd: null, active: { management: false, runtime: false },
   available: ["management", "runtime"], hasPaymentMethod: false, canRegisterPayment: true, cancelReviews: {},
 };
-function fixture() {
+function fixture(environment: "staging" | "production" = "staging") {
   const calls: unknown[] = [];
   const authCalls: number[] = [];
+  const requestOrigin = environment === "staging" ? origin : productionOrigin;
+  const accountOrigin = environment === "staging" ? "https://account-staging.takoserver.com" : "https://account.takoserver.com";
   const env = {
-    TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
-    TAKOSUMI_SHARED_AUTH_ORIGIN: origin, TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth-staging.takos.jp",
+    TAKOSUMI_ENVIRONMENT: environment, TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+    TAKOSUMI_SHARED_AUTH_ORIGIN: requestOrigin,
+    TAKOSUMI_SHARED_AUTH_ISSUER: environment === "staging" ? "https://auth-staging.takos.jp" : "https://auth.takos.jp",
     TAKOSUMI_SHARED_AUTH_CLIENT_SECRET: "fixture", TAKOSUMI_SHARED_AUTH_SESSION_SECRET: "x".repeat(32),
-    TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: "https://account-staging.takoserver.com",
+    TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: accountOrigin,
     TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN: "https://checkout.stripe.com",
     TAKOSUMI_CONTROL_WRITE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     TAKOSUMI_WEB_BILLING: { webBilling: async (input: unknown) => {
@@ -30,12 +34,12 @@ function fixture() {
     } },
   } as unknown as CloudflareWorkerEnv;
   const authenticate = async () => { authCalls.push(1); return identity; };
-  const get = (headers: Record<string, string> = {}) => new Request(path, { headers: {
+  const get = (headers: Record<string, string> = {}) => new Request(requestOrigin + WEB_BILLING_PATH, { headers: {
     cookie: "__Host-takosumi_rp_session=opaque", "sec-fetch-site": "same-origin",
     "x-takosumi-billing": "1", ...headers,
   } });
-  const post = (body: unknown, headers: Record<string, string> = {}) => new Request(path, {
-    method: "POST", headers: { cookie: "__Host-takosumi_rp_session=opaque", origin,
+  const post = (body: unknown, headers: Record<string, string> = {}) => new Request(requestOrigin + WEB_BILLING_PATH, {
+    method: "POST", headers: { cookie: "__Host-takosumi_rp_session=opaque", origin: requestOrigin,
       "sec-fetch-site": "same-origin", "x-takosumi-billing": "1", "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
@@ -49,6 +53,33 @@ test("current browser session projects only subject, sid and exact state command
   expect(response?.headers.get("cache-control")).toBe("no-store");
   expect(await response?.json()).toEqual({ kind: "state", plan: { ...plan, checkoutOrigin: "https://checkout.stripe.com" } });
   expect(f.calls).toEqual([{ v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "state" } }]);
+});
+
+test("staging and production bind billing state sandbox to their configured RP and billing binding", async () => {
+  for (const environment of ["staging", "production"] as const) {
+    const f = fixture(environment);
+    const expectedSandbox = environment === "staging";
+    const goodPlan = { ...plan, sandbox: expectedSandbox };
+    const goodEnv = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () =>
+      Response.json({ kind: "state", plan: goodPlan }, { headers: { "cache-control": "no-store" } }) } };
+    expect((await handlePlatformWebBillingRequest(f.get(), goodEnv, f.authenticate)).status).toBe(200);
+
+    const wrongSandboxEnv = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () =>
+      Response.json({ kind: "state", plan: { ...goodPlan, sandbox: !expectedSandbox } }, { headers: { "cache-control": "no-store" } }) } };
+    expect((await handlePlatformWebBillingRequest(f.get(), wrongSandboxEnv, f.authenticate)).status).toBe(503);
+    const mobileUsage = f.get({ "x-takosumi-billing": "usage", "user-agent": "Android WebView" });
+    expect((await handlePlatformWebBillingRequest(mobileUsage, wrongSandboxEnv, f.authenticate)).status).toBe(503);
+
+    const badConfigs = [
+      { ...f.env, TAKOSUMI_SHARED_AUTH_ISSUER: environment === "staging" ? "https://auth.tak.jp" : "https://auth-staging.takos.jp" },
+      { ...f.env, TAKOSUMI_SHARED_AUTH_ORIGIN: environment === "staging" ? productionOrigin : origin },
+      { ...f.env, TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: environment === "staging" ? "https://account.takoserver.com" : "https://account-staging.takoserver.com" },
+      { ...f.env, TAKOSUMI_WEB_BILLING: undefined },
+    ];
+    for (const bad of badConfigs) {
+      expect((await handlePlatformWebBillingRequest(f.get(), bad as CloudflareWorkerEnv, f.authenticate)).status).toBe(404);
+    }
+  }
 });
 
 test("usage mode returns only the restricted statement fields for the current same-origin browser session", async () => {
@@ -323,6 +354,26 @@ test("bounded Stripe fragment and a full offer quote survive the safe projection
   const quoted = await handlePlatformWebBillingRequest(f.post({ kind: "quote", requestId: id, services: ["management", "runtime"], maximumMicros: 12_000_000 }), quotes, f.authenticate);
   expect(quoted?.status).toBe(200);
   expect(await quoted?.json()).toEqual(quote);
+});
+
+test("quote replies must echo the exact requested services and agreed maximum", async () => {
+  const f = fixture();
+  const requested = { kind: "quote", requestId: id, services: ["management"], maximumMicros: 12_000_000 } as const;
+  const quote = { orderId: id, review: "review", expiresAt: "2026-12-29T04:00:00Z",
+    services: ["management"], maximumMicros: 12_000_000, baseMicros: 2_000_000,
+    thresholdMicros: 10_000_000, cardMinimumMicros: 0, basePaid: false, priceVersion: "v1",
+    rates: [{ service: "management", label: "実行時間", unit: "1分", amount: "0.55" }] };
+  const run = (value: unknown) => handlePlatformWebBillingRequest(f.post(requested), {
+    ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json(value, { headers: { "cache-control": "no-store" } }) },
+  }, f.authenticate);
+  expect((await run({ kind: "quote", quote })).status).toBe(200);
+  for (const bad of [
+    { ...quote, maximumMicros: 12_010_000 },
+    { ...quote, services: ["runtime"] },
+    { ...quote, services: ["management", "runtime"] },
+    { ...quote, services: ["runtime", "management"] },
+    { ...quote, services: ["management"], unexpected: true },
+  ]) expect((await run({ kind: "quote", quote: bad })).status).toBe(503);
 });
 
 test("resume choices require a handoff only when choices exist", async () => {
