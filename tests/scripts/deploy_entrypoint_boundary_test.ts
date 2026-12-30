@@ -36,6 +36,19 @@ process.stdout.write = (...args) => {
     };
     expect(contract.surfaces).toEqual([
       expect.objectContaining({
+        surface: "takosumi-platform-staging-state-export-review",
+        target: "cloudflare-worker:takosumi-staging",
+        lineage: "integration",
+        triggers: ["irreversible", "authority"],
+        obligations: expect.objectContaining({
+          "pre-mutation-proof": expect.any(String),
+          "independent-review": expect.any(String),
+          "post-conditions": expect.stringContaining("Registration keeps export disabled"),
+          reversal: expect.any(String),
+          "failure-handling": expect.any(String),
+        }),
+      }),
+      expect.objectContaining({
         surface: "takosumi-platform-staging-topology",
         target: "cloudflare-worker:takosumi-staging",
         lineage: "integration",

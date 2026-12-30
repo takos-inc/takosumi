@@ -22,6 +22,8 @@
 //   bun run deploy -- takosumi-platform-staging-topology plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
 //   bun run deploy -- takosumi-platform-staging-topology apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --confirmation <sha256:hex> --reviewer operator:<name>
 //   To reconcile a known staging upload, supply --resume-version <uuid> --resume-tag <tag> to both topology plan and apply.
+//   bun run deploy -- takosumi-platform-staging-state-export-review <plan|apply> --config <absolute> --previous-config <absolute> --predecessor <uuid> --issuer-version <uuid> --dashboard-digest <sha256> [--confirmation <sha256> --reviewer <reviewer>]
+//   Registration adds the inert v10 namespace through one direct deployment. Enable and disable are separate reviewed changes.
 //   bun run deploy -- takosumi-platform plan ...
 //   bun run deploy -- takosumi-platform-staging restore ...
 //   bun run deploy -- takosumi-platform restore ...
@@ -79,6 +81,12 @@ const PLATFORM_STAGING_CODE = {
 
 const PLATFORM_STAGING_TOPOLOGY = {
   surface: "takosumi-platform-staging-topology",
+  environment: "staging",
+  target: "cloudflare-worker:takosumi-staging",
+};
+
+const PLATFORM_STAGING_STATE_EXPORT_REVIEW = {
+  surface: "takosumi-platform-staging-state-export-review",
   environment: "staging",
   target: "cloudflare-worker:takosumi-staging",
 };
@@ -197,6 +205,20 @@ const platformContract = ({ surface, target, environment }) => ({
 const CONTRACT = {
   kind: "takos.deploy-contract@v2",
   surfaces: [
+    {
+      surface: PLATFORM_STAGING_STATE_EXPORT_REVIEW.surface,
+      target: PLATFORM_STAGING_STATE_EXPORT_REVIEW.target,
+      lineage: "integration",
+      triggers: ["irreversible", "authority"],
+      obligations: {
+        provenance: "Both plans and writes require the already deployed source, prior config and reproducible Worker and dashboard bytes.",
+        "pre-mutation-proof": "Check the exact serving predecessor, newest upload, issuer grant handler, secret names, routes, trigger and immutable bindings. Register only the v10 SQLite review namespace, limiter and export target with access off. Later transitions can only change the opt-in.",
+        "independent-review": "Apply requires a reviewer and the matching plan confirmation for this action, predecessor and source.",
+        "post-conditions": "Verify the single direct deployment, class migration, identities, unchanged secrets, public responses and issuer. Registration keeps export disabled.",
+        reversal: "Disable export through a separately reviewed change on the same v10 class. Retain the namespace, existing data and migration history.",
+        "failure-handling": "An unknown outcome requires deployment and class readback before forward repair. Never repeat a write automatically.",
+      },
+    },
     {
       surface: PLATFORM_STAGING_TOPOLOGY.surface,
       target: PLATFORM_STAGING_TOPOLOGY.target,
@@ -948,6 +970,12 @@ if (
 if (selected === PLATFORM_STAGING_TOPOLOGY.surface) {
   const { runPlatformStageTopologyRelease } = await import("./platform-worker-release.ts");
   await runPlatformStageTopologyRelease(process.argv.slice(3));
+  process.exit(0);
+}
+
+if (selected === PLATFORM_STAGING_STATE_EXPORT_REVIEW.surface) {
+  const { runPlatformStateExportReviewRelease } = await import("./platform-worker-release.ts");
+  await runPlatformStateExportReviewRelease(process.argv.slice(3));
   process.exit(0);
 }
 

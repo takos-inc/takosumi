@@ -77,6 +77,7 @@ import {
   assertStageTopologyProtectedBindings,
   assertStageTopologyTarget,
 } from "./platform-stage-topology.ts";
+import { assertServingStateExportReviewClass, assertStateExportReviewConfigTransition, assertStateExportReviewVersionTransition, verifyStateExportReviewReadback } from "./platform-state-export-review.ts";
 
 export {
   injectPlatformSourcePaths,
@@ -2153,6 +2154,7 @@ export type PlatformWorkerCodeRuntime = Readonly<{
   ) => Promise<void>;
   loginStartReadback?: (versionId: string, predecessorVersionId?: string) => Promise<void>;
   apiKeyIssuerReadback?: (versionId: string) => Promise<void>;
+  stateExportReadbackFetch?: (url: string, init: RequestInit) => Promise<Response>;
   nonce?: () => string;
 }>;
 
@@ -2367,6 +2369,190 @@ export async function runPlatformStageTopologyRelease(
     projection.dispose();
     if (output) rmSync(output, { recursive: true, force: true });
     if (secondOutput) rmSync(secondOutput, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Register the SQLite review class with export disabled. Cloudflare only
+ * applies the migration on a direct deployment. Later changes on this
+ * surface can toggle the opt-in and cannot remove the durable class.
+ */
+export async function runPlatformStateExportReviewRelease(
+  argv: readonly string[], runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  const [action, configKey, configPath, previousKey, previousPath, versionKey, predecessor,
+    issuerKey, issuer, dashboardKey, expectedDashboard, confirmationKey, approved, reviewerKey, reviewer] = argv;
+  const apply = action === "apply";
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+  if ((!apply && action !== "plan") || argv.length !== (apply ? 15 : 11) ||
+    configKey !== "--config" || !configPath || !isAbsolute(configPath) ||
+    previousKey !== "--previous-config" || !previousPath || !isAbsolute(previousPath) || configPath === previousPath ||
+    versionKey !== "--predecessor" || !predecessor || !uuid.test(predecessor) ||
+    issuerKey !== "--issuer-version" || !issuer || !uuid.test(issuer) ||
+    dashboardKey !== "--dashboard-digest" || !expectedDashboard || !SHA256.test(expectedDashboard) ||
+    (apply && (confirmationKey !== "--confirmation" || !approved || !SHA256.test(approved) ||
+      reviewerKey !== "--reviewer" || !reviewer || !/^(?:operator|agent):[A-Za-z0-9._@-]{3,128}$/u.test(reviewer)))) {
+    throw new Error("platform_state_export_review_arguments_invalid");
+  }
+  const root = runtime.repositoryRoot ?? ROOT;
+  const command = runtime.command ?? requiredCommand;
+  const nextBytes = readStablePhysicalBytes(configPath, "platform_state_export_review_config_invalid");
+  const previousBytes = readStablePhysicalBytes(previousPath, "platform_state_export_review_previous_invalid");
+  const nextSource = new TextDecoder("utf-8", { fatal: true }).decode(nextBytes);
+  const previousSource = new TextDecoder("utf-8", { fatal: true }).decode(previousBytes);
+  assertConfigTargetsSource(nextSource, "staging");
+  assertConfigTargetsSource(previousSource, "staging");
+  const transition = assertStateExportReviewConfigTransition(nextSource, previousSource);
+  const pin = readPlatformReleaseSourcePin(configPath);
+  const assertSource = () => {
+    if (runtime.assertSelectedSource) runtime.assertSelectedSource(configPath);
+    else {
+      assertPinnedSourceRoot(pin);
+      if (!cleanStagingCodeSource(root, configPath, digest(nextBytes))) {
+        throw new Error("platform_state_export_review_source_drift");
+      }
+    }
+    if (!platformWorkerCodeEqual(pin, readPlatformReleaseSourcePin(configPath)) ||
+      !platformWorkerCodeEqual(pin, readPlatformReleaseSourcePin(previousPath))) {
+      throw new Error("platform_state_export_review_source_drift");
+    }
+    assertPlatformWorkerCodeInputUnchanged(configPath, nextBytes);
+    assertPlatformWorkerCodeInputUnchanged(previousPath, previousBytes);
+  };
+  assertSource();
+  const projection = createPlatformDryRunConfig(nextSource, configPath, root);
+  let finalConfig: PlatformDryRunConfig | undefined;
+  let scratch: string | undefined;
+  let mutationStarted = false;
+  let deployedVersionId: string | undefined;
+  let releaseTag: string | undefined;
+  try {
+    const { workerName, hostedService } = platformTargetForEnvironment("staging");
+    const issuerPath = "/workers/scripts/" + AUTH_STAGING_WORKER + "/versions/" + issuer;
+    const nativeRead = runtime.nativeRead ?? await platformWorkerCodeNativeReader(
+      projection.path, platformContainerAccountIdFromConfig(projection.path), workerName, command,
+      "state-export-review", issuerPath,
+    );
+    const guard = async (expected?: string) => {
+      const deployments = (await nativeRead(apiKeyIssuerDeployments)).result;
+      if (!record(deployments) || !Array.isArray(deployments.deployments) ||
+        !record(deployments.deployments[0]) ||
+        parseServingVersion(JSON.stringify(deployments.deployments[0])) !== issuer ||
+        !hasFederatedAssertionHandler((await nativeRead(issuerPath)).result, issuer)) {
+        throw new Error("platform_state_export_review_issuer_changed");
+      }
+      assertPinnedPlatformActivationUploadHistory(
+        (await nativeRead(pinnedPlatformActivationVersions)).result, predecessor, expected,
+        "platform_state_export_review_history_changed",
+      );
+      if (await readServingVersion(projection.path, command) !== (expected ?? predecessor)) {
+        throw new Error("platform_state_export_review_predecessor_changed");
+      }
+    };
+    await guard();
+    const previousVersion = await readPlatformWorkerCodeVersion(projection.path, predecessor, command);
+    const parsed = JSON.parse(previousVersion) as unknown;
+    if (!record(parsed) || parsed.id !== predecessor) throw new Error("platform_state_export_review_predecessor_changed");
+    const secrets = await readSecretNames(projection.path, command);
+    const topology = await readPlatformWorkerCodeTopology(previousSource, workerName, nativeRead);
+    const prior = assertPlatformWorkerCodeVersionMatchesConfig(
+      previousVersion, previousSource, hostedService, secrets, { allowPriorPins: true },
+    );
+    assertServingStateExportReviewClass(prior.namedHandlers);
+    await (runtime.runScopedGate ?? (() => runPlatformWorkerCodeGate(command, root)))();
+    const dashboard = await (runtime.buildDashboard ?? ((selected) =>
+      buildPlatformDashboardOnce(selected, command, root)))("staging");
+    if (dashboard.digest !== expectedDashboard) throw new Error("platform_state_export_review_assets_changed");
+    scratch = createGlobalTransientDirectory("takosumi-export-registration-");
+    const assets = join(scratch, "dashboard");
+    copyExactAssetTree(resolve(root, "dashboard/dist"), assets, dashboard);
+    const firstDir = join(scratch, "first");
+    const finalDir = join(scratch, "final");
+    const first = await buildDryRunSeal(projection.path, firstDir, false, command, root);
+    const firstEntry = platformWorkerCodeEntrypoint(first, firstDir);
+    const pins = executionEvidencePinsForSource(nextSource,
+      readStablePhysicalBytes(firstEntry, "platform_state_export_review_bundle_invalid"));
+    if (!pins) throw new Error("platform_state_export_review_execution_evidence_missing");
+    // Code and dashboard must already be serving. This change must not
+    // introduce a new execution image or alter an unrelated binding.
+    assertPlatformWorkerCodeVersionMatchesConfig(previousVersion,
+      injectPlatformExecutionEvidencePins(previousSource, pins), hostedService, secrets);
+    const finalSource = injectPlatformExecutionEvidencePins(nextSource, pins);
+    finalConfig = createPlatformDryRunConfigForPaths(finalSource, configPath,
+      resolve(root, "deploy/platform/entry-worker.ts"), assets);
+    const final = await buildDryRunSeal(finalConfig.path, finalDir, false, command, root);
+    const entry = platformWorkerCodeEntrypoint(final, finalDir);
+    const entryDigest = digest(readStablePhysicalBytes(entry, "platform_state_export_review_bundle_invalid"));
+    if (entryDigest !== pins.controllerArtifactDigest || !samePlatformWorkerUpload(first, final, finalSource)) {
+      throw new Error("platform_state_export_review_bundle_not_reproducible");
+    }
+    const identities = {
+      kind: "takosumi.platform-state-export-review@v1", sourceCommit: pin.commit,
+      sourceAuthoritySha256: platformReleaseSourceAuthorityDigest(pin), transition: transition.action,
+      configSha256: digest(nextBytes), previousConfigSha256: digest(previousBytes),
+      predecessorVersionId: predecessor, issuerVersionId: issuer, entryDigest, dashboardDigest: dashboard.digest,
+      predecessorSha256: digest(new TextEncoder().encode(previousVersion)),
+      secretNamesSha256: digest(new TextEncoder().encode(JSON.stringify(secrets))),
+      topologySha256: digest(new TextEncoder().encode(JSON.stringify(topology))),
+    };
+    const confirmation = digest(new TextEncoder().encode(JSON.stringify(identities)));
+    if (apply && approved !== confirmation) throw new Error("platform_state_export_review_approval_mismatch");
+    const verifyEnvironment = async (source: string, version?: string) => {
+      if (!platformWorkerCodeEqual(topology, await readPlatformWorkerCodeTopology(source, workerName, nativeRead)) ||
+        !platformWorkerCodeEqual(secrets, await readSecretNames(projection.path, command))) {
+        throw new Error("platform_state_export_review_environment_changed");
+      }
+      await guard(version);
+      assertSource();
+      projection.assertUnchanged();
+      finalConfig!.assertUnchanged();
+      if (dashboardAssetTreeSeal(assets).digest !== dashboard.digest || dashboardAssetTreeSeal(finalDir).digest !== final.digest) {
+        throw new Error("platform_state_export_review_build_drift");
+      }
+    };
+    if (previousVersion !== await readPlatformWorkerCodeVersion(projection.path, predecessor, command)) {
+      throw new Error("platform_state_export_review_predecessor_changed");
+    }
+    await verifyEnvironment(previousSource);
+    if (!apply) {
+      process.stdout.write(JSON.stringify({ ...identities, status: "planned", mutation: false,
+        activationAuthorized: false, confirmation }) + "\n");
+      return;
+    }
+    releaseTag = "tks-export-" + confirmation.slice(7, 55);
+    const message = "takosumi-state-export " + transition.action + " " + confirmation;
+    mutationStarted = true;
+    const publication = await command([WRANGLER, "deploy", entry, "--no-bundle", "--config", finalConfig.path,
+      "--tag", releaseTag, "--message", message, "--strict"], undefined, root);
+    if (publication.exitCode !== 0) throw new Error("platform_state_export_publication_failed");
+    deployedVersionId = parseDeployedVersion(publication.stdout + "\n" + publication.stderr);
+    if (deployedVersionId === predecessor) throw new Error("platform_state_export_review_version_unchanged");
+    await waitForExactServingVersion(finalConfig.path, deployedVersionId, predecessor, command, {
+      delays: [1_000, 2_000, 4_000, 8_000, 15_000], wait: runtime.waitForServingVersionRetry,
+    });
+    const deployed = await readPlatformWorkerCodeVersionWithRetry(finalConfig.path, deployedVersionId, command,
+      runtime.waitForVersionViewRetry ?? Bun.sleep);
+    assertPublishedVersion(deployed.source, hostedService, deployedVersionId, releaseTag, message);
+    assertPlatformWorkerCodeVersionMatchesConfig(deployed.source, finalSource, hostedService, secrets);
+    assertStateExportReviewVersionTransition(parsed, JSON.parse(deployed.source), transition);
+    await verifyEnvironment(nextSource, deployedVersionId);
+    await readPlatformWorkerCodePublicEndpoints("staging", deployedVersionId, true, runtime,
+      configExpectsHostedExtensions(nextSource), predecessor);
+    await verifyStateExportReviewReadback(deployedVersionId, transition.action === "enable",
+      platformReadbackHeaders("staging"), runtime.stateExportReadbackFetch);
+    await guard(deployedVersionId);
+    process.stdout.write(JSON.stringify({ ...identities, status: "ready", mutation: true, reviewer,
+      releaseTag, deployedVersionId, confirmation, migrationTag: "v10", enabled: transition.action === "enable" }) + "\n");
+  } catch (failure) {
+    if (!mutationStarted) throw failure;
+    process.stdout.write(JSON.stringify({ kind: "takosumi.platform-state-export-review@v1", status: "incomplete",
+      releaseTag, deployedVersionId, predecessorVersionId: predecessor, transition: transition.action,
+      recovery: "Check the serving deployment and v10 class before forward repair. Never delete the namespace or repeat a write on an unknown outcome." }) + "\n");
+    throw new Error("platform_state_export_review_incomplete", { cause: failure });
+  } finally {
+    finalConfig?.dispose();
+    projection.dispose();
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -8812,7 +8998,7 @@ async function platformWorkerCodeNativeReader(
   accountId: string,
   workerName: string,
   command: PlatformReleaseCommand,
-  activation?: PinnedPlatformActivation["kind"] | InstallLimitsActivation["kind"] | HandlerTransition["kind"],
+  activation?: PinnedPlatformActivation["kind"] | InstallLimitsActivation["kind"] | HandlerTransition["kind"] | "state-export-review",
   issuerVersionPath?: string,
   computeVersion?: string,
   customerAuthorityVersion?: string,
@@ -8832,7 +9018,7 @@ async function platformWorkerCodeNativeReader(
 /** Keep the operator and offline transports on the same exact provider paths. */
 export function platformWorkerCodeReadPaths(
   workerName: string,
-  activation?: PinnedPlatformActivation["kind"] | InstallLimitsActivation["kind"] | HandlerTransition["kind"],
+  activation?: PinnedPlatformActivation["kind"] | InstallLimitsActivation["kind"] | HandlerTransition["kind"] | "state-export-review",
   issuerVersionPath?: string,
   computeVersion?: string,
   customerAuthorityVersion?: string,
@@ -8845,6 +9031,18 @@ export function platformWorkerCodeReadPaths(
     `/workers/scripts/${encoded}/schedules`,
     `/workers/domains?service=${encoded}&environment=production`,
   ]);
+  if (activation === "state-export-review") {
+    const prefix = "/workers/scripts/" + AUTH_STAGING_WORKER + "/versions/";
+    if (workerName !== platformTargetForEnvironment("staging").workerName ||
+      !issuerVersionPath?.startsWith(prefix) ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(issuerVersionPath.slice(prefix.length))) {
+      throw new Error("platform_state_export_review_issuer_path_invalid");
+    }
+    paths.add(issuerVersionPath);
+    paths.add(apiKeyIssuerDeployments);
+    paths.add(pinnedPlatformActivationVersions);
+    return paths;
+  }
   if (activation === "web-billing") {
     const prefix = `/workers/scripts/${webBillingService.service}/versions/`;
     if (workerName !== platformTargetForEnvironment("staging").workerName ||

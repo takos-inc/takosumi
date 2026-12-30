@@ -383,6 +383,52 @@ serving state. Keep it beside the original release receipt to preserve the
 source and mutation history. The Runner verifier still requires its own ready
 release evidence.
 
+### Staging State export
+
+The `takosumi-platform-staging-state-export-review` action only targets the shared
+staging Web Worker with external OIDC. Deploy the reviewed Web code through the
+routine code path first. Use two operator-private physical configs with matching
+source pins for the serving commit, the exact serving Web and issuer version IDs
+and the dashboard digest from the reviewed release. Check the [owner export
+procedure](local-state-export.md#browser-export-from-a-frozen-workspace) first.
+
+1. Register with export disabled. The v9 configuration gains exactly one
+   `new_sqlite_classes` entry for `StateExportReviewObject` at v10, its
+   `STATE_EXPORT_REVIEWS` binding, a fresh account-wide rate-limit namespace
+   for `STATE_EXPORT_LIMITER` (10 requests per 60 seconds), a verified
+   `TAKOSUMI_STATE_EXPORT_TARGET` label and
+   `TAKOSUMI_STATE_EXPORT_EXTERNAL_OIDC_ENABLED = "false"`. Preserve every
+   previous migration, limit, credential, image, service, route and script.
+2. Run the following plan with the operator's absolute paths and version IDs.
+   Keep the private output with the config and source digests that it covers.
+
+```bash
+bun run deploy -- takosumi-platform-staging-state-export-review plan \
+  --config "$NEXT" --previous-config "$PREVIOUS" --predecessor "$WEB_VERSION" \
+  --issuer-version "$AUTH_VERSION" --dashboard-digest "$DASHBOARD_DIGEST"
+```
+
+3. Have an independent reviewer verify the actual proposed change, predecessor,
+   deployment history, target, issuer, namespace, source and build digests and
+   forward-repair route. After authorization, change `plan` to `apply` and append
+   `--confirmation "$CONFIRMATION" --reviewer "$REVIEWER"` from this plan and
+   review. The action uses one direct deploy for the migration. It checks the
+   serving v10 version, unchanged unrelated bindings, login and discovery.
+   Registration must leave the extension absent and anonymous requests at 404.
+4. To enable, obtain a new plan and review against the registered configuration
+   and serving version. The only change is the flag from `"false"` to `"true"`.
+   Verify the advertised same-origin endpoint, anonymous 403 response, and the
+   current owner's workflow on a dedicated frozen fixture. The public checks
+   never freeze a Workspace or request a real user's data.
+
+Keep v10 and the namespace on every following deployment. To disable, plan and
+review the inverse flag change against the actual serving config. If the result
+is incomplete, read the serving version, migration tag, binding identities and
+public state before taking any action. Never retry an unknown write or roll
+back to a config that drops the namespace. If a migration landed without a
+usable deployment, repair forward from the observed state with independent
+review. There is no automatic fallback to another identity service.
+
 ### Add the missing shared-login admission bindings in staging
 
 Shared-account login requires both `HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER`

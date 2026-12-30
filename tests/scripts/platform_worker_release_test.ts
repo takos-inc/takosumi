@@ -39,6 +39,7 @@ import {
   runPlatformWorkerApiKeyActivation,
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
+  runPlatformStateExportReviewRelease,
   runPlatformWorkspaceDirectoryRelease,
   runPlatformNextHandlersRelease,
   runPlatformRunnerReaderRelease,
@@ -109,6 +110,209 @@ test("Cloudflare Access credentials accompany only fixed staging readbacks", asy
     }, variables);
     expect(seen).toEqual([`${origin}/`, `${origin}/.well-known/takosumi`]);
   }
+});
+
+function stateExportRegistrationFixture() {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-export-release-"));
+  const config = join(directory, "wrangler.next.toml");
+  const previousConfig = join(directory, "wrangler.previous.toml");
+  const assets = join(directory, "dashboard/dist");
+  mkdirSync(assets, { recursive: true });
+  writeFileSync(join(assets, "index.html"), "staging export fixture");
+  const extraLimiters = ["REVIEW_GLOBAL", "REVIEW_IP"].map((name, index) =>
+    `[[ratelimits]]\nname = "${name}"\nnamespace_id = "202611140${index + 3}"\n[ratelimits.simple]\nlimit = 10\nperiod = 60\n`).join("");
+  const previous = customerRunnerAccountFixture().target
+    .replace("[vars]\n", `[vars]\nTAKOSUMI_ACCOUNTS_ISSUER = "https://auth-staging.takos.jp"\n` +
+      `TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE = "predeployed"\nTAKOSUMI_CONTROL_D1_SCHEMA_MODE = "predeployed"\n`)
+    + extraLimiters;
+  const next = previous.replace("[vars]\n", `[vars]\nTAKOSUMI_STATE_EXPORT_TARGET = "fixture-export"\n` +
+    `TAKOSUMI_STATE_EXPORT_EXTERNAL_OIDC_ENABLED = "false"\n`)
+    + `[[durable_objects.bindings]]\nname = "STATE_EXPORT_REVIEWS"\nclass_name = "StateExportReviewObject"\n` +
+      `[[ratelimits]]\nname = "STATE_EXPORT_LIMITER"\nnamespace_id = "2026111405"\n` +
+      `[ratelimits.simple]\nlimit = 10\nperiod = 60\n` +
+      `[[migrations]]\ntag = "v10"\nnew_sqlite_classes = ["StateExportReviewObject"]\n`;
+  writeFileSync(config, next, { mode: 0o600 });
+  writeFileSync(previousConfig, previous, { mode: 0o600 });
+  const pin = { kind: "takosumi.platform-release-source@v1", repository: "https://github.com/example/takosumi.git",
+    commit: "f".repeat(40) };
+  for (const path of [config, previousConfig]) {
+    writeFileSync(path.replace(/\.toml$/u, ".source.json"), JSON.stringify(pin), { mode: 0o600 });
+  }
+  const artifact = `sha256:${Bun.CryptoHasher.hash("sha256", CODE_BUNDLE, "hex")}`;
+  const executor = executionHostFixture().reviewedImage.split("@")[1]!;
+  const pins = { controllerArtifactDigest: artifact as `sha256:${string}`,
+    runnerArtifactDigest: artifact as `sha256:${string}`, executorArtifactDigest: executor as `sha256:${string}` };
+  const version = (source: string, id: string) => {
+    const value = JSON.parse(codeVersionSource(injectPlatformExecutionEvidencePins(source, pins), id,
+      { tag: "predecessor", message: "predecessor" }));
+    value.resources.script_runtime.containers = [];
+    value.resources.script_runtime.migration_tag = id === CODE_PREDECESSOR_ID ? "v9" : "v10";
+    value.resources.script.named_handlers.push({ name: "StateExportReviewObject", handlers: ["class"] });
+    const configValue = Bun.TOML.parse(source) as Record<string, any>;
+    value.resources.bindings.push(...configValue.ratelimits.map((entry: any) => ({
+      name: entry.name, type: "ratelimit", namespace_id: entry.namespace_id, simple: entry.simple,
+    })));
+    return value;
+  };
+  const predecessor = version(previous, CODE_PREDECESSOR_ID);
+  const candidate = version(next, CODE_DEPLOYED_ID);
+  const baseNative = codeNativeRead(previous, { omitScriptContainers: true,
+    routes: [{ id: "a".repeat(32), pattern: "app-staging.takosumi.com", script: "takosumi-staging",
+      request_limit_fail_open: false }] });
+  const issuerVersion = STATUS_VERSION_ID;
+  let serving = CODE_PREDECESSOR_ID;
+  let writes = 0;
+  let dryRuns = 0;
+  let issuerReady = true;
+  let historyReady = true;
+  let candidateValid = true;
+  let nativeMigration = "v9";
+  const command: PlatformReleaseCommand = async argv => {
+    if (argv[1] === "deploy" && argv.includes("--dry-run")) {
+      dryRuns++;
+      writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "deploy" && argv.includes("--no-bundle")) {
+      writes++;
+      serving = CODE_DEPLOYED_ID;
+      nativeMigration = "v10";
+      candidate.annotations["workers/tag"] = argv[argv.indexOf("--tag") + 1];
+      candidate.annotations["workers/message"] = argv[argv.indexOf("--message") + 1];
+      return { exitCode: 0, stdout: `Current Version ID: ${CODE_DEPLOYED_ID}\n`, stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "view") return { exitCode: 0,
+      stdout: JSON.stringify(argv[3] === CODE_DEPLOYED_ID ? candidateValid ? candidate : {
+        ...candidate, resources: { ...candidate.resources, bindings: candidate.resources.bindings.filter(
+          (entry: { name: string }) => entry.name !== "STATE_EXPORT_REVIEWS") } } : predecessor), stderr: "" };
+    if (argv[1] === "deployments" && argv[2] === "status") return { exitCode: 0,
+      stdout: JSON.stringify({ versions: [{ version_id: serving, percentage: 100 }] }), stderr: "" };
+    if (argv[1] === "secret" && argv[2] === "list") return { exitCode: 0,
+      stdout: JSON.stringify(CODE_SECRETS.map(name => ({ name }))), stderr: "" };
+    throw new Error(`unexpected export fixture command ${argv.slice(1).join(" ")}`);
+  };
+  const runtime = {
+    repositoryRoot: directory, command, assertSelectedSource: () => {},
+    runScopedGate: async () => {}, buildDashboard: async () => dashboardAssetTreeSeal(assets),
+    publicReadback: async () => {}, loginStartReadback: async () => {},
+    stateExportReadbackFetch: async (url: string) => {
+      const headers = { "x-takosumi-version-id": CODE_DEPLOYED_ID, "cache-control": "private, no-store" };
+      return url.includes(".well-known") ? Response.json({ product: "takosumi", capabilities: { extensions: [] },
+        endpoints: { extensions: {} } }, { headers }) : new Response(null, { headers, status: 404 });
+    },
+    nativeRead: async (path: string) => {
+      if (path.endsWith(`/takosumi-auth-staging/versions/${issuerVersion}`)) return { result: {
+        id: issuerVersion, resources: { script: { named_handlers: [
+          { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] },
+          { name: "AccountsFederatedAssertion", handlers: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"] },
+        ] } },
+      }, resultInfo: null };
+      if (path.endsWith("/takosumi-auth-staging/deployments")) return { result: {
+        deployments: [{ versions: [{ version_id: issuerReady ? issuerVersion : CODE_PREDECESSOR_ID, percentage: 100 }] }],
+      }, resultInfo: null };
+      if (path.includes("versions?page=1&per_page=2")) return { result: { items: !historyReady
+        ? [{ id: CODE_DEPLOYED_ID, number: 9 }]
+        : writes === 0
+        ? [{ id: CODE_PREDECESSOR_ID, number: 9 }]
+        : [{ id: CODE_DEPLOYED_ID, number: 10 }, { id: CODE_PREDECESSOR_ID, number: 9 }] }, resultInfo: null };
+      if (path.endsWith("/subdomain")) return { result: { enabled: false, previews_enabled: false }, resultInfo: null };
+      const value = await baseNative(path);
+      if (path === "/workers/scripts") {
+        const result = structuredClone(value.result) as Record<string, unknown>[];
+        result[0]!.migration_tag = nativeMigration;
+        return { ...value, result };
+      }
+      return value;
+    },
+  };
+  const args = ["--config", config, "--previous-config", previousConfig,
+    "--predecessor", CODE_PREDECESSOR_ID, "--issuer-version", issuerVersion,
+    "--dashboard-digest", dashboardAssetTreeSeal(assets).digest];
+  return { directory, args, runtime, get writes() { return writes; }, get dryRuns() { return dryRuns; },
+    setIssuerReady: (value: boolean) => { issuerReady = value; },
+    setHistoryReady: (value: boolean) => { historyReady = value; },
+    setCandidateValid: (value: boolean) => { candidateValid = value; },
+    setServing: (value: string) => { serving = value; },
+  };
+}
+
+test("staging State export registration plans then performs one direct migration deploy", async () => {
+  const fixture = stateExportRegistrationFixture();
+  const lines: string[] = [];
+  const write = process.stdout.write;
+  const output = spyOn(process.stdout, "write").mockImplementation((...args) => {
+    if (typeof args[0] === "string" && args[0].startsWith('{"kind":"takosumi.platform-state-export-review@v1"')) {
+      lines.push(args[0]); return true;
+    }
+    return Reflect.apply(write, process.stdout, args);
+  });
+  try {
+    await runPlatformStateExportReviewRelease(["plan", ...fixture.args], fixture.runtime);
+    expect(fixture.writes).toBe(0);
+    const plan = JSON.parse(lines.at(-1)!);
+    expect(plan.status).toBe("planned");
+    await runPlatformStateExportReviewRelease(["apply", ...fixture.args,
+      "--confirmation", plan.confirmation, "--reviewer", "operator:fixture"], fixture.runtime);
+    expect(fixture.writes).toBe(1);
+    expect(fixture.dryRuns).toBe(4);
+    expect(JSON.parse(lines.at(-1)!).status).toBe("ready");
+  } finally { output.mockRestore(); rmSync(fixture.directory, { recursive: true, force: true }); }
+});
+
+test("State export direct deploy refuses changed approval, issuer, predecessor and history before any write", async () => {
+  const fixture = stateExportRegistrationFixture();
+  const lines: string[] = [];
+  const write = process.stdout.write;
+  const output = spyOn(process.stdout, "write").mockImplementation((...args) => {
+    if (typeof args[0] === "string" && args[0].startsWith('{"kind":"takosumi.platform-state-export-review@v1"')) {
+      lines.push(args[0]); return true;
+    }
+    return Reflect.apply(write, process.stdout, args);
+  });
+  try {
+    await runPlatformStateExportReviewRelease(["plan", ...fixture.args], fixture.runtime);
+    const approval = JSON.parse(lines.at(-1)!).confirmation as string;
+    const apply = (confirmation = approval) => runPlatformStateExportReviewRelease(["apply", ...fixture.args,
+      "--confirmation", confirmation, "--reviewer", "operator:fixture"], fixture.runtime);
+    await expect(apply(`sha256:${"0".repeat(64)}`)).rejects.toThrow("approval_mismatch");
+    expect(fixture.writes).toBe(0);
+    const pinPath = fixture.args[1]!.replace(/\.toml$/u, ".source.json");
+    const receipt = readFileSync(pinPath, "utf8");
+    writeFileSync(pinPath, receipt.replace("f".repeat(40), "e".repeat(40)), { mode: 0o600 });
+    await expect(apply()).rejects.toThrow("source_drift");
+    writeFileSync(pinPath, receipt, { mode: 0o600 });
+    fixture.setIssuerReady(false);
+    await expect(apply()).rejects.toThrow("issuer_changed");
+    fixture.setIssuerReady(true);
+    fixture.setHistoryReady(false);
+    await expect(apply()).rejects.toThrow("history_changed");
+    fixture.setHistoryReady(true);
+    fixture.setServing("55555555-5555-4555-8555-555555555555");
+    await expect(apply()).rejects.toThrow("predecessor_changed");
+    expect(fixture.writes).toBe(0);
+  } finally { output.mockRestore(); rmSync(fixture.directory, { recursive: true, force: true }); }
+});
+
+test("State export rejects a malformed direct-deploy outcome without retrying the irreversible write", async () => {
+  const fixture = stateExportRegistrationFixture();
+  const lines: string[] = [];
+  const write = process.stdout.write;
+  const output = spyOn(process.stdout, "write").mockImplementation((...args) => {
+    if (typeof args[0] === "string" && args[0].startsWith('{"kind":"takosumi.platform-state-export-review@v1"')) {
+      lines.push(args[0]); return true;
+    }
+    return Reflect.apply(write, process.stdout, args);
+  });
+  try {
+    await runPlatformStateExportReviewRelease(["plan", ...fixture.args], fixture.runtime);
+    const approval = JSON.parse(lines.at(-1)!).confirmation as string;
+    fixture.setCandidateValid(false);
+    await expect(runPlatformStateExportReviewRelease(["apply", ...fixture.args,
+      "--confirmation", approval, "--reviewer", "operator:fixture"], fixture.runtime))
+      .rejects.toThrow("platform_state_export_review_incomplete");
+    expect(fixture.writes).toBe(1);
+    expect(JSON.parse(lines.at(-1)!).status).toBe("incomplete");
+  } finally { output.mockRestore(); rmSync(fixture.directory, { recursive: true, force: true }); }
 });
 
 test("an incomplete staging Access credential is refused before any request", async () => {
