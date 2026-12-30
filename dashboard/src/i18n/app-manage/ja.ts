@@ -342,6 +342,7 @@ export const jaAppManage = {
   "app.version.pinReview": "内容を確認",
   "app.version.pinTitle": "バージョンを指定",
   "app.version.previousEmpty": "まだ前のバージョンはありません。",
+  "app.version.currentLoadFailed": "適用時の情報を読み込めませんでした。",
   "app.version.previousLoadFailed": "前のバージョンを読み込めませんでした。",
   "app.version.previousMore": "ほか {n} 件を表示",
   "app.version.previousTitle": "前のバージョンに戻す",

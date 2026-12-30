@@ -40,6 +40,8 @@ export default function AppVersionSection(props: {
   readonly exportState?: boolean;
   readonly currentStateVersion?: PublicStateVersion;
   readonly currentStateVersionId?: string;
+  readonly currentVersionFailed: boolean;
+  readonly onRetryCurrentVersion: () => void;
   readonly stateVersions: readonly PublicStateVersion[];
   readonly stateVersionsLoading: boolean;
   readonly stateVersionsFailed: boolean;
@@ -228,6 +230,17 @@ export default function AppVersionSection(props: {
               </dd>
             </div>
           )}
+        </Show>
+        <Show when={props.currentVersionFailed}>
+          <div data-testid="app-version-read-error">
+            <dt>{t("app.version.appliedAt")}</dt>
+            <dd>
+              <span role="status">{t("app.version.currentLoadFailed")}</span>{" "}
+              <Button variant="secondary" size="sm" type="button" onClick={props.onRetryCurrentVersion}>
+                {t("common.retry")}
+              </Button>
+            </dd>
+          </div>
         </Show>
         <Show when={props.currentStateVersion}>
           {(version) => (

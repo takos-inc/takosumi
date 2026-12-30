@@ -344,6 +344,7 @@ export const enAppManage: Record<keyof typeof jaAppManage, string> = {
   "app.version.pinReview": "Review",
   "app.version.pinTitle": "Choose a version",
   "app.version.previousEmpty": "No previous versions yet.",
+  "app.version.currentLoadFailed": "Couldn't load installation details.",
   "app.version.previousLoadFailed": "Couldn't load previous versions.",
   "app.version.previousMore": "Show {n} more",
   "app.version.previousTitle": "Go back to a previous version",

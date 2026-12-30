@@ -1084,6 +1084,73 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
     }
 
+    test("current version with a different workspace is hidden and retry restores export without writes", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.route(url => url.origin === resolvePortableOrigin() &&
+        url.pathname === "/.well-known/takosumi", route => route.fulfill({
+        json: createTakosumiWellKnownDocument({
+          origin: new URL(route.request().url()).origin, extensions: ["takosumi.state-export.v1"],
+        }, true),
+      }));
+      const current = {
+        id: "sv_custody_current", capsuleId: CAPSULE_ID, workspaceId: "ws_alpha", environment: "production",
+        generation: 2, createdByRunId: "run_custody_current", createdAt: "2026-11-21T00:00:00.000Z",
+      };
+      const writes: string[] = [];
+      let reads = 0;
+      let history = 0;
+      await page.route("**/api/v1/**", route => {
+        const req = route.request();
+        const path = new URL(req.url()).pathname;
+        if (req.method() !== "GET") writes.push(req.method());
+        if (path === `/api/v1/capsules/${CAPSULE_ID}`) return route.fulfill({ json: {
+          capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: current.id, currentStateGeneration: current.generation },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) {
+          history++;
+          const previous = { ...current, id: "sv_earlier", generation: 1, createdByRunId: "run_prev" };
+          return route.fulfill({ json: { stateVersions: history === 1
+            ? [current, { ...previous, capsuleId: "cap_other" }]
+            : [current, previous] } });
+        }
+        if (path !== `/api/v1/state-versions/${current.id}`) return route.fallback();
+        reads++;
+        if (reads === 1) return route.fulfill({ json: { stateVersion: { ...current, workspaceId: "ws_other" } } });
+        if (reads === 2) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+        return route.fulfill({ json: { stateVersion: current } });
+      });
+      await page.goto(`/apps/${CAPSULE_ID}#version`, { waitUntil: "domcontentloaded" });
+      const section = page.getByTestId("app-version");
+      const info = section.getByTestId("app-version-read-error");
+      await expect(section).toBeVisible();
+      await expect.poll(() => reads).toBe(1);
+      await expect(section.getByTestId("state-export")).toHaveCount(0);
+      await expect(info).toBeVisible();
+      const retry = info.getByRole("button", { name: "Retry" });
+      await retry.click();
+      await expect.poll(() => reads).toBe(2);
+      await expect(info).toBeVisible();
+      await expect(section.getByTestId("state-export")).toHaveCount(0);
+      await expectNoHorizontalOverflow(page, "Current version retry");
+      await retry.click();
+      await expect(section.getByTestId("state-export")).toHaveAttribute("href",
+        `/account/state-export?workspaceId=ws_alpha&capsuleId=${CAPSULE_ID}`);
+      await expect(info).toHaveCount(0);
+      expect([reads, history, writes]).toEqual([3, 0, []]);
+
+      await section.locator("summary").filter({ hasText: "Go back to a previous version" }).click();
+      await expect(section.getByText("Couldn't load previous versions.", { exact: true })).toBeVisible();
+      const rollback = section.getByRole("button", { name: "Go back to this version", exact: true });
+      await expect(rollback).toHaveCount(0);
+      await section.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(rollback).toBeEnabled();
+      await expect(section.getByTestId("state-export")).toHaveAttribute("href",
+        `/account/state-export?workspaceId=ws_alpha&capsuleId=${CAPSULE_ID}`);
+      expect([reads, history, writes]).toEqual([3, 2, []]);
+    });
+
     for (const stalled of [false, true]) test(stalled
       ? "previous versions share one deadline, hide a refused page and recover with reads only"
       : "previous versions can be retried after a service failure", async ({ page }) => {

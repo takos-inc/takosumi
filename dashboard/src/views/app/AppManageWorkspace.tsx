@@ -565,17 +565,40 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       });
     },
   );
-  const stateVersionList = () => stateVersions.error ? [] : settledValue(stateVersions) ?? [];
-  const [currentVersionFact] = createResource(
+  // Both the point read and the history feed the export link. Reject a
+  // mixed history as a whole so it cannot also supply a rollback target.
+  const versionBelongs = (version: PublicStateVersion) => {
+    const inst = capsule();
+    return Boolean(inst && version?.workspaceId && version.workspaceId === (inst.workspaceId ?? app()?.workspaceId) &&
+      version.capsuleId === inst.id && version.environment === inst.environment);
+  };
+  const stateVersionsFailed = createMemo(() => {
+    if (stateVersions.error) return true;
+    const versions = settledValue(stateVersions);
+    return versions !== undefined && (!Array.isArray(versions) || !versions.every(versionBelongs));
+  });
+  const stateVersionList = () => stateVersionsFailed() ? [] : settledValue(stateVersions) ?? [];
+  const [currentVersionFact, { refetch: refetchCurrentVersion }] = createResource<PublicStateVersion, string>(
     () => requestedSection() === "version" && !versionHistoryNeeded() ? capsule()?.currentStateVersionId : undefined,
-    (id) => getStateVersion(id, { ...props.reads.readOptions(capsuleId(), false), cache: "no-store" }),
+    (id, { refetching }) => {
+      const scope = props.reads.readOptions(capsuleId(), refetching !== false);
+      return getStateVersion(id, {
+        ...scope, cache: "no-store",
+        isCurrent: () => !disposed && scope.isCurrent() && capsule()?.currentStateVersionId === id && !versionHistoryNeeded(),
+      });
+    },
   );
   const currentStateVersion = createMemo(() => {
-    const inst = capsule();
-    const fact = readyOrUndefined(currentVersionFact);
-    return stateVersionList().find((version) => version.id === inst?.currentStateVersionId) ??
-      (fact?.id === inst?.currentStateVersionId && fact?.capsuleId === inst?.id ? fact : undefined);
+    const id = capsule()?.currentStateVersionId;
+    if (!id) return undefined;
+    const fact = stateVersionList().find((version) => version.id === id) ?? readyOrUndefined(currentVersionFact);
+    return fact?.id === id && versionBelongs(fact) ? fact : undefined;
   });
+  const retryCurrentVersion = () => {
+    if (!ownsPage() || activeSection() !== "version" || !capsule()?.currentStateVersionId ||
+      versionHistoryNeeded() || currentVersionFact.loading) return;
+    void Promise.resolve(refetchCurrentVersion()).catch(() => undefined);
+  };
 
   const [bindingSet, { refetch: refetchBindings }] = createResource(
     () => (managed() && (settingsVisited() || resourcesVisited()) ? capsuleId() : null),
@@ -3070,9 +3093,12 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   versionIncomplete={appViewIncomplete(view(), "version")}
                   currentStateVersion={currentStateVersion()}
                   currentStateVersionId={capsule()?.currentStateVersionId}
+                  currentVersionFailed={!versionHistoryNeeded() && !!capsule()?.currentStateVersionId &&
+                    resourceSettled(currentVersionFact) && !currentStateVersion()}
+                  onRetryCurrentVersion={retryCurrentVersion}
                   stateVersions={stateVersionList()}
                   stateVersionsLoading={stateVersions.state === "unresolved" || stateVersions.loading}
-                  stateVersionsFailed={Boolean(stateVersions.error)}
+                  stateVersionsFailed={stateVersionsFailed()}
                   onPreviousOpen={onPreviousVersionsOpen}
                   onShownVersions={setShownVersionIds}
                   onRetryStateVersions={() => {

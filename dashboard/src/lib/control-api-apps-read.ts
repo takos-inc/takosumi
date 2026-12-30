@@ -306,10 +306,16 @@ export async function getStateVersion(
   stateVersionId: string,
   scope: ControlReadScope = {},
 ): Promise<PublicStateVersion> {
-  const body = await controlFetch<{ stateVersion: PublicStateVersion }>(
-    `${BASE}/state-versions/${encodeURIComponent(stateVersionId)}`,
-    scope,
-  );
+  let responseStatus: number | undefined;
+  const body = await withControlDeadline("State version read", scope, (options) =>
+    controlFetch<{ stateVersion: PublicStateVersion }>(
+      `${BASE}/state-versions/${encodeURIComponent(stateVersionId)}`,
+      { ...options, onResponseStatus: (status) => { responseStatus = status; } },
+    )
+  ).catch((failure: unknown) => {
+    throwIfReadRetired(scope);
+    throw clientRejectionOnDeadline(responseStatus, failure) ?? failure;
+  });
   return body.stateVersion;
 }
 
