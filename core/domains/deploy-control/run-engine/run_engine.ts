@@ -15,7 +15,7 @@ import type { CommittedApplyReceiptCommand, CommittedApplyReceiptProbeCommand } 
  * source surfaces. Method bodies are moved byte-for-byte.
  */
 import { scheduledUninstallAuthorizationFailure, UNINSTALL_AUTHORIZATION_REASONS } from "../../capsules/uninstall_authorization.ts";
-import { hasValidDerivedTargetSeal, pendingRepositoryReAdoptionReceipt } from "../../capsules/repository_re_adoption.ts";
+import { pendingRepositoryReAdoptionReceipt } from "../../capsules/repository_re_adoption.ts";
 import { redactedInstallConfigVariableMapping } from "../../capsules/public_install_config.ts";
 import {
   planScopeSelectors,
@@ -71,9 +71,10 @@ import type {
   AppExecutionApproval,
   CapsuleCompatibilityReport,
   CapsuleProviderRequirement,
+  CapsuleRootModuleVariableDeclaration,
   CapsuleRootProviderRequirement,
 } from "takosumi-contract/capsules";
-import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
+import { normalizeCompatibilityReportModulePath, rootVariableRequiresProtection } from "takosumi-contract/capsules";
 import { appExecutionPlanRunId, assertAppExecutionApproval, runnerVisibleCapsule, runnerVisiblePlanRun } from "../app_execution_approval.ts";
 import {
   capsuleScopeRef,
@@ -123,9 +124,12 @@ import {
 } from "takosumi-policy";
 import {
   generateOpenTofuChildModuleRoot,
+  MODULE_SECRET_VARIABLE,
+  moduleSecretKeys,
   type RootProviderBinding,
   type RootProviderRequirement,
 } from "takosumi-rootgen";
+import type { ModuleSecretMaterial, ModuleSecretScope } from "../module_secret_material.ts";
 import {
   stableJsonDigest,
   stableStringify,
@@ -149,6 +153,7 @@ import type { RecordActivityInput } from "../../activity/mod.ts";
 import type { SourcesService } from "../../sources/mod.ts";
 import {
   collectRootModuleOutputDeclarations,
+  collectRootModuleVariableDeclarations,
   collectRootModuleVariableNames,
 } from "../../sources/capsule_compatibility.ts";
 import type { ObservabilitySink } from "../../observability/mod.ts";
@@ -390,7 +395,7 @@ import {
   initialInstallInputsMatchReview,
   moduleDispatchFromInputs,
   requirePreparedPlanRunInputs,
-  verifiedRollbackInstallConfig,
+  resolveAppliedPlanInstallConfig,
 } from "./prepared_plan_inputs.ts";
 import {
   applyRunMatchesStateVersion,
@@ -484,10 +489,15 @@ export interface GenericRootPlanContext {
    * sensitive input wiring is attached to exactly one of them.
    */
   readonly resolvedProviderBindings?: readonly ResolvedCapsuleProviderBinding[];
+  /** Exact original input names and owner of the sealed child-module material. */
+  readonly moduleSecretScope?: ModuleSecretScope;
+  readonly protectedDeclarations?: readonly CapsuleRootModuleVariableDeclaration[];
+  readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
 }
 
 export interface GenericRootDispatchContext {
   readonly generatedRoot?: DispatchGeneratedRoot;
+  readonly protectedModuleInputs?: PlanRun["protectedModuleInputs"];
   readonly operatorModule?: RunModuleDispatch["operatorModule"];
   readonly workspaceOutputAllowlist: InstallConfig["outputAllowlist"];
   readonly outputAllowlist: InstallConfig["outputAllowlist"];
@@ -1158,6 +1168,47 @@ function declaredGenericCapsuleInputs(
     };
   }
   return { known: false, names: new Set() };
+}
+
+/** Never allow a reviewed repository secret to fall through ordinary JSON variables. */
+export function validateModuleSecretDeclarations(
+  names: readonly string[] | undefined,
+  declarations: readonly CapsuleRootModuleVariableDeclaration[] | undefined,
+  ordinaryInputs: Readonly<Record<string, unknown>>,
+): void {
+  const byName = new Map(declarations?.map((declaration) => [declaration.name, declaration]));
+  if (names !== undefined) {
+    try {
+      moduleSecretKeys(names);
+    } catch {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The selected module secret declarations are invalid.",
+        { reason: "module_secret_declaration_invalid" });
+    }
+    if (!declarations || byName.size !== declarations.length) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The selected module's exact variable declarations are unavailable.",
+        { reason: "module_secret_declaration_unproven" });
+    }
+    for (const name of names) {
+      const declaration = byName.get(name);
+      if (!declaration || declaration.type !== "string" ||
+        declaration.hasDefault !== false || declaration.sensitive !== true ||
+        declaration.ephemeral !== true || Object.hasOwn(ordinaryInputs, name)) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "A selected module secret is not an exact defaultless sensitive ephemeral string input.",
+          { reason: "module_secret_declaration_mismatch" });
+      }
+    }
+  }
+  for (const name of Object.keys(ordinaryInputs)) {
+    const declaration = byName.get(name);
+    if (declaration && rootVariableRequiresProtection(declaration)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "A sensitive or ephemeral module variable cannot be dispatched as an ordinary input.",
+        { reason: "module_secret_plaintext_input_forbidden" });
+    }
+  }
 }
 
 function requestedGenericCapsuleVariables(
@@ -2121,6 +2172,7 @@ export interface RunEngineDependencies {
   readonly moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
   readonly runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   readonly runtimeInputMaterializer?: RuntimeInputMaterializer;
+  readonly moduleSecretMaterial?: ModuleSecretMaterial;
   readonly sourceLifecycle: SourceLifecycleService;
   readonly capsules: CapsuleQuery;
   readonly runSerialized: RunSerialized;
@@ -2182,6 +2234,7 @@ export class RunEngine {
   readonly #moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
   readonly #runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   readonly #runtimeInputMaterializer?: RuntimeInputMaterializer;
+  readonly #moduleSecretMaterial?: ModuleSecretMaterial;
   readonly #sourceLifecycle: SourceLifecycleService;
   readonly #capsules: CapsuleQuery;
   readonly #runSerialized: RunSerialized;
@@ -2233,6 +2286,7 @@ export class RunEngine {
     this.#runEnv = deps.runEnv;
     this.#verification = deps.verification;
     this.#planResolution = deps.planResolution;
+    this.#moduleSecretMaterial = deps.moduleSecretMaterial;
     this.#capsulePlanCompatibility = new CapsulePlanCompatibility({
       store: deps.store,
       sourcesService: deps.sourcesService,
@@ -3017,7 +3071,9 @@ export class RunEngine {
       ...(connectionTarget ? { connectionBacked: true as const } : {}),
       ...(internal.appExecutionApproval ? { appExecutionApproval: internal.appExecutionApproval } : {}),
     };
+    const protectedModuleInputs = genericRootDispatch?.protectedModuleInputs;
     const planRunInputs: PlanRunInputs = {
+      ...(protectedModuleInputs ? { protectedModuleInputs } : {}),
       runnerAssignment,
       planRunId,
       variables,
@@ -3077,6 +3133,7 @@ export class RunEngine {
       runnerAssignment,
       variablesDigest,
       executionInputsDigest,
+      ...(protectedModuleInputs ? { protectedModuleInputs } : {}),
       requiredProviders: declaredProviders,
       requiredProviderRequirements,
       baseStateGeneration,
@@ -3904,6 +3961,11 @@ export class RunEngine {
         snapshot,
         operation,
         ...appliedDestroyProviderScope,
+        // selectCapsulePlanSource has already checked the applied Plan, module,
+        // Git commit and immutable snapshot against this Capsule's current State.
+        ...(destroy && appliedPlan?.protectedModuleInputs
+          ? { appliedModuleInputs: appliedPlan.protectedModuleInputs }
+          : {}),
         ...(destroyProviderSelection?.destroyConnectionRecovery
           ? { destroyConnectionRecovery: destroyProviderSelection.destroyConnectionRecovery }
           : {}),
@@ -4329,6 +4391,7 @@ export class RunEngine {
 
   /** Builds a plan request for the Capsule's selected Git module. */
   async #capsulePlanRequest(input: {
+    readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
     readonly capsule: Capsule;
     readonly installConfig: InstallConfig;
     readonly variableConfig?: InstallConfig;
@@ -4399,72 +4462,9 @@ export class RunEngine {
     executionEpoch: number | undefined,
     operation: "destroy" | "rollback",
   ): Promise<InstallConfig | undefined> {
-    const receipt = currentConfig.internal?.reAdoption;
-    if (!appliedState.plan.rollbackInstallConfig && !currentConfig.internal?.workspacePolicyBake &&
-      !receipt?.previousStateVersionId) return;
-
-    const unavailable = () => new OpenTofuControllerError(
-      "failed_precondition",
-      "The applied input mapping for this app cannot be verified.",
-      { reason: `${operation}_applied_variables_unproven` },
+    return await resolveAppliedPlanInstallConfig(
+      this.#store, capsule, currentConfig, appliedState, executionEpoch, operation,
     );
-    let state = appliedState;
-    // A partial destroy advances state without adopting any saved settings.
-    // Follow its verified predecessor after resolving any Restore edges.
-    while (state.plan.operation === "destroy") {
-      const { plan, producer } = state;
-      if (!plan.capsuleCurrentStateVersionId || !plan.baseStateGeneration ||
-        plan.baseStateGeneration + 1 !== producer.generation) throw unavailable();
-      const previous = await readCurrentStatePlanProvenance(this.#store, {
-        ...capsule,
-        currentStateVersionId: plan.capsuleCurrentStateVersionId,
-        currentStateGeneration: plan.baseStateGeneration,
-      });
-      if (!previous) throw unavailable();
-      state = previous;
-    }
-
-    if (state.plan.rollbackInstallConfig) {
-      const historical = await verifiedRollbackInstallConfig(this.#store, state.plan);
-      if (!historical) throw unavailable();
-      return historical;
-    }
-
-    // Restore can return to a different generation than the one named by a
-    // later settings receipt. The producing Plan's epoch identifies which
-    // configuration was installed even across that jump.
-    const appliedEpoch = state.plan.capsuleExecutionAuthorityEpoch ?? 1;
-    if (typeof executionEpoch !== "number" || !Number.isSafeInteger(appliedEpoch) ||
-      appliedEpoch < 1 || appliedEpoch > executionEpoch) throw unavailable();
-    let config = currentConfig;
-    const seen = new Set<string>();
-    while (true) {
-      const reAdoption = config.internal?.reAdoption;
-      const policyBake = reAdoption ? undefined : config.internal?.workspacePolicyBake;
-      const predecessor = reAdoption ?? policyBake;
-      if (!predecessor) break;
-      if (seen.has(config.id) || config.workspaceId !== capsule.workspaceId) throw unavailable();
-      seen.add(config.id);
-      if (reAdoption) {
-        const previousEpoch = reAdoption.previousExecutionAuthorityEpoch;
-        if (reAdoption.capsuleId !== capsule.id || !Number.isSafeInteger(previousEpoch) ||
-          previousEpoch < 1 || previousEpoch >= executionEpoch ||
-          !await hasValidDerivedTargetSeal(config)) throw unavailable();
-        if (previousEpoch < appliedEpoch) break;
-        executionEpoch = previousEpoch;
-      }
-      const previous = await this.#store.getInstallConfig(predecessor.previousInstallConfigId);
-      if (!previous || previous.id !== predecessor.previousInstallConfigId ||
-        (previous.workspaceId !== undefined && previous.workspaceId !== capsule.workspaceId) ||
-        await stableJsonDigest(previous) !== predecessor.previousInstallConfigDigest) throw unavailable();
-      // A policy-only successor has no re-adoption epoch. Its predecessor is
-      // safe to follow for this read only if the two input mappings agree.
-      if (policyBake && (policyBake.workspaceId !== capsule.workspaceId ||
-        stableStringify([config.variableMapping, config.installContextVariableMapping]) !==
-          stableStringify([previous.variableMapping, previous.installContextVariableMapping]))) throw unavailable();
-      config = previous;
-    }
-    return config;
   }
 
   /**
@@ -4474,6 +4474,7 @@ export class RunEngine {
    */
   async #genericCapsulePlanRequest(
     input: {
+      readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
       readonly capsule: Capsule;
       readonly installConfig: InstallConfig;
       readonly variableConfig?: InstallConfig;
@@ -4543,7 +4544,11 @@ export class RunEngine {
       input.installConfig.privateRunFiles,
       capsulePlan.resolvedProviderBindings,
     );
-    const sourceFiles = await this.#sourceModuleFilesForGenericCapsule(
+    // An applied protected module already has its exact declaration shape.
+    // Never start another paid compatibility scan or read the latest source to
+    // recover settings for a different revision.
+    const appliedInputs = input.operation === "destroy" ? input.appliedModuleInputs : undefined;
+    const sourceFiles = appliedInputs ? undefined : await this.#sourceModuleFilesForGenericCapsule(
       input.compatibilityReport,
       input.snapshot,
       input.modulePath,
@@ -4555,8 +4560,12 @@ export class RunEngine {
     );
     const declaredInputs = declaredGenericCapsuleInputs(
       sourceFiles,
-      input.compatibilityReport?.rootModuleVariables,
+      appliedInputs?.declarations?.map(({ name }) => name) ?? input.compatibilityReport?.rootModuleVariables,
     );
+    const moduleVariableDeclarations =
+      appliedInputs?.declarations ??
+      input.compatibilityReport?.rootModuleVariableDeclarations ??
+      (sourceFiles ? collectRootModuleVariableDeclarations(sourceFiles) : undefined);
     // The module's `workspace_id` context input is the Capsule's frozen
     // derivation scope: apps build storage paths, cookie contexts and resource
     // names from it, so it must never move when Workspace goes away.
@@ -4569,6 +4578,27 @@ export class RunEngine {
         capsuleId: input.capsule.id,
       },
     );
+    // Destroy uses the configuration that produced the state being removed.
+    // A newer InstallConfig must not silently rename the old secret inputs.
+    const moduleSecretConfig = input.operation === "destroy"
+      ? (input.variableConfig ?? input.installConfig)
+      : input.installConfig;
+    const moduleSecretNames = moduleSecretConfig.moduleSecretNames;
+    if (moduleSecretNames === undefined &&
+      (moduleSecretConfig.moduleSecretGeneration !== undefined || appliedInputs !== undefined)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "A module secret generation has no reviewed secret declarations.",
+        { reason: "module_secret_profile_changed" });
+    }
+    if (moduleSecretNames !== undefined &&
+      ((input.installConfig.lifecycleActions?.length ?? 0) > 0 ||
+        (input.installConfig.sourceBuild?.commands.length ?? 0) > 0)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "Child-module secrets cannot be combined with release or source-build commands.",
+        { reason: "module_secret_command_exposure_forbidden" });
+    }
+    validateModuleSecretDeclarations(moduleSecretNames, moduleVariableDeclarations, explicitVariables);
+    validateModuleSecretDeclarations(moduleSecretNames, moduleVariableDeclarations, capsulePlan.providerInputDefaults);
     const baseVariables = normalizeVariables(
       mergeJsonVariableDefaults(
         capsulePlan.providerInputDefaults,
@@ -4603,6 +4633,33 @@ export class RunEngine {
       ...baseVariables,
       ...(moduleVariableMaterialization?.variables ?? {}),
     });
+    validateModuleSecretDeclarations(moduleSecretNames, moduleVariableDeclarations, variables);
+    let moduleSecretScope: ModuleSecretScope | undefined;
+    if (moduleSecretNames !== undefined) {
+      const owner = await this.#appOwnership?.getOwnership(input.capsule.id);
+      // Destroy separately authenticates the original sealed owner through
+      // describeForDestroy. The current owner is only a syntactic placeholder
+      // in this scope and never opens the old material.
+      const ownerAccountId = input.operation === "destroy"
+        ? (owner?.ownerAccountId ?? input.capsule.installingPrincipalId ?? "destroy")
+        : owner?.managementState === "active" ? owner.ownerAccountId : undefined;
+      if (!ownerAccountId) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The selected module's secret owner cannot be verified.",
+          { reason: "module_secret_owner_unproven" });
+      }
+      moduleSecretScope = {
+        workspaceId: input.capsule.workspaceId,
+        capsuleId: input.capsule.id,
+        sourceId: input.capsule.sourceId,
+        modulePath: normalizeCompatibilityReportModulePath(input.modulePath),
+        ownerAccountId,
+        names: moduleSecretNames,
+        ...(moduleSecretConfig.moduleSecretGeneration !== undefined
+          ? { generation: moduleSecretConfig.moduleSecretGeneration }
+          : {}),
+      };
+    }
     const interfaceMaterialization = input.operation === "destroy"
       ? undefined
       : await pinCapsuleInterfaceBlueprints({
@@ -4650,6 +4707,11 @@ export class RunEngine {
         providerBindings: capsulePlan.providerBindings,
         resolvedProviderBindings: capsulePlan.resolvedProviderBindings,
         outputAllowlist: input.installConfig.outputAllowlist,
+        ...(moduleSecretScope ? {
+          moduleSecretScope,
+          protectedDeclarations: moduleVariableDeclarations,
+          ...(appliedInputs ? { appliedModuleInputs: appliedInputs } : {}),
+        } : {}),
         ...runtimeInputPlanContext({
           wiring: runtimeInputWiring,
           capsule: input.capsule,
@@ -4828,6 +4890,42 @@ export class RunEngine {
       destroy,
       rootProviderRequirements,
     });
+    let moduleSecretDescriptor: DispatchRuntimeInputs | undefined;
+    if (context.moduleSecretScope) {
+      if (!this.#moduleSecretMaterial) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "Child-module secret material is unavailable.",
+          { reason: "module_secret_material_unavailable" });
+      }
+      let described: { readonly nonce: string; readonly profileDigest: string };
+      try {
+        if (destroy) {
+          const { ownerAccountId: _currentOwner, ...sealedScope } = context.moduleSecretScope;
+          described = await this.#moduleSecretMaterial.describeForDestroy(sealedScope);
+        } else {
+          described = await this.#moduleSecretMaterial.describe(context.moduleSecretScope);
+        }
+      } catch {
+        throw new OpenTofuControllerError("failed_precondition",
+          "Child-module secret material no longer matches this app.",
+          { reason: "module_secret_material_changed" });
+      }
+      const applied = context.appliedModuleInputs;
+      if (!context.protectedDeclarations ||
+        (applied && (applied.nonce !== described.nonce || applied.profileDigest !== described.profileDigest))) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The protected inputs do not match the applied module.",
+          { reason: "module_secret_profile_changed" });
+      }
+      moduleSecretDescriptor = {
+        contract: "takosumi.dispatch-runtime-inputs/v1",
+        variableName: MODULE_SECRET_VARIABLE,
+        providerInstance: "takosumi.module-secrets/v1",
+        names: moduleSecretKeys(context.moduleSecretScope.names),
+        nonce: described.nonce,
+        profileDigest: described.profileDigest,
+      };
+    }
     const wrapperProviderBindings = runtimeInputs?.rootWiring
       ? providerBindingsFromResolved(
           context.resolvedProviderBindings ?? [],
@@ -4835,13 +4933,16 @@ export class RunEngine {
         )
       : context.providerBindings;
     let generatedRoot: DispatchGeneratedRoot | undefined;
-    if (wrapperProviderBindings.length > 0) {
+    if (wrapperProviderBindings.length > 0 || moduleSecretDescriptor) {
       try {
         generatedRoot = generateOpenTofuChildModuleRoot({
           rootProviderRequirements,
           inputs: normalizeVariables(request.variables),
           outputAllowlist: workspaceOutputAllowlist,
           providerBindings: wrapperProviderBindings,
+          ...(context.moduleSecretScope
+            ? { moduleSecretNames: context.moduleSecretScope.names }
+            : {}),
         });
       } catch (error) {
         throw rootgenErrorForController(error);
@@ -4859,8 +4960,23 @@ export class RunEngine {
     }
     return {
       ...(generatedRoot ? { generatedRoot } : {}),
-      ...(runtimeInputs?.descriptor
-        ? { runtimeInputs: [runtimeInputs.descriptor] }
+      ...(moduleSecretDescriptor && context.protectedDeclarations
+        ? { protectedModuleInputs: {
+            nonce: moduleSecretDescriptor.nonce,
+            profileDigest: moduleSecretDescriptor.profileDigest,
+            // Do not retain HCL literals, file text, defaults, labels or values.
+            declarations: context.protectedDeclarations.map(({ name, type, hasDefault, sensitive, ephemeral }) => ({
+              name, type, hasDefault,
+              ...(sensitive !== undefined ? { sensitive } : {}),
+              ...(ephemeral !== undefined ? { ephemeral } : {}),
+            })),
+          } }
+        : {}),
+      ...(runtimeInputs?.descriptor || moduleSecretDescriptor
+        ? { runtimeInputs: [
+            ...(runtimeInputs?.descriptor ? [runtimeInputs.descriptor] : []),
+            ...(moduleSecretDescriptor ? [moduleSecretDescriptor] : []),
+          ] }
         : {}),
       ...(runtimeInputs?.diagnostic
         ? { diagnostics: [runtimeInputs.diagnostic] }
@@ -4901,6 +5017,14 @@ export class RunEngine {
         `install_config_not_found: ${capsule.installConfigId}`,
         { reason: "install_config_not_found" },
       );
+    }
+    // Raw Plan callers lack the selected snapshot's compatibility evidence.
+    // Secret-bearing Capsules use the Capsule Plan path, which pins the exact
+    // module declarations and source before any descriptor is admitted.
+    if (installConfig.moduleSecretNames !== undefined) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "Create a Capsule Plan to verify the selected module's secret declarations.",
+        { reason: "module_secret_declaration_unproven" });
     }
     const compatibilityReport = compatibilityReportId
       ? await this.#store.getCapsuleCompatibilityReport(compatibilityReportId)
@@ -12970,6 +13094,7 @@ export class RunEngine {
         applyRun: completed,
         inputs,
       });
+      await this.#retireModuleSecretsAfterDestroy(planRun, completed);
       await this.#notifyTerminal(completed);
       const patched = committed.capsule;
       let finalized = await this.#tryFinalizeApplyBilling(planRun, completed);
@@ -13217,6 +13342,29 @@ export class RunEngine {
         planRunId: input.planRun.id,
         applyRunId: input.applyRun.id,
         capsuleId: input.planRun.capsuleId,
+        message: errorMessage(error),
+      });
+    }
+  }
+
+  /** A committed destroy is the only authority to remove sealed user inputs. */
+  async #retireModuleSecretsAfterDestroy(planRun: PlanRun, applyRun: ApplyRun): Promise<void> {
+    if (!this.#moduleSecretMaterial || !planRun.capsuleId) return;
+    try {
+      const capsule = await this.#requireCapsule(planRun.capsuleId);
+      if (capsule.status !== "destroyed" || capsule.workspaceId !== planRun.workspaceId ||
+        applyRun.status !== "succeeded" || applyRun.planRunId !== planRun.id) {
+        throw new TypeError("destroy retirement authority is invalid");
+      }
+      await this.#moduleSecretMaterial.retireDestroyed(capsule.id);
+    } catch (error) {
+      // A failed cleanup must not rewrite a successful provider teardown.
+      // The sealed row remains unavailable to normal Run dispatch. Its failed
+      // retirement is visible for an explicit cleanup retry.
+      log.warn("deploy_control.module_secret_retirement_deferred", {
+        planRunId: planRun.id,
+        applyRunId: applyRun.id,
+        capsuleId: planRun.capsuleId,
         message: errorMessage(error),
       });
     }
@@ -14117,6 +14265,7 @@ function sameRollbackRuntimeDeclarations(current: InstallConfig, historical: Ins
     config.interfaceBlueprints ?? [],
     config.requiredInterfaces ?? [],
     config.runtimeBindingMaterialization ?? null,
+    config.moduleSecretNames ?? null,
   ];
   return stableStringify(declarations(current)) === stableStringify(declarations(historical));
 }

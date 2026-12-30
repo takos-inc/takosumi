@@ -11,7 +11,7 @@ const listing = { base, listingId: "tako/takos" };
 
 test("only the reviewed staging modules offer their immutable Edge v2 candidates", () => {
   const approved = [
-    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "35b0b86994d92173df57547668845a1696016887"],
+    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "85bf5020bbaf5199d1bbc2fb1925d6525ae2e092"],
     ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "8f7b84dcc379512d00dd09cb2957f4551fbabed0"],
     ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "bf73ca2b459e3b8d22a6c805a2a302915b4f3f0b"],
     ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "86677da7ec6ea96d13fe8905e1834c1735ceb0ff"],
@@ -21,7 +21,7 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
     ["tako/takos-notes", "https://github.com/takos-inc/takos-notes", "deploy/takoform-edge-v2", "f82d3686dc0fc952dbc197f01a9436d1b01f520c"],
     ["tako/vega-editor", "https://github.com/takos-inc/vega-editor", "deploy/takoform-edge-v2", "f655c06aa33937144f51332b5b4ea9e9806c3260"],
     ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "005492eaf5670716357d2330549dad9413c1f09c"],
-    ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "1b9ef1a3fd94c828a16961dc06f5fb2c3b2b9d35"],
+    ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "87affd48b6df6c11332e2bbb97803877b0494138"],
     ["tako/edge-starter", "https://github.com/takos-inc/takosumi-store", "examples/edge-starter", "a5e643479775ab54378c6f2960d72c0279cd0740"],
   ] as const;
   expect(JSON.parse(config!).candidates).toHaveLength(approved.length);

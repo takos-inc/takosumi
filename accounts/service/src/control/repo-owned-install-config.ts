@@ -115,6 +115,7 @@ export type RepoOwnedInstallConfigAdoptionDiagnostic =
         | "repository_install_ux_context_mapping_conflict"
         | "repository_install_ux_installing_principal_invalid"
         | "repository_install_ux_manifest_api_version_required"
+        | "repository_install_ux_secret_initial_authority_required"
         | "repository_source_build_disabled";
       readonly message: string;
     };
@@ -130,6 +131,8 @@ export type RepoOwnedInstallConfigAdoptionResult =
       readonly variablePresentation: InstallConfig["variablePresentation"];
       readonly installExperience: InstallConfig["installExperience"];
       readonly variableMapping: InstallConfig["variableMapping"];
+      /** Exact names only; values are accepted solely by initial authority. */
+      readonly moduleSecretNames?: InstallConfig["moduleSecretNames"];
       /** Value-free context selectors compiled from the exact repository module. */
       readonly installContextVariableMapping?: InstallConfig["installContextVariableMapping"];
       readonly interfaceBlueprints: InstallConfig["interfaceBlueprints"];
@@ -391,6 +394,20 @@ export async function adoptRepoOwnedInstallConfig(
   if (!compiled.ok) {
     return { status: "invalid", diagnostic: compiled.diagnostic };
   }
+  if (compiled.compiled.moduleSecretNames?.some((name) =>
+    Object.hasOwn(input.baseConfig.variableMapping, name) ||
+    Object.hasOwn(input.baseConfig.installContextVariableMapping ?? {}, name) ||
+    input.baseConfig.variablePresentation?.some((entry) => entry.name === name) ||
+    Object.hasOwn(input.reviewedVariables ?? {}, name)
+  )) {
+    return {
+      status: "invalid",
+      diagnostic: {
+        code: "repository_install_ux_secret_initial_authority_required",
+        message: "A required secret setting conflicts with an existing configuration value.",
+      },
+    };
+  }
 
   const installContextVariableMapping = mergeInstallContextVariableMapping({
     proposed: compiled.compiled.installContextVariableMapping,
@@ -490,6 +507,9 @@ export async function adoptRepoOwnedInstallConfig(
       compiled.compiled.variableMapping,
       input.baseConfig.variableMapping,
     ),
+    ...(compiled.compiled.moduleSecretNames?.length
+      ? { moduleSecretNames: compiled.compiled.moduleSecretNames }
+      : {}),
     ...(installContextVariableMapping.value
       ? { installContextVariableMapping: installContextVariableMapping.value }
       : {}),
@@ -554,6 +574,15 @@ async function resolveRepoOwnedInstallConfig(
     requireReviewedValues: input.requireReviewedValues ?? false,
   });
   if (adoption.status !== "accepted") return adoption;
+  if (mode === "ensure" && adoption.moduleSecretNames?.length) {
+    return {
+      status: "invalid",
+      diagnostic: {
+        code: "repository_install_ux_secret_initial_authority_required",
+        message: "This app's secret inputs require the initial install confirmation.",
+      },
+    };
+  }
   // The Store base config is only a policy ceiling. Its legacy presentation
   // paths must not leak into the workspace-scoped config or choose the
   // executable module. Bind the derived config to the exact synced Source;
@@ -599,6 +628,9 @@ async function resolveRepoOwnedInstallConfig(
     variablePresentation: adoption.variablePresentation,
     installExperience: adoption.installExperience,
     variableMapping: adoption.variableMapping,
+    ...(adoption.moduleSecretNames?.length
+      ? { moduleSecretNames: adoption.moduleSecretNames }
+      : {}),
     ...(adoption.installContextVariableMapping
       ? {
           installContextVariableMapping:

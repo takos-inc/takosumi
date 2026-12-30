@@ -488,6 +488,18 @@ export interface CapsuleRootModuleVariableDeclaration {
   readonly name: string;
   readonly type: "string" | "number" | "boolean" | "json" | "unknown";
   readonly hasDefault: boolean;
+  /** Absent on legacy reports or when undeclared; null means not statically provable. */
+  readonly sensitive?: boolean | null;
+  /** Absent on legacy reports or when undeclared; null means not statically provable. */
+  readonly ephemeral?: boolean | null;
+}
+
+/** Omitted HCL flags default to false. null means the scanner could not prove a constant. */
+export function rootVariableRequiresProtection(
+  declaration: CapsuleRootModuleVariableDeclaration,
+): boolean {
+  return declaration.sensitive === true || declaration.sensitive === null ||
+    declaration.ephemeral === true || declaration.ephemeral === null;
 }
 
 export interface CapsuleCompatibilityReport {
@@ -1064,6 +1076,8 @@ export type CapsuleAppIncompleteSection =
 /** Body of `GET /api/v1/capsules/:capsuleId/app`. Value-free; no secrets. */
 export interface CapsuleAppView {
   readonly kind: typeof CAPSULE_APP_VIEW_KIND;
+  /** Owner-only detail hint. Editing requires fresh app and snapshot authority. */
+  readonly hasModuleSecrets?: true;
   readonly capsuleId: string;
   readonly workspaceId: string;
   /** Browser session's role on an owned, non-destroyed app. Null means no app role. Older servers omit it. */

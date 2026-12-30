@@ -571,7 +571,9 @@ export interface CapsuleReAdoptionInputVariable extends GitInstallPlanVariablePr
  */
 export interface CapsuleInstallConfigReAdoptionInputContext {
   readonly capsuleId: string;
-  readonly revisionPlanId: string;
+  /** Current protected settings can be changed without proposing a new source revision. */
+  readonly target?: "current";
+  readonly revisionPlanId?: string;
   readonly sourceId: string;
   readonly sourceSnapshotId: string;
   readonly targetRef: string;
@@ -584,6 +586,14 @@ export interface CapsuleInstallConfigReAdoptionInputContext {
   /** Actual service-owned generic policy reference, never its private contents. */
   readonly baseInstallConfigId: string;
   readonly variables: readonly CapsuleReAdoptionInputVariable[];
+  /** Owner-only labels from this exact revision. Never contains stored values. */
+  readonly moduleSecretInputs?: readonly {
+    readonly name: string;
+    readonly label?: InstallConfigStoreText;
+    readonly description?: InstallConfigStoreText;
+  }[];
+  /** True when keeping the existing material would be unsafe or impossible. */
+  readonly moduleSecretInputRequired?: boolean;
   readonly blockedReason?: "secret_inputs" | "unsupported_inputs" | "host_policy_conflict";
 }
 

@@ -250,6 +250,7 @@ import {
 } from "./run_quota.ts";
 import { DriftService } from "./drift_service.ts";
 import { RunCredentialBroker } from "./run_credential_broker.ts";
+import type { ModuleSecretMaterial } from "./module_secret_material.ts";
 import type {
   RuntimeInputMaterializer,
 } from "./runtime_input_materializer.ts";
@@ -469,6 +470,8 @@ export interface OpenTofuControllerDependencies {
    * Capsule whose Provider Connection declares the protocol fails closed.
    */
   readonly runtimeInputMaterializer?: RuntimeInputMaterializer;
+  /** Sealed end-user module values are separate from provider credentials. */
+  readonly moduleSecretMaterial?: ModuleSecretMaterial;
   /** Host authority for allocating opaque durable artifact references. */
   readonly artifactReferenceAllocator?: ArtifactReferenceAllocator;
   /**
@@ -785,6 +788,9 @@ export class OpenTofuController {
       resolveRunProviderBindings: (planRun) =>
         this.#runEngine.resolveRunProviderBindings(planRun),
       policyForPlanRun: (planRun) => this.#runEngine.policyForPlanRun(planRun),
+      ...(dependencies.moduleSecretMaterial
+        ? { moduleSecretMaterial: dependencies.moduleSecretMaterial }
+        : {}),
       runtimeInputsForPlanRun: (planRun) =>
         this.#runEngine.runtimeInputsForPlanRun(planRun),
       ...(dependencies.runtimeInputMaterializer
@@ -938,6 +944,9 @@ export class OpenTofuController {
         : {}),
       ...(dependencies.runtimeInputMaterializer
         ? { runtimeInputMaterializer: dependencies.runtimeInputMaterializer }
+        : {}),
+      ...(dependencies.moduleSecretMaterial
+        ? { moduleSecretMaterial: dependencies.moduleSecretMaterial }
         : {}),
       sourceLifecycle: this.#sourceLifecycle,
       capsules: this.#capsules,

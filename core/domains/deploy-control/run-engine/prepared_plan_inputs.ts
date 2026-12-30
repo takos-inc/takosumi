@@ -8,6 +8,9 @@ import type {
   PlanRun,
 } from "@takosumi/internal/deploy-control-api";
 import type { JsonValue } from "takosumi-contract";
+import type { Capsule } from "takosumi-contract/capsules";
+import type { StateVersion } from "takosumi-contract/state-versions";
+import { hasValidDerivedTargetSeal } from "../../capsules/repository_re_adoption.ts";
 import { stableJsonDigest, stableStringify } from "../../../shared/runtime/digest.ts";
 import { OpenTofuControllerError } from "../errors.ts";
 import type { RunModuleDispatch } from "../runner_contract.ts";
@@ -18,6 +21,7 @@ import {
   type PlanRunInputs,
 } from "../store.ts";
 import { normalizeVariables } from "../validation.ts";
+import { readCurrentStatePlanProvenance } from "./applied_state_provenance.ts";
 
 type PreparedPlanInputReader = Pick<
   OpenTofuControlStore,
@@ -69,6 +73,7 @@ export async function requirePreparedPlanRunInputs(
   }
   if (
     inputs.planRunId !== planRun.id ||
+    stableStringify(inputs.protectedModuleInputs ?? null) !== stableStringify(planRun.protectedModuleInputs ?? null) ||
     stableStringify(inputs.runnerAssignment ?? null) !== stableStringify(planRun.runnerAssignment ?? null) ||
     (planRun.runnerAssignment !== undefined && planRun.runnerAssignment.runnerProfileId !== planRun.runnerProfileId) ||
     !Object.prototype.hasOwnProperty.call(inputs, "variables")
@@ -182,6 +187,87 @@ export async function verifiedRollbackInstallConfig(
   const config = await store.getInstallConfig(reference.id);
   return config?.id === reference.id && config.workspaceId === plan.workspaceId &&
     await stableJsonDigest(config) === reference.digest ? config : undefined;
+}
+
+type AppliedConfigReader =
+  & Parameters<typeof readCurrentStatePlanProvenance>[0]
+  & Pick<OpenTofuControlStore, "getInstallConfig">;
+
+/**
+ * Selects the immutable InstallConfig that supplied an authenticated applied
+ * StateVersion. A later re-adoption may already be current while teardown
+ * still needs the old module and secret generation. This is shared with the
+ * credential broker so Plan and dispatch make the same selection.
+ */
+export async function resolveAppliedPlanInstallConfig(
+  store: AppliedConfigReader,
+  capsule: Capsule,
+  currentConfig: InstallConfig,
+  appliedState: { readonly plan: PlanRun; readonly producer: StateVersion },
+  executionEpoch: number | undefined,
+  operation: "destroy" | "rollback",
+): Promise<InstallConfig | undefined> {
+  const receipt = currentConfig.internal?.reAdoption;
+  if (!appliedState.plan.rollbackInstallConfig && !currentConfig.internal?.workspacePolicyBake &&
+    !receipt?.previousStateVersionId) return;
+
+  const unavailable = () => new OpenTofuControllerError(
+    "failed_precondition",
+    "The applied input mapping for this app cannot be verified.",
+    { reason: `${operation}_applied_variables_unproven` },
+  );
+  let state = appliedState;
+  // A partial destroy advances state without adopting any saved settings.
+  // Follow its verified predecessor after resolving any Restore edges.
+  while (state.plan.operation === "destroy") {
+    const { plan, producer } = state;
+    if (!plan.capsuleCurrentStateVersionId || !plan.baseStateGeneration ||
+      plan.baseStateGeneration + 1 !== producer.generation) throw unavailable();
+    const previous = await readCurrentStatePlanProvenance(store, {
+      ...capsule,
+      currentStateVersionId: plan.capsuleCurrentStateVersionId,
+      currentStateGeneration: plan.baseStateGeneration,
+    });
+    if (!previous) throw unavailable();
+    state = previous;
+  }
+
+  if (state.plan.rollbackInstallConfig) {
+    const historical = await verifiedRollbackInstallConfig(store, state.plan);
+    if (!historical) throw unavailable();
+    return historical;
+  }
+
+  const appliedEpoch = state.plan.capsuleExecutionAuthorityEpoch ?? 1;
+  if (typeof executionEpoch !== "number" || !Number.isSafeInteger(appliedEpoch) ||
+    appliedEpoch < 1 || appliedEpoch > executionEpoch) throw unavailable();
+  let config = currentConfig;
+  const seen = new Set<string>();
+  while (true) {
+    const reAdoption = config.internal?.reAdoption;
+    const policyBake = reAdoption ? undefined : config.internal?.workspacePolicyBake;
+    const predecessor = reAdoption ?? policyBake;
+    if (!predecessor) break;
+    if (seen.has(config.id) || config.workspaceId !== capsule.workspaceId) throw unavailable();
+    seen.add(config.id);
+    if (reAdoption) {
+      const previousEpoch = reAdoption.previousExecutionAuthorityEpoch;
+      if (reAdoption.capsuleId !== capsule.id || !Number.isSafeInteger(previousEpoch) ||
+        previousEpoch < 1 || previousEpoch >= executionEpoch ||
+        !await hasValidDerivedTargetSeal(config)) throw unavailable();
+      if (previousEpoch < appliedEpoch) break;
+      executionEpoch = previousEpoch;
+    }
+    const previous = await store.getInstallConfig(predecessor.previousInstallConfigId);
+    if (!previous || previous.id !== predecessor.previousInstallConfigId ||
+      (previous.workspaceId !== undefined && previous.workspaceId !== capsule.workspaceId) ||
+      await stableJsonDigest(previous) !== predecessor.previousInstallConfigDigest) throw unavailable();
+    if (policyBake && (policyBake.workspaceId !== capsule.workspaceId ||
+      stableStringify([config.variableMapping, config.installContextVariableMapping]) !==
+        stableStringify([previous.variableMapping, previous.installContextVariableMapping]))) throw unavailable();
+    config = previous;
+  }
+  return config;
 }
 
 /**

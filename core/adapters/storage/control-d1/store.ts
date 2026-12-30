@@ -11,6 +11,11 @@ import {
 } from "../../../domains/connections/store.ts";
 import type { StoredSecretBlob } from "../../../shared/sealed-material.ts";
 import {
+  MODULE_SECRET_KIND,
+  moduleSecretGenerationPrefix,
+  moduleSecretOwnerRef,
+} from "../../../domains/deploy-control/module_secret_material.ts";
+import {
   assertRunQuotaCountsWithinLimit,
   hasRunCountQuota,
   PLATFORM_FAULT_RUN_ERROR_CODES,
@@ -390,6 +395,11 @@ import {
   installConfigManagementAuthority,
   installConfigRequiresManagementAuthority,
   publicStoredInstallConfig,
+  initialAuthorityModuleSecretValid,
+  initialAuthorityModuleSecretReplayMatches,
+  installConfigSecretProfileUnchanged,
+  authorizedModuleSecretSuccessor,
+  moduleSecretRebindValid,
   preserveStoredInstallConfigManagementAuthority,
   storeInstallConfig,
   sourceSyncRunImmutableIdentityMatches,
@@ -7217,6 +7227,10 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
 
   async putInstallConfig(config: InstallConfig): Promise<InstallConfig> {
     const publicConfig = publicStoredInstallConfig(config);
+    if (Object.hasOwn(publicConfig, "moduleSecretGeneration") &&
+        !Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      throw new TypeError("InstallConfig module secret generation requires a sealed profile");
+    }
     await this.#ensureSchema();
     const values = {
       id: publicConfig.id,
@@ -7225,6 +7239,29 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       createdAt: publicConfig.createdAt,
       updatedAt: publicConfig.updatedAt,
     };
+    if (Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      if (!installConfigSecretProfileUnchanged(await this.getInstallConfig(publicConfig.id), publicConfig)) {
+        throw new TypeError("InstallConfig sealed module profile requires initial authority");
+      }
+      // UPDATE only: a concurrent deletion cannot manufacture a new sealed
+      // config through this generic writer without the atomic blob commit.
+      const updated = await this.#orm.update(schema.installConfigs).set({
+        recordJson: d1InstallConfigJsonPreservingAuthority(publicConfig),
+        createdAt: publicConfig.createdAt,
+        updatedAt: publicConfig.updatedAt,
+      }).where(and(
+        eq(schema.installConfigs.id, publicConfig.id),
+        publicConfig.workspaceId === undefined
+          ? isNull(schema.installConfigs.workspaceId)
+          : eq(schema.installConfigs.workspaceId, publicConfig.workspaceId),
+        sql`json_extract(${schema.installConfigs.recordJson}, '$.moduleSecretNames') = json_extract(${JSON.stringify(publicConfig)}, '$.moduleSecretNames')`,
+        sql`json_extract(${schema.installConfigs.recordJson}, '$.moduleSecretGeneration') IS json_extract(${JSON.stringify(publicConfig)}, '$.moduleSecretGeneration')`,
+      )).run();
+      if (changes(updated as D1Result) !== 1) {
+        throw new TypeError("InstallConfig sealed module profile changed before update");
+      }
+      return publicConfig;
+    }
     // A generic full-record writer may update ordinary configs, but it can
     // never mint, erase, replace, or re-own the store-private authority tuple
     // on an existing successor. The preservation expression reads the
@@ -7238,16 +7275,20 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           ...values,
           recordJson: d1InstallConfigJsonPreservingAuthority(publicConfig),
         },
-        setWhere: or(
-          sql`json_type(${schema.installConfigs.recordJson}, '$.workspaceManagementAuthority') IS NULL`,
-          and(
-            publicConfig.workspaceId === undefined
-              ? isNull(schema.installConfigs.workspaceId)
-              : eq(schema.installConfigs.workspaceId, publicConfig.workspaceId),
-            sql`json_extract(${schema.installConfigs.recordJson}, '$.id') = ${publicConfig.id}`,
-            publicConfig.workspaceId === undefined
-              ? sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') IS NULL`
-              : sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') = ${publicConfig.workspaceId}`,
+        setWhere: and(
+          sql`json_type(${schema.installConfigs.recordJson}, '$.moduleSecretNames') IS NULL`,
+          sql`json_type(${schema.installConfigs.recordJson}, '$.moduleSecretGeneration') IS NULL`,
+          or(
+            sql`json_type(${schema.installConfigs.recordJson}, '$.workspaceManagementAuthority') IS NULL`,
+            and(
+              publicConfig.workspaceId === undefined
+                ? isNull(schema.installConfigs.workspaceId)
+                : eq(schema.installConfigs.workspaceId, publicConfig.workspaceId),
+              sql`json_extract(${schema.installConfigs.recordJson}, '$.id') = ${publicConfig.id}`,
+              publicConfig.workspaceId === undefined
+                ? sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') IS NULL`
+                : sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') = ${publicConfig.workspaceId}`,
+            ),
           ),
         ),
       })
@@ -7283,6 +7324,10 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
   ): Promise<boolean> {
     const publicConfig = publicStoredInstallConfig(config);
+    if (Object.hasOwn(publicConfig, "moduleSecretGeneration") &&
+        !Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      throw new TypeError("InstallConfig module secret generation requires a sealed profile");
+    }
     if (expectedWorkspaceManagementAuthority !== undefined) {
       if (publicConfig.workspaceId === undefined) {
         // A shared Workspace-neutral template has no management authority to
@@ -7313,6 +7358,11 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // Existing IDs are observation-only, including old rows lacking the
     // private tuple. Never backfill one from a later/current authority.
     if (existing !== undefined) return false;
+    if (Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      if (!await authorizedModuleSecretSuccessor(this, publicConfig)) {
+        throw new TypeError("InstallConfig sealed module profile requires a current Capsule successor");
+      }
+    }
 
     // storeInstallConfig strips caller-supplied private keys and requires the
     // original captured authority for a sealed successor. Plain configs retain
@@ -7392,7 +7442,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     if (
       publicReplacement.id !== publicExpected.id ||
       publicExpected.workspaceId !== undefined ||
-      publicReplacement.workspaceId !== undefined
+      publicReplacement.workspaceId !== undefined ||
+      Object.hasOwn(publicExpected, "moduleSecretNames") ||
+      Object.hasOwn(publicReplacement, "moduleSecretNames")
     ) {
       return false;
     }
@@ -7580,6 +7632,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const capsule = capsuleWithoutPhysicalOwnership(normalizeCapsuleRecord(input.capsule));
     const ownership = input.initialOwnership;
     if (ownership && ownership.capsuleId !== capsule.id) return { status: "conflict" };
+    if (!initialAuthorityModuleSecretValid(input)) return { status: "conflict" };
     if (input.expectedWorkspaceManagementAuthority !== undefined) {
       assertWorkspaceManagementAuthorityInput(
         input.expectedWorkspaceManagementAuthority,
@@ -7611,7 +7664,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const classifyExisting = async (): Promise<
       CapsuleInitialAuthorityResult | undefined
     > => {
-      const [existingConfig, existingCapsuleRow, existingBindings] =
+      const [existingConfig, existingCapsuleRow, existingBindings, existingSecretBlob, secretBlobIdRow] =
         await Promise.all([
         this.getInstallConfig(input.installConfig.id),
         this.#orm
@@ -7639,7 +7692,18 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
             ),
           },
         ),
+        this.getSecretBlob(moduleSecretOwnerRef(capsule.id)),
+        input.moduleSecretBlob
+          ? this.#orm.select({ connectionId: schema.secretBlobs.connectionId })
+            .from(schema.secretBlobs)
+            .where(eq(schema.secretBlobs.id, input.moduleSecretBlob.id))
+            .limit(1).get()
+          : Promise.resolve(undefined),
       ]);
+      if (secretBlobIdRow &&
+          secretBlobIdRow.connectionId !== input.moduleSecretBlob?.connectionId) {
+        return { status: "conflict" };
+      }
       const existingBinding = existingBindings.find(
         (candidate) => candidate.id === binding.id,
       );
@@ -7652,7 +7716,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         !existingConfig &&
         !existingCapsuleRow &&
         !existingBinding &&
-        !existingBindingSlot
+        !existingBindingSlot &&
+        !existingSecretBlob
       ) {
         return undefined;
       }
@@ -7677,7 +7742,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       return existingCapsuleRow.epoch === 1 &&
           configDigest === expectedConfig &&
           capsuleDigest === expectedCapsule &&
-          bindingDigest === expectedBinding
+          bindingDigest === expectedBinding &&
+          initialAuthorityModuleSecretReplayMatches(input.moduleSecretBlob, existingSecretBlob)
         ? { status: "replayed", capsule: existingCapsule }
         : { status: "conflict" };
     };
@@ -7803,6 +7869,20 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           createdAt: binding.createdAt,
           updatedAt: binding.updatedAt,
         }),
+        ...(input.moduleSecretBlob ? [this.#orm.insert(schema.secretBlobs).values({
+          id: input.moduleSecretBlob.id,
+          connectionId: input.moduleSecretBlob.connectionId,
+          workspaceId: input.moduleSecretBlob.workspaceId ?? null,
+          kind: input.moduleSecretBlob.kind,
+          ciphertext: input.moduleSecretBlob.ciphertext,
+          encryptedDek: input.moduleSecretBlob.encryptedDek,
+          nonce: input.moduleSecretBlob.nonce,
+          aad: input.moduleSecretBlob.aad,
+          keyVersion: input.moduleSecretBlob.keyVersion,
+          createdAt: input.moduleSecretBlob.createdAt,
+          rotatedAt: input.moduleSecretBlob.rotatedAt ?? null,
+          blobJson: input.moduleSecretBlob,
+        })] : []),
       ]);
     } catch (error) {
       // D1 has no interactive lock transaction. A concurrent identical batch
@@ -7948,6 +8028,10 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         json: schema.capsules.recordJson,
         epoch: schema.capsules.executionAuthorityEpoch,
         workspaceId: schema.capsules.workspaceId,
+        ownerAccountId: schema.capsules.ownerAccountId,
+        ownershipEpoch: schema.capsules.ownershipEpoch,
+        managementState: schema.capsules.managementState,
+        managementEpoch: schema.capsules.managementEpoch,
       })
       .from(schema.capsules)
       .where(eq(schema.capsules.id, input.capsuleId))
@@ -8008,6 +8092,47 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const targetConfig = targetStoredConfig
       ? publicStoredInstallConfig(targetStoredConfig)
       : undefined;
+    const previousSecretConfig = await this.getInstallConfig(input.expected.installConfigId);
+    const secretOwnerBefore = d1ModuleSecretOwner(row);
+    const targetGeneration = targetConfig?.moduleSecretGeneration;
+    const generationConfig = targetGeneration === undefined
+      ? undefined
+      : targetGeneration === targetConfig?.id
+        ? targetConfig
+        : await this.getInstallConfig(targetGeneration);
+    const existingTargetBlob = targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames")
+      ? await this.getSecretBlob(moduleSecretOwnerRef(capsule.id, targetGeneration))
+      : undefined;
+    const secretTransition = await moduleSecretRebindValid(
+      input, capsule, previousSecretConfig, targetConfig,
+      secretOwnerBefore, existingTargetBlob, generationConfig,
+    );
+    if (secretTransition === undefined ||
+        (input.targetInstallConfigId !== capsule.installConfigId &&
+          targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames") &&
+          !await authorizedModuleSecretSuccessor(this, targetConfig))) {
+      return { status: "conflict", capsule };
+    }
+    const secretOwnerAfter = await this.#orm.select({
+      ownerAccountId: schema.capsules.ownerAccountId,
+      ownershipEpoch: schema.capsules.ownershipEpoch,
+      managementState: schema.capsules.managementState,
+      managementEpoch: schema.capsules.managementEpoch,
+    }).from(schema.capsules).where(eq(schema.capsules.id, capsule.id)).get();
+    if (secretOwnerBefore &&
+        (secretOwnerBefore.ownerAccountId !== secretOwnerAfter?.ownerAccountId ||
+          secretOwnerBefore.ownershipEpoch !== secretOwnerAfter?.ownershipEpoch ||
+          secretOwnerBefore.managementState !== secretOwnerAfter?.managementState ||
+          secretOwnerBefore.managementEpoch !== secretOwnerAfter?.managementEpoch)) {
+      return { status: "conflict", capsule };
+    }
+    const approvedSecretOwner = secretTransition === "ordinary" ||
+        secretTransition === "replayed" || !secretOwnerAfter?.ownerAccountId
+      ? undefined
+      : {
+          ownerAccountId: secretOwnerAfter.ownerAccountId,
+          ownershipEpoch: secretOwnerAfter.ownershipEpoch ?? 0,
+        };
     const recoveryProof = input.expected.committedPostApplyRecovery;
     if (
       !targetConfig ||
@@ -8030,10 +8155,11 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       return { status: "conflict", capsule };
     }
     if (capsule.installConfigId === input.targetInstallConfigId) {
-      return bindingReplacement === undefined ||
+      return (input.moduleSecretBlob === undefined || secretTransition === "replayed") &&
+          (bindingReplacement === undefined ||
           (currentBindingSet !== undefined &&
             (await stableJsonDigest(currentBindingSet)) ===
-              bindingReplacement.targetDigest)
+              bindingReplacement.targetDigest))
         ? { status: "replayed", capsule }
         : { status: "conflict", capsule };
     }
@@ -8278,6 +8404,12 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       .where(
         and(
           eq(schema.capsules.id, input.capsuleId),
+          ...(approvedSecretOwner ? [
+            eq(schema.capsules.ownerAccountId, approvedSecretOwner.ownerAccountId),
+            eq(schema.capsules.ownershipEpoch, approvedSecretOwner.ownershipEpoch),
+            eq(schema.capsules.managementState, "active"),
+            eq(schema.capsules.managementEpoch, secretOwnerBefore!.managementEpoch),
+          ] : []),
           // The replacement record is derived from this exact observed JSON.
           // A same-timestamp auto-update / compatibility patch must make this
           // stale whole-record write lose instead of being overwritten.
@@ -8410,6 +8542,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       results = await this.#orm.batch([
         workspaceManagementGuard,
         capsuleRebind,
+        ...(secretTransition === "replacement" && input.moduleSecretBlob
+          ? [d1InsertReboundModuleSecretBlobStmt(this.#orm, input.moduleSecretBlob, exists(reboundCapsuleFence))]
+          : []),
         ...replaceBindingSet,
         retireUnresolvedIntents,
         finalizeCapsuleRebind,
@@ -8433,6 +8568,33 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           );
         }
       }
+      if (input.moduleSecretBlob && targetGeneration !== undefined) {
+        const after = await this.getCapsule(input.capsuleId);
+        const afterBlob = await this.getSecretBlob(
+          moduleSecretOwnerRef(input.capsuleId, targetGeneration),
+        );
+        if (after?.installConfigId === input.targetInstallConfigId && afterBlob) {
+          const afterOwnerRow = await this.#orm.select({
+            ownerAccountId: schema.capsules.ownerAccountId,
+            ownershipEpoch: schema.capsules.ownershipEpoch,
+            managementState: schema.capsules.managementState,
+            managementEpoch: schema.capsules.managementEpoch,
+          }).from(schema.capsules).where(eq(schema.capsules.id, after.id)).get();
+          const afterOwner = afterOwnerRow ? d1ModuleSecretOwner(afterOwnerRow) : undefined;
+          const mode = await moduleSecretRebindValid(
+            input, after, previousSecretConfig, targetConfig, afterOwner, afterBlob,
+            generationConfig,
+          );
+          const afterBinding = bindingReplacement
+            ? await this.getProviderBindingSetByCapsule(after.id, after.environment)
+            : undefined;
+          if (mode === "replayed" && (bindingReplacement === undefined ||
+              (afterBinding && await stableJsonDigest(afterBinding) === bindingReplacement.targetDigest))) {
+            return { status: "replayed", capsule: after };
+          }
+        }
+        if (afterBlob) return { status: "conflict", capsule: after ?? capsule };
+      }
       throw error;
     }
     const result = results[1];
@@ -8442,16 +8604,31 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const current = await this.getCapsule(input.capsuleId);
     if (!current) return { status: "not_found" };
     if (current.installConfigId === input.targetInstallConfigId) {
+      const replayOwnerRow = await this.#orm.select({
+        ownerAccountId: schema.capsules.ownerAccountId,
+        ownershipEpoch: schema.capsules.ownershipEpoch,
+        managementState: schema.capsules.managementState,
+        managementEpoch: schema.capsules.managementEpoch,
+      }).from(schema.capsules).where(eq(schema.capsules.id, current.id)).get();
+      const replayOwner = replayOwnerRow ? d1ModuleSecretOwner(replayOwnerRow) : undefined;
+      const replayBlob = targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames")
+        ? await this.getSecretBlob(moduleSecretOwnerRef(current.id, targetGeneration))
+        : undefined;
+      const replaySecretMode = await moduleSecretRebindValid(
+        input, current, previousSecretConfig, targetConfig, replayOwner, replayBlob,
+        generationConfig,
+      );
       const replayBindingSet = bindingReplacement
         ? await this.getProviderBindingSetByCapsule(
             current.id,
             current.environment,
           )
         : undefined;
-      return bindingReplacement === undefined ||
+      return replaySecretMode === "replayed" &&
+          (bindingReplacement === undefined ||
           (replayBindingSet !== undefined &&
             (await stableJsonDigest(replayBindingSet)) ===
-              bindingReplacement.targetDigest)
+              bindingReplacement.targetDigest))
         ? { status: "replayed", capsule: current }
         : { status: "conflict", capsule: current };
     }
@@ -10327,6 +10504,29 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       schema.secretBlobs,
       eq(schema.secretBlobs.connectionId, connectionId),
     );
+  }
+
+  async deleteModuleSecretGenerations(capsuleId: string): Promise<void> {
+    await this.#ensureSchema();
+    const prefix = moduleSecretGenerationPrefix(capsuleId);
+    // A length-framed prefix is compared literally (not LIKE, where a Capsule
+    // id containing '_' would widen the match). Both physical and JSON
+    // terminal state must agree before any historical generation is retired.
+    await this.#orm.delete(schema.secretBlobs).where(and(
+      sql`substr(${schema.secretBlobs.connectionId}, 1, length(${prefix})) = ${prefix}`,
+      eq(schema.secretBlobs.kind, MODULE_SECRET_KIND),
+      sql`${schema.secretBlobs.id} = 'secret_' || ${schema.secretBlobs.connectionId}`,
+      sql`json_valid(${schema.secretBlobs.blobJson}) = 1`,
+      sql`json_extract(${schema.secretBlobs.blobJson}, '$.connectionId') = ${schema.secretBlobs.connectionId}`,
+      exists(this.#orm.select({ id: schema.capsules.id }).from(schema.capsules).where(and(
+        eq(schema.capsules.id, capsuleId),
+        eq(schema.capsules.workspaceId, schema.secretBlobs.workspaceId),
+        eq(schema.capsules.status, "destroyed"),
+        sql`json_valid(${schema.capsules.recordJson}) = 1`,
+        sql`json_extract(${schema.capsules.recordJson}, '$.id') = ${capsuleId}`,
+        sql`json_extract(${schema.capsules.recordJson}, '$.status') = 'destroyed'`,
+      ))),
+    )).run();
   }
 
   // -- Source (+ snapshots) ---------------------------------------------------
@@ -12996,6 +13196,46 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     }
     await this.#initialized;
   }
+}
+
+function d1ModuleSecretOwner(row: {
+  readonly ownerAccountId: string | null;
+  readonly ownershipEpoch: number;
+  readonly managementState: string;
+  readonly managementEpoch: number;
+}): Parameters<typeof moduleSecretRebindValid>[4] {
+  if (row.ownerAccountId === null ||
+      (row.managementState !== "active" && row.managementState !== "draining" &&
+        row.managementState !== "frozen")) return undefined;
+  return {
+    ownerAccountId: row.ownerAccountId,
+    ownershipEpoch: row.ownershipEpoch,
+    managementState: row.managementState,
+    managementEpoch: row.managementEpoch,
+  };
+}
+
+/** A losing pointer CAS selects no row; a colliding secret identity rolls back the whole batch. */
+function d1InsertReboundModuleSecretBlobStmt(
+  orm: DrizzleD1Database<typeof schema>,
+  blob: StoredSecretBlob,
+  reboundCapsuleGuard: SQL,
+) {
+  const candidate = orm.select({
+    id: sql<string>`${blob.id}`.as("id"),
+    connectionId: sql<string>`${blob.connectionId}`.as("connectionId"),
+    workspaceId: sql<string | null>`${blob.workspaceId ?? null}`.as("workspaceId"),
+    kind: sql<string>`${blob.kind}`.as("kind"),
+    ciphertext: sql<string>`${blob.ciphertext}`.as("ciphertext"),
+    encryptedDek: sql<string>`${blob.encryptedDek}`.as("encryptedDek"),
+    nonce: sql<string>`${blob.nonce}`.as("nonce"),
+    aad: sql<string>`${blob.aad}`.as("aad"),
+    keyVersion: sql<number>`${blob.keyVersion}`.as("keyVersion"),
+    createdAt: sql<string>`${blob.createdAt}`.as("createdAt"),
+    rotatedAt: sql<string | null>`${blob.rotatedAt ?? null}`.as("rotatedAt"),
+    blobJson: sql<StoredSecretBlob>`${JSON.stringify(blob)}`.as("blobJson"),
+  }).from(sql`(select 1) as rebound_module_secret`).where(reboundCapsuleGuard);
+  return orm.insert(schema.secretBlobs).select(candidate);
 }
 
 export function createCloudflareD1OpenTofuControlStore(

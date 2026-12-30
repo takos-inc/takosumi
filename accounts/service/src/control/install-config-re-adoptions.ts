@@ -8,9 +8,10 @@ import type {
 } from "takosumi-contract/install-configs";
 import { normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
 import type { ProviderBindingSet } from "takosumi-contract/connections";
+import type { CapsuleOwnership } from "../../../../core/domains/app-ownership/store.ts";
 import type { RepositoryManifestDocument } from "takosumi-contract/repository-manifest";
 import type { Source, SourceSnapshot } from "takosumi-contract/sources";
-import { capsuleScopeRef } from "takosumi-contract/capsules";
+import { capsuleScopeRef, normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
 
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import {
@@ -23,7 +24,7 @@ import {
   type WorkspaceManagementAuthority,
 } from "../../../../core/domains/deploy-control/store.ts";
 import type { ControlPlaneOperations } from "../control-operations.ts";
-import { activeGitRevisionPreparation } from "../../../../core/domains/install-plans/store.ts";
+import { activeGitRevisionPreparation, type StoredGitInstallPlan } from "../../../../core/domains/install-plans/store.ts";
 import {
   errorJson,
   json,
@@ -35,6 +36,7 @@ import {
   type ControlDispatchContext,
 } from "./shared.ts";
 import { isPlainJsonObject, modulePathValue } from "./parse.ts";
+import { sameGitName } from "./git-source-identity.ts";
 import { DEFAULT_CAPSULE_INSTALL_CONFIG_ID } from "../../../../core/domains/capsules/default_install_config.ts";
 import { hasValidDerivedTargetSeal, installConfigSuccessorDigest, pendingRepositoryReAdoptionReceipt, reAdoptionTargetInstallConfigId } from "../../../../core/domains/capsules/repository_re_adoption.ts";
 import {
@@ -51,6 +53,8 @@ const MAX_REVIEWED_USER_VARIABLE_JSON_DEPTH = 32;
 const MAX_REVIEWED_USER_VARIABLE_JSON_NODES = 4_096;
 const MAX_REVIEWED_USER_VARIABLE_JSON_KEY_BYTES = 256;
 const MAX_REVIEWED_USER_VARIABLE_JSON_STRING_BYTES = 32 * 1_024;
+const MAX_MODULE_SECRET_VALUE_BYTES = 32 * 1_024;
+const MAX_MODULE_SECRET_TOTAL_BYTES = 1_048_576;
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
 const EMPTY_DERIVED_TARGET_DIGEST = `sha256:${"0".repeat(64)}`;
 const UTF8_ENCODER = new TextEncoder();
@@ -67,6 +71,9 @@ export interface ReAdoptionReceipt {
   readonly previousStateGeneration: number;
   readonly previousStateVersionId?: string;
   readonly previousExecutionAuthorityEpoch: number;
+  readonly previousOwnerAccountId?: string;
+  readonly previousOwnershipEpoch?: number;
+  readonly previousManagementEpoch?: number;
   /** Exact value-free ProviderBindingSet slot pinned by the GET-issued guard. */
   readonly previousProviderBindingSetAuthorityDigest?: string;
   /** Exact value-free successor authority, present for configuration Plans. */
@@ -105,6 +112,99 @@ export interface ReAdoptionCasExpected {
     InstallConfigCommittedPostApplyRecoveryProof;
 }
 
+type CurrentProtectedTargetEvidence = {
+  readonly sourceSnapshotId: string;
+  readonly compatibilityReportId: string;
+  readonly gitUrl: string;
+  readonly resolvedCommit: string;
+  readonly applyRunId: string;
+  readonly planRunId: string;
+};
+
+/** The applied Plan, rather than a reused InstallConfig, chooses the current code. */
+export async function currentProtectedTargetEvidence(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+  config: InstallConfig,
+): Promise<CurrentProtectedTargetEvidence | undefined> {
+  const stateId = capsule.currentStateVersionId;
+  if (capsule.status !== "active" || !stateId || capsule.currentStateGeneration < 1 ||
+    !config.internal?.repositoryInstallUxDigest || !config.moduleSecretNames?.length ||
+    await activeGitRevisionPreparation(ctx.operations.gitInstallPlans, capsule, Date.now()) !== undefined ||
+    await readPendingRepositoryReAdoptionReceipt(ctx.operations, capsule, config) !== undefined) return undefined;
+  const { stateVersion } = await ctx.operations.getStateVersion(stateId);
+  if (stateVersion.id !== stateId || stateVersion.capsuleId !== capsule.id ||
+    stateVersion.workspaceId !== capsule.workspaceId ||
+    stateVersion.environment !== capsule.environment ||
+    stateVersion.generation !== capsule.currentStateGeneration) return undefined;
+  const applied = await ctx.operations.getRun(stateVersion.createdByRunId);
+  if (applied.id !== stateVersion.createdByRunId || applied.type !== "apply" ||
+    applied.status !== "succeeded" || applied.capsuleId !== capsule.id ||
+    applied.workspaceId !== capsule.workspaceId ||
+    applied.environment !== capsule.environment ||
+    !applied.planRunId || !applied.sourceSnapshotId) return undefined;
+  const { planRun } = await ctx.operations.getPlanRun(applied.planRunId);
+  if (planRun.id !== applied.planRunId || planRun.status !== "succeeded" ||
+    planRun.operation === "destroy" || planRun.capsuleId !== capsule.id ||
+    planRun.workspaceId !== capsule.workspaceId ||
+    planRun.capsuleContext?.environment !== capsule.environment ||
+    planRun.appliedApplyRunId !== applied.id ||
+    planRun.sourceSnapshotId !== applied.sourceSnapshotId ||
+    !planRun.compatibilityReportId || planRun.source.kind !== "git" ||
+    // Apply summaries can omit the module path. Its immutable Plan must name
+    // the exact same module, including for non-root Store applications.
+    (planRun.source.modulePath ?? ".") !== (config.modulePath ?? ".") ||
+    (applied.modulePath !== undefined && applied.modulePath !== (planRun.source.modulePath ?? ".")) ||
+    typeof planRun.source.commit !== "string" ||
+    !/^[0-9a-f]{40}$/iu.test(planRun.source.commit) ||
+    (planRun.sourceCommit !== undefined &&
+      planRun.sourceCommit !== planRun.source.commit)) return undefined;
+  const list = ctx.operations.listCapsuleRunsPage;
+  if (!list) return undefined;
+  const epoch = await ctx.operations.capsules.getCapsuleExecutionAuthorityEpoch(capsule.id);
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page += 1) {
+    const result = await list(capsule.id, {
+      workspaceId: capsule.workspaceId, limit: 100, types: ["plan"],
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const run of result.runs) {
+      if (run.type !== "plan") return undefined;
+      if (run.status !== "queued" && run.status !== "running" &&
+        run.status !== "waiting_approval" && run.status !== "succeeded") continue;
+      const { planRun: candidate } = await ctx.operations.getPlanRun(run.id);
+      if (candidate.capsuleId === capsule.id &&
+        candidate.capsuleCurrentStateVersionId === stateId &&
+        (candidate.capsuleExecutionAuthorityEpoch ?? 1) === epoch &&
+        candidate.appliedApplyRunId === undefined) return undefined;
+    }
+    if (!result.nextCursor) return {
+      sourceSnapshotId: planRun.sourceSnapshotId,
+      compatibilityReportId: planRun.compatibilityReportId,
+      gitUrl: planRun.source.url,
+      resolvedCommit: planRun.source.commit,
+      applyRunId: applied.id,
+      planRunId: planRun.id,
+    };
+    if (cursor === result.nextCursor) return undefined;
+    cursor = result.nextCursor;
+  }
+  return undefined;
+}
+
+export function matchesCurrentRevision(plan: StoredGitInstallPlan, capsule: Capsule, configDigest: string): boolean {
+  return plan.operation === "revision" && plan.workspaceId === capsule.workspaceId &&
+    plan.capsuleId === capsule.id && plan.sourceId === capsule.sourceId &&
+    plan.installConfigId === capsule.installConfigId && !!plan.sourceSnapshotId && !!plan.installModulePath &&
+    typeof plan.revision?.targetRef === "string" &&
+    plan.source.ref === plan.revision.targetRef && plan.capsule.name === capsule.name &&
+    plan.capsule.environment === capsule.environment &&
+    plan.revision.base.installConfigId === capsule.installConfigId &&
+    plan.revision.base.installConfigDigest === configDigest &&
+    plan.revision.base.capsuleStateGeneration === capsule.currentStateGeneration &&
+    plan.revision.base.capsuleStateVersionId === capsule.currentStateVersionId;
+}
+
 export async function handleCapsuleInstallConfigReAdoption(
   ctx: ControlDispatchContext,
   capsule: Capsule,
@@ -124,11 +224,25 @@ export async function handleCapsuleInstallConfigReAdoption(
     );
   }
   const actorSubject = ctx.session.subject;
+  const moduleSecretValues = request.moduleSecretValues;
+  const replacementOwner = moduleSecretValues === undefined
+    ? undefined
+    : await activeReAdoptionOwner(ctx.operations, capsule.id, actorSubject);
+  if (moduleSecretValues !== undefined && !replacementOwner) {
+    return ownerOnly(ctx.request);
+  }
   const idempotencyKeyHash = await stableJsonDigest(key);
+  const { moduleSecretValues: _transientValues, ...valueFreeRequest } = request;
   const requestDigest = await stableJsonDigest({
     operation: "capsule_install_config_re_adoption_v1",
     capsuleId: capsule.id,
-    ...request,
+    ...valueFreeRequest,
+    ...(moduleSecretValues === undefined ? {} : {
+      moduleSecretChange: {
+        kind: "replace",
+        names: Object.keys(moduleSecretValues).sort(),
+      },
+    }),
   });
   const targetInstallConfigId = await reAdoptionTargetInstallConfigId({
     scopeRef: capsuleScopeRef(capsule),
@@ -156,6 +270,8 @@ export async function handleCapsuleInstallConfigReAdoption(
     if (!(await hasValidDerivedTargetSeal(replayTarget))) {
       return idempotencyConflict(ctx.request);
     }
+    if ((replayTarget.moduleSecretGeneration === replayTarget.id) !==
+      (moduleSecretValues !== undefined)) return idempotencyConflict(ctx.request);
     return await rebindResponse({
       operations: ctx.operations,
       capsule,
@@ -164,6 +280,7 @@ export async function handleCapsuleInstallConfigReAdoption(
       actorSubject,
       requestDigest,
       reason: replay.reason,
+      ...(moduleSecretValues ? { moduleSecretValues } : {}),
       expected: {
         installConfigId: replay.previousInstallConfigId,
         installConfigDigest: replay.previousInstallConfigDigest,
@@ -208,6 +325,9 @@ export async function handleCapsuleInstallConfigReAdoption(
       { reason: "capsule_uninstalled" },
     );
   }
+  if (moduleSecretValues !== undefined && current.status !== "active") {
+    return errorJson("failed_precondition", "The app must be active for a protected setting change.", 409, ctx.request);
+  }
   if (
     current.status === "destroyed" ||
     current.status === "disabled" ||
@@ -243,6 +363,7 @@ export async function handleCapsuleInstallConfigReAdoption(
     source.id !== current.sourceId ||
     source.workspaceId !== current.workspaceId ||
     source.status !== "active" ||
+    sourceSnapshot.id !== request.sourceSnapshotId ||
     sourceSnapshot.sourceId !== source.id ||
     sourceSnapshot.workspaceId !== current.workspaceId
   ) {
@@ -273,6 +394,10 @@ export async function handleCapsuleInstallConfigReAdoption(
     );
   }
   const { baseConfig, modulePath } = resolved;
+  if (baseConfig.runnerId !== undefined && baseConfig.runnerId !== currentConfig.runnerId) {
+    return errorJson("failed_precondition",
+      "The selected host policy requires a different execution destination.", 409, ctx.request);
+  }
   const reviewedVariables = jsonRecord(currentConfig.variableMapping);
   if (!reviewedVariables) {
     throw new OpenTofuControllerError(
@@ -302,18 +427,54 @@ export async function handleCapsuleInstallConfigReAdoption(
       ctx.request,
     );
   }
-  const compatibility = await ctx.operations.createSourceCompatibilityCheck(
-    source.id,
-    {
-      sourceSnapshotId: sourceSnapshot.id,
-      modulePath,
-      installConfigId: baseConfig.id,
-    },
-    {
-      kind: "captured",
-      authority: expectedWorkspaceManagementAuthority,
-    },
-  );
+  // A dashboard review already has an immutable, paid inspection. Resolve
+  // the report from its own applied Plan or revision, never from a caller's
+  // report ID or an unapproved second runner invocation.
+  let reviewedReportId: string | undefined;
+  if (request.target === "current") {
+    const evidence = await currentProtectedTargetEvidence(ctx, current, currentConfig);
+    if (!evidence || !await activeReAdoptionOwner(ctx.operations, current.id, actorSubject) ||
+      evidence.sourceSnapshotId !== sourceSnapshot.id ||
+      source.ownerCapsuleId !== current.id || sourceSnapshot.origin !== "git" ||
+      sourceSnapshot.path !== source.defaultPath ||
+      !sameGitName(sourceSnapshot.ref, source.defaultRef) ||
+      sourceSnapshot.resolvedCommit !== evidence.resolvedCommit ||
+      normalizeInstallConfigSourceUrl(sourceSnapshot.url) !== normalizeInstallConfigSourceUrl(source.url) ||
+      normalizeInstallConfigSourceUrl(evidence.gitUrl) !== normalizeInstallConfigSourceUrl(source.url) ||
+      sourceSnapshot.repositoryManifest?.status !== "present" ||
+      sourceSnapshot.repositoryManifest.digest !== currentConfig.internal?.repositoryInstallUxDigest ||
+      modulePath !== (currentConfig.modulePath ?? ".")) {
+      return staleReviewedContext(ctx);
+    }
+    reviewedReportId = evidence.compatibilityReportId;
+  } else if (request.revisionPlanId) {
+    const revision = await ctx.operations.gitInstallPlans.get(request.revisionPlanId);
+    if (!revision || revision.id !== request.revisionPlanId ||
+      !matchesCurrentRevision(revision, current, currentDigest) ||
+      revision.sourceSnapshotId !== sourceSnapshot.id || revision.installModulePath !== modulePath ||
+      sourceSnapshot.origin !== "git" || !revision.compatibilityReportId ||
+      sourceSnapshot.path !== revision.source.path || !sameGitName(sourceSnapshot.ref, revision.revision!.targetRef) ||
+      normalizeInstallConfigSourceUrl(revision.source.url) !== normalizeInstallConfigSourceUrl(source.url) ||
+      normalizeInstallConfigSourceUrl(sourceSnapshot.url) !== normalizeInstallConfigSourceUrl(source.url)) {
+      return staleReviewedContext(ctx);
+    }
+    reviewedReportId = revision.compatibilityReportId;
+  }
+  const compatibility = reviewedReportId
+    ? await ctx.operations.getCompatibilityReport(reviewedReportId)
+    : await ctx.operations.createSourceCompatibilityCheck(
+        source.id,
+        { sourceSnapshotId: sourceSnapshot.id, modulePath, installConfigId: baseConfig.id },
+        { kind: "captured", authority: expectedWorkspaceManagementAuthority },
+      );
+  if (reviewedReportId && (compatibility.report.id !== reviewedReportId ||
+    compatibility.report.sourceId !== source.id ||
+    compatibility.report.sourceSnapshotId !== sourceSnapshot.id ||
+    (compatibility.report.capsuleId !== undefined && compatibility.report.capsuleId !== current.id) ||
+    normalizeCompatibilityReportModulePath(compatibility.report.modulePath) !== modulePath ||
+    compatibility.report.level !== "ready")) {
+    return staleReviewedContext(ctx);
+  }
   const adoption = await adoptRepoOwnedInstallConfig({
     operations: ctx.operations,
     source,
@@ -343,6 +504,39 @@ export async function handleCapsuleInstallConfigReAdoption(
       ctx.request,
     );
   }
+  // A protected profile may be retained or introduced only for the same app,
+  // Source, and executable module. Values never enter compiled configuration.
+  if (!compatibleReAdoptionSecretProfile({
+    currentConfig,
+    source,
+    modulePath: adoption.modulePath,
+    moduleSecretNames: adoption.moduleSecretNames,
+  })) {
+    return errorJson(
+      "failed_precondition",
+      "The repository secret inputs changed; this app requires separate secret authority.",
+      409,
+      ctx.request,
+    );
+  }
+  const secretNames = adoption.moduleSecretNames;
+  const owner = secretNames?.length
+    ? replacementOwner ?? await activeReAdoptionOwner(ctx.operations, current.id, actorSubject)
+    : undefined;
+  if (secretNames?.length && !owner) return ownerOnly(ctx.request);
+  if (secretNames?.length && source.ownerCapsuleId !== current.id) {
+    return errorJson("failed_precondition", "The app no longer owns its reviewed Source.", 409, ctx.request);
+  }
+  if (secretNames?.length && moduleSecretValues === undefined &&
+    (currentConfig.moduleSecretNames === undefined ||
+      await ctx.operations.capsules.canReuseModuleSecretForOwner?.(current.id, owner!.ownerAccountId) !== true)) {
+    return errorJson("failed_precondition", "The protected settings require current owner re-entry.", 409, ctx.request);
+  }
+  if (moduleSecretValues !== undefined &&
+    (!secretNames?.length || JSON.stringify(Object.keys(moduleSecretValues).sort()) !==
+      JSON.stringify(secretNames))) {
+    return errorJson("failed_precondition", "The protected setting names do not match the reviewed module.", 409, ctx.request);
+  }
   // This timestamp only orders immutable InstallConfig authority and stays
   // deterministic for same-key callers. OIDC activation is fenced separately
   // by the Capsule epoch + exact config/profile digest, never by wall-clock
@@ -367,6 +561,11 @@ export async function handleCapsuleInstallConfigReAdoption(
       ? { previousStateVersionId: current.currentStateVersionId }
       : {}),
     previousExecutionAuthorityEpoch: authority.executionAuthorityEpoch,
+    ...(moduleSecretValues !== undefined && owner ? {
+      previousOwnerAccountId: owner.ownerAccountId,
+      previousOwnershipEpoch: owner.ownershipEpoch,
+      previousManagementEpoch: owner.managementEpoch,
+    } : {}),
     previousProviderBindingSetAuthorityDigest:
       authority.providerBindingSetAuthorityDigest,
     authorityGuard: authority.authorityGuard,
@@ -381,12 +580,19 @@ export async function handleCapsuleInstallConfigReAdoption(
   };
   const target = await buildSealedReAdoptionTarget({
     id: targetInstallConfigId,
-    baseConfig,
+    // An app settings review cannot move execution to a different provider
+    // or discard the payer's selected runner when the generic base has none.
+    baseConfig: currentConfig.runnerId ? { ...baseConfig, runnerId: currentConfig.runnerId } : baseConfig,
     adoption,
     sourceUrl: source.url,
     sourcePath: source.defaultPath,
     capsuleName: current.name,
     workspaceId: current.workspaceId,
+    ...(moduleSecretValues !== undefined
+      ? { moduleSecretGeneration: targetInstallConfigId }
+      : currentConfig.moduleSecretGeneration
+        ? { moduleSecretGeneration: currentConfig.moduleSecretGeneration }
+        : {}),
     receiptCore,
     now,
   });
@@ -426,6 +632,7 @@ export async function handleCapsuleInstallConfigReAdoption(
     actorSubject,
     requestDigest,
     reason: request.reason,
+    ...(moduleSecretValues ? { moduleSecretValues } : {}),
     expected: {
       installConfigId: currentConfig.id,
       installConfigDigest: currentDigest,
@@ -493,6 +700,7 @@ function derivedTarget(input: {
   readonly sourcePath: string;
   readonly capsuleName: string;
   readonly workspaceId: string;
+  readonly moduleSecretGeneration?: string;
   readonly receipt: ReAdoptionReceipt;
   readonly now: string;
 }): InstallConfig {
@@ -503,6 +711,8 @@ function derivedTarget(input: {
     internal: _internal,
     sourceSelector: _sourceSelector,
     modulePath: _modulePath,
+    moduleSecretNames: _moduleSecretNames,
+    moduleSecretGeneration: _moduleSecretGeneration,
     createdAt: _createdAt,
     updatedAt: _updatedAt,
     ...baseMaterial
@@ -514,6 +724,12 @@ function derivedTarget(input: {
     name: `${input.capsuleName}-repository-re-adoption`,
     sourceSelector: { url: input.sourceUrl, path: input.sourcePath },
     modulePath: input.adoption.modulePath,
+    ...(input.adoption.moduleSecretNames?.length
+      ? { moduleSecretNames: input.adoption.moduleSecretNames }
+      : {}),
+    ...(input.moduleSecretGeneration
+      ? { moduleSecretGeneration: input.moduleSecretGeneration }
+      : {}),
     internal: {
       reason: "per_install_overrides",
       sourceSnapshotId: input.adoption.sourceSnapshotId,
@@ -523,6 +739,9 @@ function derivedTarget(input: {
     variablePresentation: input.adoption.variablePresentation,
     installExperience: input.adoption.installExperience,
     variableMapping: input.adoption.variableMapping,
+    ...(input.adoption.installContextVariableMapping
+      ? { installContextVariableMapping: input.adoption.installContextVariableMapping }
+      : {}),
     interfaceBlueprints: input.adoption.interfaceBlueprints,
     ...(input.adoption.requiredInterfaces
       ? { requiredInterfaces: input.adoption.requiredInterfaces }
@@ -542,6 +761,39 @@ function derivedTarget(input: {
   };
 }
 
+/** Value-free scope check shared by the reviewed mutation and input context. */
+export function compatibleReAdoptionSecretProfile(input: {
+  readonly currentConfig: InstallConfig;
+  readonly source: Source;
+  readonly modulePath: string;
+  readonly moduleSecretNames: readonly string[] | undefined;
+}): boolean {
+  const currentNames = input.currentConfig.moduleSecretNames;
+  const targetNames = input.moduleSecretNames;
+  if (targetNames === undefined) return currentNames === undefined &&
+    input.currentConfig.moduleSecretGeneration === undefined;
+  if (!targetNames.length ||
+    (input.currentConfig.modulePath ?? ".") !== input.modulePath ||
+    (input.currentConfig.sourceSelector !== undefined &&
+      (input.currentConfig.sourceSelector.path !== input.source.defaultPath ||
+        normalizeInstallConfigSourceUrl(input.currentConfig.sourceSelector.url) !==
+          normalizeInstallConfigSourceUrl(input.source.url)))) return false;
+  if (currentNames !== undefined &&
+    (currentNames.length !== targetNames.length || !currentNames.length)) return false;
+  const ordinaryKeys = [
+    ...Object.keys(input.currentConfig.variableMapping),
+    ...Object.keys(input.currentConfig.installContextVariableMapping ?? {}),
+  ];
+  for (let index = 0; index < targetNames.length; index += 1) {
+    const name = targetNames[index];
+    if (!name || (index > 0 && targetNames[index - 1]! >= name) ||
+      (currentNames !== undefined && currentNames[index] !== name) ||
+      ordinaryKeys.some((key) => key === name || key.startsWith(`${name}.`))) return false;
+  }
+  return currentNames !== undefined ||
+    input.currentConfig.moduleSecretGeneration === undefined;
+}
+
 /**
  * Builds the exact insert-only InstallConfig successor and seals all of its
  * immutable material, including the value-free authority receipt. The caller
@@ -558,6 +810,7 @@ export async function buildSealedReAdoptionTarget(input: {
   readonly sourcePath: string;
   readonly capsuleName: string;
   readonly workspaceId: string;
+  readonly moduleSecretGeneration?: string;
   readonly receiptCore: Omit<ReAdoptionReceipt, "derivedTargetDigest">;
   readonly now: string;
 }): Promise<InstallConfig> {
@@ -590,6 +843,7 @@ async function rebindResponse(input: {
   readonly actorSubject: string;
   readonly requestDigest: string;
   readonly reason: string;
+  readonly moduleSecretValues?: Readonly<Record<string, string>>;
   readonly expected: ReAdoptionCasExpected;
 }): Promise<Response> {
   const sourceSnapshotId = input.target.internal?.reAdoption?.sourceSnapshotId;
@@ -609,6 +863,9 @@ async function rebindResponse(input: {
     actorSubject: input.actorSubject,
     reason: input.reason,
     requestDigest: input.requestDigest,
+    ...(input.moduleSecretValues
+      ? { moduleSecretValues: input.moduleSecretValues }
+      : {}),
   });
   return json({
     capsule: publicCapsule(result.capsule),
@@ -636,6 +893,29 @@ async function existingTarget(
     }
     throw error;
   }
+}
+
+/** Require a physical app owner; Workspace fallback cannot authorize re-entry. */
+export async function activeReAdoptionOwner(
+  operations: ControlPlaneOperations,
+  capsuleId: string,
+  actorSubject: string,
+): Promise<CapsuleOwnership | undefined> {
+  const store = operations.appOwnership;
+  if (!store) return undefined;
+  const fence = store.readOwnershipFence
+    ? await store.readOwnershipFence(capsuleId)
+    : { schemaAvailable: true, ownership: await store.getOwnership(capsuleId) };
+  const owner = fence.schemaAvailable ? fence.ownership : undefined;
+  return owner?.capsuleId === capsuleId &&
+      owner.ownerAccountId === actorSubject &&
+      owner.managementState === "active"
+    ? owner
+    : undefined;
+}
+
+function ownerOnly(request: Request): Response {
+  return errorJson("app_owner_only", "Only the current app owner can change protected settings.", 403, request);
 }
 
 export type ReAdoptionBaseInstallConfigResolution =
@@ -681,7 +961,8 @@ export async function resolveReAdoptionBaseInstallConfig(input: {
     baseConfig.workspaceId !== undefined ||
     baseConfig.internal !== undefined ||
     baseConfig.sourceSelector !== undefined ||
-    baseConfig.store !== undefined
+    baseConfig.store !== undefined ||
+    baseConfig.moduleSecretNames !== undefined
   ) {
     return {
       ok: false,
@@ -808,6 +1089,11 @@ export async function readPendingRepositoryReAdoption(
   return snapshot;
 }
 
+function staleReviewedContext(ctx: ControlDispatchContext): Response {
+  return errorJson("failed_precondition", "Read the current app and its reviewed version again.",
+    409, ctx.request, {}, { reason: "re_adoption_input_context_stale" });
+}
+
 function parseRequest(
   value: Readonly<Record<string, unknown>>,
 ): CreateCapsuleInstallConfigReAdoptionRequest | undefined {
@@ -816,6 +1102,9 @@ function parseRequest(
     "sourceSnapshotId",
     "reason",
     "reviewedUserVariables",
+    "moduleSecretValues",
+    "target",
+    "revisionPlanId",
     "expected",
   ]);
   if (Object.keys(value).some((key) => !allowed.has(key))) return undefined;
@@ -835,15 +1124,23 @@ function parseRequest(
   ) {
     return undefined;
   }
+  const revisionPlanId = exactString(value.revisionPlanId);
+  if ((value.target !== undefined && value.target !== "current") ||
+    (value.revisionPlanId !== undefined && (!revisionPlanId || revisionPlanId.length > 256 ||
+      value.target !== undefined))) return undefined;
   const sourceSnapshotId = exactString(value.sourceSnapshotId);
   const reason = exactString(value.reason);
   const reviewedUserVariables = value.reviewedUserVariables === undefined
     ? undefined
     : reviewedUserVariablesRecord(value.reviewedUserVariables);
+  const moduleSecretValues = value.moduleSecretValues === undefined
+    ? undefined
+    : moduleSecretValuesRecord(value.moduleSecretValues);
   const authorityGuard = exactString(expected.authorityGuard);
   if (
     (value.reviewedUserVariables !== undefined &&
       reviewedUserVariables === undefined) ||
+    (value.moduleSecretValues !== undefined && moduleSecretValues === undefined) ||
     !sourceSnapshotId ||
     !reason ||
     new TextEncoder().encode(reason).byteLength > MAX_REASON_BYTES ||
@@ -858,11 +1155,33 @@ function parseRequest(
     ...(baseInstallConfigId ? { baseInstallConfigId } : {}),
     sourceSnapshotId,
     reason,
+    ...(value.target === "current" ? { target: "current" as const } : {}),
+    ...(revisionPlanId ? { revisionPlanId } : {}),
     ...(reviewedUserVariables ? { reviewedUserVariables } : {}),
+    ...(moduleSecretValues ? { moduleSecretValues } : {}),
     expected: {
       authorityGuard,
     },
   };
+}
+
+/** Bound transient values without interpreting or formatting any of them. */
+function moduleSecretValuesRecord(
+  value: unknown,
+): Readonly<Record<string, string>> | undefined {
+  if (!isPlainJsonObject(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length < 1 || entries.length > 64) return undefined;
+  let totalBytes = 0;
+  for (const [name, secret] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) || name.length > 128 ||
+      typeof secret !== "string" || secret.length < 8) return undefined;
+    const bytes = UTF8_ENCODER.encode(secret).byteLength;
+    if (bytes > MAX_MODULE_SECRET_VALUE_BYTES) return undefined;
+    totalBytes += bytes;
+    if (totalBytes > MAX_MODULE_SECRET_TOTAL_BYTES) return undefined;
+  }
+  return Object.fromEntries(entries) as Readonly<Record<string, string>>;
 }
 
 function jsonRecord(

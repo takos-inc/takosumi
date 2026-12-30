@@ -32,6 +32,8 @@ import type { CapsuleAppLink } from "takosumi-contract";
 import { ControlApiError } from "../../../../../dashboard/src/lib/control-api-error.ts";
 import {
   buildReAdoptionInputs,
+  buildReAdoptionModuleSecrets,
+  prepareSecretRevisionInputs,
   initialReAdoptionDrafts,
   reAdoptionRevisionFromError,
 } from "../../../../../dashboard/src/lib/re-adoption-inputs.ts";
@@ -405,7 +407,12 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
   const reAdoption = read("views/app/AppReAdoptionInputs.tsx");
 
   test("AppVersionSection keeps autoUpdate focusable while saving, wires busy on Check/Rollback/Pin, and keeps Retry mounted", () => {
-    expect(workspace).toContain('onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}');
+    const reviewBindings = workspace.replace(/\s+/gu, " ");
+    for (const target of ["re_adoption", "module-secret-rotation"]) {
+      expect(reviewBindings).toContain(
+        `onReview={(create, privateInput) => startReview("version", "update", create, { restartable: false, target: "${target}", ...(privateInput ? { privateInput: true } : {}), })}`,
+      );
+    }
     expect(version).toContain('props.startingTarget === "pin"');
     expect(version).toContain('props.startingTarget === "update" && requestedAction() === "pin"');
     expect(version).toContain('props.starting && props.startingTarget === "update" && requestedAction() !== "pin"');
@@ -425,7 +432,7 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
 
   test("AppReAdoptionInputs records per-field validation errors, clears them in edit(), and wires Read/Submit busy", async () => {
     const solid = await loadSolid();
-    const formSource = between(reAdoption, "  const [context, setContext]", "\n  return (");
+    const formSource = between(reAdoption, "  const [context, setContext]", "\n  const renderVariable =");
 
     let submittingDuringReview: boolean | undefined;
     const harness = solid.createRoot((dispose) => {
@@ -449,6 +456,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
         "friendlyError",
         "t",
         "buildReAdoptionInputs",
+        "buildReAdoptionModuleSecrets",
+        "prepareSecretRevisionInputs",
+        "randomUuid",
         "initialReAdoptionDrafts",
         "createReAdoptionPlanSubmission",
         "ControlApiError",
@@ -464,6 +474,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
         (cause: unknown) => ({ message: cause instanceof Error ? cause.message : "err" }),
         (key: string) => key,
         buildReAdoptionInputs,
+        buildReAdoptionModuleSecrets,
+        prepareSecretRevisionInputs,
+        () => crypto.randomUUID(),
         initialReAdoptionDrafts,
         createReAdoptionPlanSubmission,
         ControlApiError,
@@ -507,7 +520,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
     expect(reAdoption).toContain('invalid={isInvalid() && draft()?.mode !== "set"}');
     expect(reAdoption).toContain("invalid={isInvalid()}");
     expect(reAdoption).toContain(
-      "busy={submitting()}\n            disabled={(props.busy && !submitting()) || reading() || Boolean(current().blockedReason) || Boolean(completedPlanId())}",
+      "busy={submitting()}\n            disabled={(props.busy && !submitting()) || reading() || Boolean(current().blockedReason) || Boolean(completedPlanId()) ||" +
+        '\n              (props.target === "current" && current().moduleSecretInputRequired !== true && !replaceModuleSecrets()) ||' +
+        '\n              (props.target === "current" && !(current().moduleSecretInputs?.length))}',
     );
   });
 });

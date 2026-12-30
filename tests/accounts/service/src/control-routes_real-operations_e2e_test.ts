@@ -15,6 +15,7 @@ import { createConnectionOAuthHelpers } from "../../../../core/api/connection_oa
 import { StaticSecretConnectionVault } from "../../../../core/adapters/vault/mod.ts";
 import { PartitionedSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
+import { createModuleSecretMaterial, moduleSecretOwnerRef } from "../../../../core/domains/deploy-control/module_secret_material.ts";
 import {
   capsuleInstallConfigReAdoptionAuthoritySnapshot,
   hasValidDerivedTargetSeal,
@@ -6208,6 +6209,8 @@ type ReAdoptionRouteFixtureOptions = {
   readonly currentVariableMapping?: Readonly<Record<string, unknown>>;
   readonly currentInstallConfig?: Partial<InstallConfig>;
   readonly repositoryInputs?: readonly RepositoryInstallUxInput[];
+  readonly sealedModuleSecretNames?: readonly string[];
+  readonly hclSecretNames?: readonly string[];
   readonly deployStore?: OpenTofuControlStore;
   readonly appOwnershipStore?: AppOwnershipStore;
 };
@@ -6224,6 +6227,9 @@ async function reAdoptionRouteFixture(
   const cookie = seedSession(accountStore);
   const foreignCookie = seedSession(accountStore, `foreign_${suffix}`);
   const deployStore = options.deployStore ?? new InMemoryOpenTofuControlStore();
+  const secretCrypto = options.sealedModuleSecretNames?.length || options.hclSecretNames?.length
+    ? new PartitionedSecretBoundaryCrypto({ globalPassphrase: crypto.randomUUID() + crypto.randomUUID() })
+    : undefined;
   const repositoryInputs = options.repositoryInputs ?? [
     {
       name: "public_url",
@@ -6261,7 +6267,9 @@ async function reAdoptionRouteFixture(
             : undefined;
           return `variable "${input.name}" {\n  type = ${type}${
             defaultValue === undefined ? "" : `\n  default = ${defaultValue}`
-          }\n}`;
+          }${input.secret === true && (options.hclSecretNames ?? options.sealedModuleSecretNames)?.includes(input.name)
+            ? "\n  sensitive = true\n  ephemeral = true"
+            : ""}\n}`;
         })
         .join("\n\n");
       return Promise.resolve([
@@ -6349,6 +6357,7 @@ output "launch_url" { value = var.public_url }
     role: "takosumi-api",
     runtimeEnv: { TAKOSUMI_DEV_MODE: "1" },
     opentofuControlStore: deployStore,
+    ...(secretCrypto ? { secretCrypto } : {}),
     opentofuRunner: runner,
     opentofuConnectionVault: fakeProviderVault() as never,
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
@@ -6358,17 +6367,44 @@ output "launch_url" { value = var.public_url }
   });
   const snapshotId = `snap_re_adoption_${suffix}`;
   const workspaceId = `ws_re_adoption_${suffix}`;
-  const seeded = await seedCapsuleModel(deployStore, {
+  const capsuleId = `cap_re_adoption_${suffix}`;
+  const sourceId = `src_re_adoption_${suffix}`;
+  const modulePath = options.genericDefault ? "deploy/opentofu/cloudflare" : ".";
+  const moduleSecretBlob = secretCrypto && options.sealedModuleSecretNames?.length
+    ? await createModuleSecretMaterial({ store: deployStore, crypto: secretCrypto }).prepare({
+      workspaceId, capsuleId, sourceId, modulePath,
+      ownerAccountId: "user_test", names: options.sealedModuleSecretNames,
+    }, Object.fromEntries(options.sealedModuleSecretNames.map((name) => [name, `synthetic-${name}-fixture-value`])))
+    : undefined;
+  // The shared model fixture seeds unsealed apps. Inject only this prepared
+  // blob into its one atomic initial-authority write for the sealed route case.
+  const initialStore = moduleSecretBlob
+    ? new Proxy(deployStore, {
+      get(target, property) {
+        if (property === "createCapsuleInitialAuthority") {
+          return (input: Parameters<OpenTofuControlStore["createCapsuleInitialAuthority"]>[0]) =>
+            target.createCapsuleInitialAuthority({ ...input, moduleSecretBlob });
+        }
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    })
+    : deployStore;
+  const seeded = await seedCapsuleModel(initialStore, {
     workspaceId,
-    sourceId: `src_re_adoption_${suffix}`,
+    sourceId,
     snapshotId,
-    capsuleId: `cap_re_adoption_${suffix}`,
+    capsuleId,
     installConfigId: `icfg_old_derived_${suffix}`,
     sourceUrl: repositoryUrl,
     name: `takos-${suffix}`,
     installConfig: {
       workspaceId,
-      modulePath: ".",
+      modulePath,
+      ...(moduleSecretBlob ? {
+        moduleSecretNames: options.sealedModuleSecretNames,
+        sourceSelector: { url: repositoryUrl, path: "." },
+      } : {}),
       internal: {
         reason: "per_install_overrides",
         sourceSnapshotId: snapshotId,
@@ -6386,6 +6422,15 @@ output "launch_url" { value = var.public_url }
     installingPrincipalId: "user_test",
     status: "active",
   });
+  if (secretCrypto) {
+    await deployStore.putSource({ ...seeded.source, ownerCapsuleId: seeded.capsule.id });
+    if (!(deployStore instanceof InMemoryOpenTofuControlStore) ||
+      !deployStore.setCapsuleOwnership({
+        capsuleId: seeded.capsule.id, ownerAccountId: "user_test",
+        ownershipEpoch: 0, managementState: "active", managementEpoch: 0,
+        storageRoot: `apps/${seeded.capsule.id}`,
+      })) throw new Error("sealed route fixture ownership was not initialized");
+  }
   const repositoryModulePath = options.genericDefault
     ? "deploy/opentofu/cloudflare"
     : ".";
@@ -7553,6 +7598,240 @@ test("re-adoption uses only the public guard, preserves Takos origin, and does n
     400,
   );
 
+});
+
+test("re-adoption retains the same sealed module secret through an exact reviewed update and retry", async () => {
+  const fixture = await reAdoptionRouteFixture("sealed-same-profile", {
+    sealedModuleSecretNames: ["service_key"],
+    repositoryInputs: [
+      { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+        label: { en: "Public URL" } },
+      { name: "service_key", source: { kind: "user" }, type: "string", required: true,
+        secret: true, label: { en: "Service key" } },
+    ],
+  });
+  const capsule = fixture.seeded.capsule;
+  const blobBefore = await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id));
+  expect(blobBefore).toBeDefined();
+  const path = `/api/v1/capsules/${capsule.id}/install-config-re-adoptions`;
+  const body = {
+    ...reAdoptionBody(fixture, await readReAdoptionGuard(fixture)),
+    reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN },
+  };
+  const first = await controlJson<{ readonly installConfigReAdoption: {
+    readonly replayed: boolean; readonly targetInstallConfigId: string;
+    readonly targetInstallConfigDigest: string;
+  } }>({ operations: fixture.operations, store: fixture.accountStore, cookie: fixture.cookie,
+    method: "POST", path, headers: { "idempotency-key": "sealed-same-profile-v1" }, body }, 200);
+  const target = await fixture.operations.capsules.getInstallConfig(first.installConfigReAdoption.targetInstallConfigId);
+  expect(target.moduleSecretNames).toEqual(["service_key"]);
+  expect(target.modulePath).toBe(".");
+  expect(target.variableMapping).toEqual({ public_url: TAKOS_PUBLIC_ORIGIN });
+  expect(target.internal?.reAdoption?.previousInstallConfigId).toBe(capsule.installConfigId);
+  expect(await hasValidDerivedTargetSeal(target)).toBe(true);
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id))).toEqual(blobBefore);
+  const retry = await controlJson<typeof first>({ operations: fixture.operations,
+    store: fixture.accountStore, cookie: fixture.cookie, method: "POST", path,
+    headers: { "idempotency-key": "sealed-same-profile-v1" }, body }, 200);
+  expect(retry.installConfigReAdoption).toEqual({
+    ...first.installConfigReAdoption, replayed: true,
+  });
+  expect(await fixture.operations.capsules.getInstallConfig(target.id)).toEqual(target);
+  expect(JSON.stringify([first, retry, target])).not.toContain("synthetic-service_key-fixture-value");
+  const priorSnapshot = await fixture.operations.getSourceSnapshot(fixture.seeded.snapshot.id);
+  const rollbackSnapshot: SourceSnapshot = {
+    ...priorSnapshot,
+    id: "snap_re_adoption_sealed_same_profile_rollback",
+    ref: "release/prior",
+    resolvedCommit: "a".repeat(40),
+    archiveRef: "fixture-sealed-same-profile-rollback",
+    fetchedAt: "2026-09-06T00:00:00.000Z",
+  };
+  await fixture.deployStore.putSourceSnapshot(rollbackSnapshot);
+  const rollbackBody = {
+    ...body,
+    sourceSnapshotId: rollbackSnapshot.id,
+    reason: "Restore the reviewed prior revision",
+    expected: { authorityGuard: await readReAdoptionGuard(fixture) },
+  };
+  const rollback = await controlJson<typeof first>({ operations: fixture.operations,
+    store: fixture.accountStore, cookie: fixture.cookie, method: "POST", path,
+    headers: { "idempotency-key": "sealed-same-profile-rollback-v1" },
+    body: rollbackBody }, 200);
+  const rollbackTarget = await fixture.operations.capsules.getInstallConfig(
+    rollback.installConfigReAdoption.targetInstallConfigId,
+  );
+  expect(rollbackTarget.moduleSecretNames).toEqual(["service_key"]);
+  expect(rollbackTarget.internal?.reAdoption?.previousInstallConfigId).toBe(target.id);
+  expect(rollbackTarget.internal?.reAdoption?.sourceSnapshotId).toBe(rollbackSnapshot.id);
+  expect(await hasValidDerivedTargetSeal(rollbackTarget)).toBe(true);
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id))).toEqual(blobBefore);
+  expect(JSON.stringify([rollback, rollbackTarget])).not.toContain("synthetic-service_key-fixture-value");
+});
+
+test("re-adoption rotates a sealed input only with current owner re-entry and exact same-key retry", async () => {
+  const fixture = await reAdoptionRouteFixture("sealed-owner-rotation", {
+    sealedModuleSecretNames: ["service_key"],
+    repositoryInputs: [
+      { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+        label: { en: "Public URL" } },
+      { name: "service_key", source: { kind: "user" }, type: "string", required: true,
+        secret: true, label: { en: "Service key" } },
+    ],
+  });
+  const capsule = fixture.seeded.capsule;
+  const original = await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id));
+  const path = `/api/v1/capsules/${capsule.id}/install-config-re-adoptions`;
+  const values = { service_key: "synthetic-rotated-service-key-value" };
+  const body = { ...reAdoptionBody(fixture, await readReAdoptionGuard(fixture)),
+    reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN }, moduleSecretValues: values };
+  const first = await controlJson<{ readonly capsule: { readonly installConfigId: string };
+    readonly installConfigReAdoption: { readonly replayed: boolean; readonly targetInstallConfigId: string } }>(
+    { operations: fixture.operations, store: fixture.accountStore, cookie: fixture.cookie,
+      method: "POST", path, headers: { "idempotency-key": "sealed-owner-rotation-v1" }, body }, 200);
+  const target = await fixture.operations.capsules.getInstallConfig(first.installConfigReAdoption.targetInstallConfigId);
+  const rotated = await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id, target.id));
+  expect(first.capsule.installConfigId).toBe(target.id);
+  expect(target.moduleSecretNames).toEqual(["service_key"]);
+  expect(target.moduleSecretGeneration).toBe(target.id);
+  expect(target.variableMapping).toEqual({ public_url: TAKOS_PUBLIC_ORIGIN });
+  expect(rotated).toBeDefined();
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id))).toEqual(original);
+  expect(JSON.stringify([first, target, rotated])).not.toContain(values.service_key);
+  const retry = await controlJson<typeof first>(
+    { operations: fixture.operations, store: fixture.accountStore, cookie: fixture.cookie,
+      method: "POST", path, headers: { "idempotency-key": "sealed-owner-rotation-v1" }, body }, 200);
+  expect(retry.installConfigReAdoption).toEqual({ ...first.installConfigReAdoption, replayed: true });
+  const changed = await controlJson<{ readonly error: { readonly code: string } }>(
+    { operations: fixture.operations, store: fixture.accountStore, cookie: fixture.cookie,
+      method: "POST", path, headers: { "idempotency-key": "sealed-owner-rotation-v1" },
+      body: { ...body, moduleSecretValues: { service_key: "synthetic-other-service-key-value" } } }, 409);
+  expect(changed.error.code).toBe("failed_precondition");
+  expect(JSON.stringify(changed)).not.toContain("synthetic-other-service-key-value");
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id, target.id))).toEqual(rotated);
+
+  const keep = await controlJson<typeof first>(
+    { operations: fixture.operations, store: fixture.accountStore, cookie: fixture.cookie,
+      method: "POST", path, headers: { "idempotency-key": "sealed-owner-rotation-keep-v1" },
+      body: { ...reAdoptionBody(fixture, await readReAdoptionGuard(fixture)),
+        reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN } } }, 200);
+  const keepTarget = await fixture.operations.capsules.getInstallConfig(keep.installConfigReAdoption.targetInstallConfigId);
+  expect(keepTarget.moduleSecretGeneration).toBe(target.id);
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id, target.id))).toEqual(rotated);
+});
+
+test("re-adoption introduces a mandatory protected input to an existing owner without storing plaintext", async () => {
+  const fixture = await reAdoptionRouteFixture("unsealed-owner-introduction", {
+    hclSecretNames: ["service_key"],
+    repositoryInputs: [
+      { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+        label: { en: "Public URL" } },
+      { name: "service_key", source: { kind: "user" }, type: "string", required: true,
+        secret: true, label: { en: "Service key" } },
+    ],
+  });
+  const capsule = fixture.seeded.capsule;
+  const path = `/api/v1/capsules/${capsule.id}/install-config-re-adoptions`;
+  const value = "synthetic-new-service-key-value";
+  const body = { ...reAdoptionBody(fixture, await readReAdoptionGuard(fixture)),
+    reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN },
+    moduleSecretValues: { service_key: value } };
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id))).toBeUndefined();
+  const beforeConfigs = await fixture.deployStore.listInstallConfigs(capsule.workspaceId);
+  await controlJson({ operations: fixture.operations, store: fixture.accountStore,
+    cookie: fixture.cookie, method: "POST", path,
+    headers: { "idempotency-key": "unsealed-owner-introduction-missing-v1" },
+    body: { ...body, moduleSecretValues: undefined } }, 409);
+  expect(await fixture.deployStore.listInstallConfigs(capsule.workspaceId)).toEqual(beforeConfigs);
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id))).toBeUndefined();
+  const adopted = await controlJson<{ readonly capsule: { readonly installConfigId: string };
+    readonly installConfigReAdoption: { readonly targetInstallConfigId: string } }>(
+    { operations: fixture.operations, store: fixture.accountStore, cookie: fixture.cookie,
+      method: "POST", path, headers: { "idempotency-key": "unsealed-owner-introduction-v1" }, body }, 200);
+  const target = await fixture.operations.capsules.getInstallConfig(adopted.installConfigReAdoption.targetInstallConfigId);
+  expect(adopted.capsule.installConfigId).toBe(target.id);
+  expect(target.moduleSecretNames).toEqual(["service_key"]);
+  expect(target.moduleSecretGeneration).toBe(target.id);
+  expect(target.variableMapping).toEqual({ public_url: TAKOS_PUBLIC_ORIGIN });
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id, target.id))).toBeDefined();
+  expect(JSON.stringify([adopted, target])).not.toContain(value);
+});
+
+test("re-adoption requires new owner re-entry after transfer and never reuses the prior owner's material", async () => {
+  const fixture = await reAdoptionRouteFixture("sealed-transfer-reentry", {
+    sealedModuleSecretNames: ["service_key"],
+    repositoryInputs: [
+      { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+        label: { en: "Public URL" } },
+      { name: "service_key", source: { kind: "user" }, type: "string", required: true,
+        secret: true, label: { en: "Service key" } },
+    ],
+  });
+  const capsule = fixture.seeded.capsule;
+  const original = await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id));
+  const ownerAccountId = "owner_after_transfer";
+  if (!(fixture.deployStore instanceof InMemoryOpenTofuControlStore) ||
+    !fixture.deployStore.setCapsuleOwnership({
+      capsuleId: capsule.id, ownerAccountId, ownershipEpoch: 1,
+      managementState: "active", managementEpoch: 1,
+      storageRoot: `apps/${capsule.id}`,
+    }, false, 0)) throw new Error("ownership transfer fixture failed");
+  const cookie = seedSession(fixture.accountStore, ownerAccountId);
+  const authorityGuard = (await capsuleInstallConfigReAdoptionAuthoritySnapshot(
+    fixture.operations, capsule.id)).authorityGuard;
+  const path = `/api/v1/capsules/${capsule.id}/install-config-re-adoptions`;
+  const body = { ...reAdoptionBody(fixture, authorityGuard),
+    reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN } };
+  await controlJson({ operations: fixture.operations, store: fixture.accountStore,
+    cookie, method: "POST", path,
+    headers: { "idempotency-key": "sealed-transfer-keep-refused-v1" }, body }, 409);
+  const replacement = "synthetic-new-owner-service-key-value";
+  const adopted = await controlJson<{ readonly installConfigReAdoption: {
+    readonly targetInstallConfigId: string } }>(
+    { operations: fixture.operations, store: fixture.accountStore, cookie,
+      method: "POST", path, headers: { "idempotency-key": "sealed-transfer-reentry-v1" },
+      body: { ...body, moduleSecretValues: { service_key: replacement } } }, 200);
+  const target = await fixture.operations.capsules.getInstallConfig(adopted.installConfigReAdoption.targetInstallConfigId);
+  expect(target.moduleSecretGeneration).toBe(target.id);
+  expect(target.internal?.reAdoption).toMatchObject({
+    previousOwnerAccountId: ownerAccountId, previousOwnershipEpoch: 1, previousManagementEpoch: 1,
+  });
+  expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id))).toEqual(original);
+  const next = await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(capsule.id, target.id));
+  expect(next).toBeDefined();
+  expect(JSON.stringify([adopted, target, next])).not.toContain(replacement);
+});
+
+test("re-adoption rejects dropped, renamed, or reviewed literal module secrets before a successor exists", async () => {
+  for (const variant of ["drop", "rename", "literal"] as const) {
+    const fixture = await reAdoptionRouteFixture(`sealed-reject-${variant}`, {
+      sealedModuleSecretNames: ["service_key"],
+      ...(variant === "rename" ? { hclSecretNames: ["rotated_key"] } : {}),
+      repositoryInputs: [
+        { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+          label: { en: "Public URL" } },
+        ...(variant === "drop" ? [] : [{
+          name: variant === "rename" ? "rotated_key" : "service_key",
+          source: { kind: "user" as const }, type: "string" as const,
+          required: true, secret: true, label: { en: "Service key" },
+        }]),
+      ],
+    });
+    const before = await fixture.deployStore.listInstallConfigs(fixture.seeded.workspace.id);
+    const blobBefore = await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(fixture.seeded.capsule.id));
+    const reviewedUserVariables = { public_url: TAKOS_PUBLIC_ORIGIN,
+      ...(variant === "literal" ? { service_key: "synthetic-rejected-literal" } : {}) };
+    const result = await controlJson<{ readonly error: { readonly code: string } }>({
+      operations: fixture.operations, store: fixture.accountStore, cookie: fixture.cookie,
+      method: "POST", path: `/api/v1/capsules/${fixture.seeded.capsule.id}/install-config-re-adoptions`,
+      headers: { "idempotency-key": `sealed-reject-${variant}-v1` },
+      body: { ...reAdoptionBody(fixture, await readReAdoptionGuard(fixture)), reviewedUserVariables },
+    }, 409);
+    expect(result.error.code).toBe("failed_precondition");
+    expect(JSON.stringify(result)).not.toContain("synthetic-rejected-literal");
+    expect(await fixture.deployStore.listInstallConfigs(fixture.seeded.workspace.id)).toEqual(before);
+    expect(await fixture.deployStore.getSecretBlob(moduleSecretOwnerRef(fixture.seeded.capsule.id))).toEqual(blobBefore);
+  }
 });
 
 test("re-adoption re-derives Capsule-owned variables while preserving reviewed user inputs", async () => {
@@ -8819,7 +9098,10 @@ test("an installed app's OAuth token cannot switch the app to another owner conn
 });
 
 
-async function reAdoptionInputContextFixture(suffix: string, currentOverrides: Partial<InstallConfig> = {}) {
+async function reAdoptionInputContextFixture(
+  suffix: string, currentOverrides: Partial<InstallConfig> = {},
+  sealed = false, targetSecret = false, formatCase = false,
+) {
   const inputs: readonly RepositoryInstallUxInput[] = [
     { name: "public_url", source: { kind: "user" }, type: "string", required: true, label: { en: "Public URL" } },
     { name: "enabled", source: { kind: "user" }, type: "boolean", required: false, label: { en: "Enabled" } },
@@ -8827,9 +9109,21 @@ async function reAdoptionInputContextFixture(suffix: string, currentOverrides: P
     { name: "opaque_choice", source: { kind: "user" }, type: "json", required: false, label: { en: "Choice" } },
     { name: "current_sensitive", source: { kind: "user" }, type: "string", required: false, label: { en: "Current choice" } },
     { name: "managed_name", source: { kind: "capsule_name" }, type: "string", label: { en: "Managed" } },
+    ...(sealed || targetSecret ? [{ name: "service_key", source: { kind: "user" as const },
+      type: "string" as const, required: true, secret: true,
+      label: { en: "Service key" } }] : []),
+    ...(formatCase ? [
+      { name: "revision_hint", source: { kind: "user" as const }, type: "string" as const,
+        required: false, advanced: true, format: "secret_revision", label: { en: "Revision hint" } },
+      { name: "legacy_hint", source: { kind: "user" as const }, type: "string" as const,
+        required: false, advanced: true, format: "secret_revision", role: "initial_secret" as const,
+        label: { en: "Legacy hint" } },
+    ] : []),
   ];
   const fixture = await reAdoptionRouteFixture(suffix, {
     genericDefault: true, repositoryInputs: inputs,
+    ...(sealed ? { sealedModuleSecretNames: ["service_key"] } : {}),
+    ...(targetSecret ? { hclSecretNames: ["service_key"] } : {}),
     currentVariableMapping: { enabled: false, opaque_choice: { token: "fixture-hidden-nested-value" }, current_sensitive: "fixture-hidden-declared-value", managed_name: "fixture-managed-value", unknown_value: "fixture-private-unknown" },
     currentInstallConfig: { modulePath: "deploy/opentofu/cloudflare", variablePresentation: [{ name: "current_sensitive", secret: true }], ...currentOverrides },
   });
@@ -8879,6 +9173,271 @@ test("revision re-adoption context exposes only exact safe user inputs without m
   expect(await f.deployStore.listInstallConfigs(f.seeded.workspace.id)).toEqual(before.configs);
   expect(await f.operations.gitInstallPlans.get(f.revisionId)).toEqual(before.revision);
   expect([f.runner.capsuleSourceFileJobs.length, f.runner.planJobs.length, f.runner.applyJobs.length]).toEqual([before.files, before.plans, before.applies]);
+});
+
+test("revision re-adoption context keeps a reviewed secret revision hint only on a role-free optional string", async () => {
+  const f = await reAdoptionInputContextFixture("format-secret-revision", {}, false, false, true);
+  const response = await controlJson<{ readonly installConfigReAdoptionContext: {
+    readonly variables: readonly { readonly name: string; readonly type: string;
+      readonly required: boolean; readonly advanced?: boolean; readonly format?: string }[];
+  } }>({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "GET", path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?revisionPlanId=${f.revisionId}` }, 200);
+  const hint = response.installConfigReAdoptionContext.variables.find((input) => input.name === "revision_hint");
+  const role = response.installConfigReAdoptionContext.variables.find((input) => input.name === "legacy_hint");
+  expect(hint).toMatchObject({ type: "string", required: false, advanced: true, format: "secret_revision" });
+  expect(role).toMatchObject({ type: "string", required: false, advanced: true });
+  expect(role?.format).toBeUndefined();
+});
+
+test("revision re-adoption context permits the same sealed input profile without returning its name or value", async () => {
+  const f = await reAdoptionInputContextFixture("context-sealed-same-profile", {}, true);
+  const blob = await f.deployStore.getSecretBlob(moduleSecretOwnerRef(f.seeded.capsule.id));
+  const response = await controlJson<{ readonly installConfigReAdoptionContext: {
+    readonly blockedReason?: string; readonly variables: readonly { readonly name: string }[];
+  } }>({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "GET", path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?revisionPlanId=${f.revisionId}` }, 200);
+  expect(response.installConfigReAdoptionContext.blockedReason).toBeUndefined();
+  expect(response.installConfigReAdoptionContext.variables.some((v) => v.name === "service_key")).toBe(false);
+  expect(JSON.stringify(response)).not.toContain("synthetic-service_key-fixture-value");
+  expect(await f.deployStore.getSecretBlob(moduleSecretOwnerRef(f.seeded.capsule.id))).toEqual(blob);
+});
+
+test("current protected context pins the applied SourceSnapshot and refuses a competing review", async () => {
+  const suffix = "context-current-protected";
+  const f = await reAdoptionRouteFixture(suffix, {
+    sealedModuleSecretNames: ["service_key"],
+    currentInstallConfig: { internal: {
+      reason: "per_install_overrides",
+      sourceSnapshotId: `snap_re_adoption_${suffix}`,
+      repositoryInstallUxDigest: `sha256:${"7".repeat(64)}`,
+    } },
+    repositoryInputs: [
+      { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+        label: { en: "Public URL" } },
+      { name: "service_key", source: { kind: "user" }, type: "string", required: true,
+        secret: true, label: { en: "Service key" } },
+    ],
+  });
+  const recovery = await seedRouteCommittedPostApplyRecovery(f, suffix);
+  await f.deployStore.putCapsule({ ...recovery.current, status: "active" });
+  await f.deployStore.putApplyRun({ ...recovery.failedApply, status: "succeeded",
+    auditEvents: recovery.failedApply.auditEvents.filter((event) => event.type === "apply.completed") });
+  const compatibility = await f.operations.createSourceCompatibilityCheck(f.seeded.source.id, {
+    sourceSnapshotId: f.seeded.snapshot.id, capsuleId: f.seeded.capsule.id, modulePath: ".",
+  });
+  await f.deployStore.putPlanRun({ ...recovery.planRun,
+    compatibilityReportId: compatibility.report.id,
+    sourceCommit: f.seeded.snapshot.resolvedCommit,
+  });
+  const path = `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?target=current`;
+  const response = await controlJson<{ readonly installConfigReAdoptionContext: {
+    readonly target?: string; readonly revisionPlanId?: string; readonly sourceSnapshotId: string;
+    readonly targetRef: string; readonly resolvedCommit: string;
+    readonly moduleSecretInputs?: readonly { readonly name: string }[];
+    readonly moduleSecretInputRequired?: boolean;
+  } }>({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "GET", path }, 200);
+  expect(response.installConfigReAdoptionContext).toMatchObject({
+    target: "current", sourceSnapshotId: f.seeded.snapshot.id,
+    targetRef: f.seeded.snapshot.ref, resolvedCommit: f.seeded.snapshot.resolvedCommit,
+    moduleSecretInputs: [{ name: "service_key" }], moduleSecretInputRequired: false,
+  });
+  expect(response.installConfigReAdoptionContext.revisionPlanId).toBeUndefined();
+  expect(JSON.stringify(response)).not.toContain("synthetic-service_key-fixture-value");
+  const memberSubject = "member_current_protected_context" as TakosumiSubject;
+  const memberCookie = seedSession(f.accountStore, memberSubject);
+  expect(await f.operations.appOwnership!.putMember({
+    capsuleId: f.seeded.capsule.id, accountId: memberSubject, status: "active",
+    addedBy: "user_test", createdAt: "2026-09-06T00:00:00.000Z",
+    updatedAt: "2026-09-06T00:00:00.000Z",
+  })).toBe(true);
+  const member = await controlJson<{ readonly error: { readonly code: string } }>({
+    operations: f.operations, store: f.accountStore, cookie: memberCookie,
+    method: "GET", path }, 403);
+  expect(member.error.code).toBe("app_owner_only");
+  expect(JSON.stringify(member)).not.toContain("service_key");
+  await controlJson({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "GET", path: `${path}&revisionPlanId=ignored` }, 400);
+
+  await f.deployStore.putPlanRun({ ...recovery.planRun,
+    id: `plan_competing_${suffix}`, status: "waiting_approval", appliedApplyRunId: undefined,
+    capsuleCurrentStateVersionId: recovery.stateVersion.id,
+    capsuleExecutionAuthorityEpoch: await f.operations.capsules.getCapsuleExecutionAuthorityEpoch(f.seeded.capsule.id),
+    createdAt: 3, updatedAt: 3,
+  });
+  await controlJson({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "GET", path }, 409);
+});
+
+test("current protected re-adoption can open a same-ref review Plan for its exact saved snapshot", async () => {
+  const suffix = "current-protected-plan";
+  const f = await reAdoptionRouteFixture(suffix, {
+    sealedModuleSecretNames: ["service_key"],
+    currentInstallConfig: { internal: {
+      reason: "per_install_overrides",
+      sourceSnapshotId: `snap_re_adoption_${suffix}`,
+      repositoryInstallUxDigest: `sha256:${"7".repeat(64)}`,
+    } },
+    repositoryInputs: [
+      { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+        label: { en: "Public URL" } },
+      { name: "service_key", source: { kind: "user" }, type: "string", required: true,
+        secret: true, label: { en: "Service key" } },
+    ],
+  });
+  const recovery = await seedRouteCommittedPostApplyRecovery(f, suffix);
+  await f.deployStore.putCapsule({ ...recovery.current, status: "active" });
+  await f.deployStore.putApplyRun({ ...recovery.failedApply, status: "succeeded",
+    auditEvents: recovery.failedApply.auditEvents.filter((event) => event.type === "apply.completed") });
+  const compatibility = await f.operations.createSourceCompatibilityCheck(f.seeded.source.id, {
+    sourceSnapshotId: f.seeded.snapshot.id, capsuleId: f.seeded.capsule.id, modulePath: ".",
+  });
+  await f.deployStore.putPlanRun({ ...recovery.planRun,
+    compatibilityReportId: compatibility.report.id,
+    sourceCommit: f.seeded.snapshot.resolvedCommit,
+  });
+  const context = await controlJson<{ readonly installConfigReAdoptionContext: {
+    readonly sourceSnapshotId: string; readonly targetRef: string; readonly authorityGuard: string;
+    readonly baseInstallConfigId: string;
+  } }>({ operations: f.operations, store: f.accountStore, cookie: f.cookie, method: "GET",
+    path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?target=current` }, 200);
+  const selected = context.installConfigReAdoptionContext;
+  const adopted = await controlJson<{ readonly installConfigReAdoption: {
+    readonly targetInstallConfigId: string; readonly sourceSnapshotId: string } }>(
+    { operations: f.operations, store: f.accountStore, cookie: f.cookie, method: "POST",
+      path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoptions`,
+      headers: { "idempotency-key": "current-protected-plan-rotate" },
+      body: { baseInstallConfigId: selected.baseInstallConfigId,
+        sourceSnapshotId: selected.sourceSnapshotId, reason: "Rotate the protected input",
+        reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN },
+        moduleSecretValues: { service_key: "synthetic-current-protected-plan-value" },
+        expected: { authorityGuard: selected.authorityGuard } } }, 200);
+  expect(adopted.installConfigReAdoption.sourceSnapshotId).toBe(selected.sourceSnapshotId);
+  let response = await controlJson<{ readonly revisionPlan: {
+    readonly id: string; readonly sourceSnapshotId?: string; readonly revision?: { readonly targetRef: string };
+    readonly planRunId?: string;
+  }; readonly nextAction: string }>(
+    { operations: f.operations, store: f.accountStore, cookie: f.cookie, method: "POST",
+      path: `/api/v1/capsules/${f.seeded.capsule.id}/revision-plans`,
+      headers: { "idempotency-key": "current-protected-plan-review" },
+      body: { ref: selected.targetRef } }, 201);
+  expect(response.revisionPlan.revision?.targetRef).toBe(selected.targetRef);
+  for (let step = 0; step < 8 && response.nextAction === "reconcile"; step += 1) {
+    response = await controlJson<typeof response>({ operations: f.operations,
+      store: f.accountStore, cookie: f.cookie, method: "POST",
+      path: `/api/v1/revision-plans/${response.revisionPlan.id}/reconcile` }, 200);
+  }
+  expect(response.nextAction).toBe("review_run");
+  expect(response.revisionPlan.sourceSnapshotId).toBe(selected.sourceSnapshotId);
+  expect(response.revisionPlan.planRunId).toBeTruthy();
+});
+
+test("current protected context follows the last applied snapshot after an ordinary same-profile update", async () => {
+  const suffix = "current-protected-updated-source";
+  const modulePath = "deploy/opentofu/cloudflare";
+  const f = await reAdoptionRouteFixture(suffix, {
+    genericDefault: true,
+    sealedModuleSecretNames: ["service_key"],
+    hclSecretNames: ["service_key", "backup_key"],
+    currentInstallConfig: { internal: {
+      reason: "per_install_overrides", sourceSnapshotId: `snap_re_adoption_${suffix}`,
+      repositoryInstallUxDigest: `sha256:${"7".repeat(64)}`,
+    } },
+    repositoryInputs: [
+      { name: "public_url", source: { kind: "user" }, type: "string", required: true,
+        label: { en: "Public URL" } },
+      { name: "backup_key", source: { kind: "user" }, type: "string", required: false,
+        secret: true, label: { en: "Optional recovery material" } },
+      { name: "service_key", source: { kind: "user" }, type: "string", required: true,
+        secret: true, label: { en: "Service key" } },
+    ],
+  });
+  const original = await f.operations.getSourceSnapshot(f.seeded.snapshot.id);
+  const appliedSnapshot: SourceSnapshot = {
+    ...original, id: `snap_applied_${suffix}`, resolvedCommit: "b".repeat(40),
+    archiveRef: `fixture-applied-${suffix}`, fetchedAt: "2026-09-06T00:00:00.000Z",
+  };
+  await f.deployStore.putSourceSnapshot(appliedSnapshot);
+  const compatibility = await f.operations.createSourceCompatibilityCheck(f.seeded.source.id, {
+    sourceSnapshotId: appliedSnapshot.id, capsuleId: f.seeded.capsule.id, modulePath,
+  });
+  const recovery = await seedRouteCommittedPostApplyRecovery(f, suffix);
+  await f.deployStore.putCapsule({ ...recovery.current, status: "active" });
+  await f.deployStore.putPlanRun({ ...recovery.planRun,
+    sourceSnapshotId: appliedSnapshot.id,
+    source: { ...recovery.planRun.source, commit: appliedSnapshot.resolvedCommit, modulePath },
+    sourceCommit: appliedSnapshot.resolvedCommit,
+    compatibilityReportId: compatibility.report.id,
+  });
+  await f.deployStore.putApplyRun({ ...recovery.failedApply, status: "succeeded",
+    auditEvents: recovery.failedApply.auditEvents.filter((event) => event.type === "apply.completed") });
+  const oldConfig = await f.operations.capsules.getInstallConfig(recovery.current.installConfigId);
+  expect(oldConfig.internal?.sourceSnapshotId).toBe(original.id);
+  if (appliedSnapshot.repositoryManifest?.status !== "present") throw new Error("reviewed manifest missing");
+  await f.deployStore.putSourceSnapshot({ ...appliedSnapshot,
+    repositoryManifest: { ...appliedSnapshot.repositoryManifest,
+      digest: `sha256:${"8".repeat(64)}` } });
+  await controlJson({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "GET", path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?target=current` }, 409);
+  await f.deployStore.putSourceSnapshot(appliedSnapshot);
+  const context = await controlJson<{ readonly installConfigReAdoptionContext: {
+    readonly sourceSnapshotId: string; readonly resolvedCommit: string;
+    readonly blockedReason?: string; readonly moduleSecretInputs?: readonly { name: string }[];
+    readonly targetRef: string; readonly authorityGuard: string; readonly baseInstallConfigId: string;
+  } }>({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "GET", path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?target=current` }, 200);
+  const selected = context.installConfigReAdoptionContext;
+  expect(selected.sourceSnapshotId).toBe(appliedSnapshot.id);
+  expect(selected.blockedReason).toBeUndefined();
+  expect(selected.moduleSecretInputs?.map((entry) => entry.name)).toEqual(["service_key"]);
+  expect(JSON.stringify(selected)).not.toContain("backup_key");
+  const inspections = f.runner.capsuleSourceFileJobs.length;
+  for (const [status, extra] of [
+    [400, { target: "current", revisionPlanId: "other" }],
+    [409, { target: "current", sourceSnapshotId: original.id }],
+    [409, { revisionPlanId: "unknown" }],
+  ] as const) {
+    await controlJson({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+      method: "POST", path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoptions`,
+      headers: { "idempotency-key": "invalid-context-" + crypto.randomUUID() },
+      body: { baseInstallConfigId: selected.baseInstallConfigId,
+        sourceSnapshotId: selected.sourceSnapshotId, reason: "Check source binding",
+        reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN },
+        expected: { authorityGuard: selected.authorityGuard }, ...extra } }, status);
+  }
+  expect(selected.resolvedCommit).toBe(appliedSnapshot.resolvedCommit);
+  expect(selected.targetRef).toBe(appliedSnapshot.ref);
+  const rotated = await controlJson<{ readonly installConfigReAdoption: {
+    readonly sourceSnapshotId: string; readonly targetInstallConfigId: string;
+  } }>({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+    method: "POST", path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoptions`,
+    headers: { "idempotency-key": "applied-snapshot-protected-rotation" },
+    body: { baseInstallConfigId: selected.baseInstallConfigId,
+      sourceSnapshotId: selected.sourceSnapshotId,
+      target: "current", reason: "Rotate the applied module input",
+      reviewedUserVariables: { public_url: TAKOS_PUBLIC_ORIGIN },
+      moduleSecretValues: { service_key: "synthetic-applied-snapshot-new-value" },
+      expected: { authorityGuard: selected.authorityGuard } } }, 200);
+  expect(rotated.installConfigReAdoption.sourceSnapshotId).toBe(appliedSnapshot.id);
+  expect(f.runner.capsuleSourceFileJobs.length).toBe(inspections);
+  const target = await f.operations.capsules.getInstallConfig(rotated.installConfigReAdoption.targetInstallConfigId);
+  expect(target.internal?.reAdoption?.sourceSnapshotId).toBe(appliedSnapshot.id);
+  expect(target.moduleSecretGeneration).toBe(target.id);
+  let review = await controlJson<{ readonly revisionPlan: {
+    readonly id: string; readonly sourceSnapshotId?: string; readonly planRunId?: string;
+  }; readonly nextAction: string }>({ operations: f.operations, store: f.accountStore,
+    cookie: f.cookie, method: "POST",
+    path: `/api/v1/capsules/${f.seeded.capsule.id}/revision-plans`,
+    headers: { "idempotency-key": "applied-snapshot-protected-plan" },
+    body: { ref: selected.targetRef } }, 201);
+  for (let step = 0; step < 8 && review.nextAction === "reconcile"; step += 1) {
+    review = await controlJson<typeof review>({ operations: f.operations, store: f.accountStore,
+      cookie: f.cookie, method: "POST",
+      path: `/api/v1/revision-plans/${review.revisionPlan.id}/reconcile` }, 200);
+  }
+  expect(review.nextAction).toBe("review_run");
+  expect(review.revisionPlan.sourceSnapshotId).toBe(appliedSnapshot.id);
+  expect(review.revisionPlan.planRunId).toBeTruthy();
 });
 
 
@@ -8982,16 +9541,28 @@ test("revision re-adoption context keeps generic and missing current input evide
   }
 });
 
-test("revision re-adoption context closes secret target inputs without exposing their names or values", async () => {
-  const f = await reAdoptionInputContextFixture("context-secret");
-  const observation = f.targetSnapshot.repositoryManifest!;
-  if (observation.status !== "present") throw new Error("fixture manifest missing");
-  const key = "deploy/opentofu/cloudflare";
-  await f.deployStore.putSourceSnapshot({ ...f.targetSnapshot, repositoryManifest: { ...observation, document: { ...observation.document, install: { ...observation.document.install, modules: { [key]: { ...observation.document.install.modules[key]!, inputs: observation.document.install.modules[key]!.inputs.map((v) => v.name === "public_url" ? { ...v, secret: true } : v) } } } } } });
-  const result = await controlJson<{installConfigReAdoptionContext: {blockedReason?: string; variables: readonly {name: string}[]}}>({ operations: f.operations, store: f.accountStore, cookie: f.cookie, method: "GET", path: `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?revisionPlanId=${f.revisionId}` }, 200);
-  expect(result.installConfigReAdoptionContext.blockedReason).toBe("secret_inputs");
-  expect(result.installConfigReAdoptionContext.variables.some((v) => v.name === "public_url")).toBe(false);
-  expect(JSON.stringify(result)).not.toContain(TAKOS_PUBLIC_ORIGIN);
+test("revision re-adoption context offers required write-only entry only to the current owner", async () => {
+  const f = await reAdoptionInputContextFixture("context-secret", {}, false, true);
+  const path = `/api/v1/capsules/${f.seeded.capsule.id}/install-config-re-adoption-context?revisionPlanId=${f.revisionId}`;
+  const result = await controlJson<{installConfigReAdoptionContext: {blockedReason?: string;
+    moduleSecretInputs?: readonly {name: string}[]; moduleSecretInputRequired?: boolean;
+    variables: readonly {name: string}[]}}>({ operations: f.operations, store: f.accountStore, cookie: f.cookie,
+      method: "GET", path }, 200);
+  expect(result.installConfigReAdoptionContext.blockedReason).toBeUndefined();
+  expect(result.installConfigReAdoptionContext.moduleSecretInputs).toEqual([{ name: "service_key", label: { en: "Service key" } }]);
+  expect(result.installConfigReAdoptionContext.moduleSecretInputRequired).toBe(true);
+  expect(result.installConfigReAdoptionContext.variables.some((v) => v.name === "service_key")).toBe(false);
+  expect(JSON.stringify(result)).not.toContain("synthetic-service_key-fixture-value");
+  const memberSubject = "member_intro_secret_context" as TakosumiSubject;
+  const memberCookie = seedSession(f.accountStore, memberSubject);
+  expect(await f.operations.appOwnership!.putMember({ capsuleId: f.seeded.capsule.id,
+    accountId: memberSubject, status: "active", addedBy: "user_test",
+    createdAt: "2026-09-06T00:00:00.000Z", updatedAt: "2026-09-06T00:00:00.000Z" })).toBe(true);
+  const member = await controlJson<typeof result>({ operations: f.operations,
+    store: f.accountStore, cookie: memberCookie, method: "GET", path }, 200);
+  expect(member.installConfigReAdoptionContext.blockedReason).toBe("secret_inputs");
+  expect(member.installConfigReAdoptionContext.moduleSecretInputs).toBeUndefined();
+  expect(JSON.stringify(member)).not.toContain("service_key");
 });
 
 test("revision re-adoption context rejects a current authority change during its reads", async () => {

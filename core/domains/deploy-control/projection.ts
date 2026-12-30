@@ -63,6 +63,7 @@ export function publicPlanRun(planRun: PlanRun): PublicPlanRun {
   const {
     runnerAssignment: _runnerAssignment,
     executionInputsDigest: _executionInputsDigest,
+    protectedModuleInputs: _protectedModuleInputs,
     rollbackInstallConfig: _rollbackInstallConfig,
     providerLockArtifact: _providerLockArtifact,
     pendingAutoApplyRunId: _pendingAutoApplyRunId,

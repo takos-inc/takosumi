@@ -24,6 +24,15 @@ export {
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
 export type { StoredSecretBlob, StoredSecretBlobKind } from "../../shared/sealed-material.ts";
 import {
+  MODULE_SECRET_KIND,
+  moduleSecretBlobMatchesScope,
+  moduleSecretGenerationPrefix,
+  moduleSecretOwnerRef,
+} from "./module_secret_material.ts";
+import { bakeWorkspacePolicy, canonicalPolicyJson, workspacePolicyCeiling } from "./provider_policy.ts";
+import { hasValidDerivedTargetSeal, reAdoptionTargetInstallConfigId } from "../capsules/repository_re_adoption.ts";
+import { repositoryModuleSecretNames } from "../capsules/repository_install_ux_compiler.ts";
+import {
   assertRunQuotaCountsWithinLimit,
   hasRunCountQuota,
   isPlatformFaultRunErrorCode,
@@ -268,6 +277,7 @@ import type {
   OutputAllowlistEntry,
   SourceBuildConfig,
 } from "takosumi-contract/install-configs";
+import { normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
 import type { ActivityEvent } from "takosumi-contract/activity";
 import type { ActivityServiceStore } from "../activity/store.ts";
 import {
@@ -389,6 +399,7 @@ export function parseStoredCapsuleRootModuleVariableDeclarations(
       entry,
       ["name", "type", "hasDefault"],
       `stored Capsule root module variable declarations[${index}]`,
+      ["sensitive", "ephemeral"],
     );
     const name = requiredStoredString(declaration.name, "name");
     if (names.has(name)) {
@@ -416,8 +427,19 @@ export function parseStoredCapsuleRootModuleVariableDeclarations(
         declaration.hasDefault,
         "hasDefault",
       ),
+      ...(Object.hasOwn(declaration, "sensitive")
+        ? { sensitive: storedVariableBooleanMetadata(declaration.sensitive, "sensitive") }
+        : {}),
+      ...(Object.hasOwn(declaration, "ephemeral")
+        ? { ephemeral: storedVariableBooleanMetadata(declaration.ephemeral, "ephemeral") }
+        : {}),
     };
   });
+}
+
+function storedVariableBooleanMetadata(value: unknown, name: string): boolean | null {
+  if (value === null || typeof value === "boolean") return value;
+  throw new TypeError(`stored Capsule root module variable ${name} is invalid`);
 }
 
 /**
@@ -704,6 +726,7 @@ export interface PlanRunInputs {
   readonly runnerAssignment?: PlanRun["runnerAssignment"];
   readonly planRunId: string;
   readonly variables: Readonly<Record<string, JsonValue>>;
+  readonly protectedModuleInputs?: PlanRun["protectedModuleInputs"];
   readonly rollbackInstallConfig?: PlanRun["rollbackInstallConfig"];
   /**
    * Private Plan-time fence for host-materialized, non-secret module values.
@@ -1320,6 +1343,7 @@ function planRunPreparationIdentity(run: PlanRun) {
     runnerProfileId: run.runnerProfileId,
     variablesDigest: run.variablesDigest,
     executionInputsDigest: run.executionInputsDigest,
+    protectedModuleInputs: run.protectedModuleInputs,
     runnerAssignment: run.runnerAssignment,
     rollbackInstallConfig: run.rollbackInstallConfig,
     requiredProviders: run.requiredProviders,
@@ -2057,16 +2081,211 @@ export function capsuleLifecycleMutationAlreadyApplied(
 
 /**
  * Complete initial deployment intent for one Capsule. InstallConfig,
- * Capsule, binding-set (including explicit empty), and epoch 1 must appear as
- * one store commit; no generic post-create binding writer participates.
+ * Capsule, optional sealed module inputs, binding-set (including explicit
+ * empty), and epoch 1 must appear as one store commit.
  */
 export interface CapsuleInitialAuthorityInput {
   readonly installConfig: InstallConfig;
   readonly capsule: Capsule;
+  /** Sealed module inputs committed in the same create-only authority unit. */
+  readonly moduleSecretBlob?: StoredSecretBlob;
   /** Physical app ownership initialized atomically with the Capsule. */
   readonly initialOwnership?: CapsuleOwnership;
   readonly providerBindingSet: ProviderBindingSet;
   readonly expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority;
+}
+
+/** A named secret declaration and its sealed payload must be one initial unit. */
+export function initialAuthorityModuleSecretValid(
+  input: CapsuleInitialAuthorityInput,
+): boolean {
+  if (Object.hasOwn(input.installConfig, "moduleSecretGeneration")) return false;
+  const declared = Object.hasOwn(input.installConfig, "moduleSecretNames");
+  const blob = input.moduleSecretBlob;
+  if (!declared) return blob === undefined;
+  if (!blob) return false;
+  const ownerRef = moduleSecretOwnerRef(input.capsule.id);
+  return blob.id === `secret_${ownerRef}` &&
+    blob.connectionId === ownerRef &&
+    blob.workspaceId === input.capsule.workspaceId &&
+    blob.kind === MODULE_SECRET_KIND;
+}
+
+export function initialAuthorityModuleSecretReplayMatches(
+  expected: StoredSecretBlob | undefined,
+  observed: StoredSecretBlob | undefined,
+): boolean {
+  return expected === undefined
+    ? observed === undefined
+    : observed !== undefined && stableStringify(expected) === stableStringify(observed);
+}
+
+/** Generic config writers may retain a sealed profile, never mint or alter one. */
+export function installConfigSecretProfileUnchanged(
+  current: InstallConfig | undefined,
+  candidate: InstallConfig,
+): boolean {
+  const candidateSealed = Object.hasOwn(candidate, "moduleSecretNames") ||
+    Object.hasOwn(candidate, "moduleSecretGeneration");
+  if (!candidateSealed) return !current ||
+    (!Object.hasOwn(current, "moduleSecretNames") &&
+      !Object.hasOwn(current, "moduleSecretGeneration"));
+  return current !== undefined &&
+    current.id === candidate.id &&
+    current.workspaceId === candidate.workspaceId &&
+    Object.hasOwn(current, "moduleSecretNames") &&
+    stableStringify(current.moduleSecretNames) === stableStringify(candidate.moduleSecretNames) &&
+    current.moduleSecretGeneration === candidate.moduleSecretGeneration &&
+    Object.hasOwn(current, "moduleSecretGeneration") ===
+      Object.hasOwn(candidate, "moduleSecretGeneration");
+}
+
+/** A successor carries the existing Capsule's sealed profile; it cannot grant a new one. */
+export async function authorizedModuleSecretSuccessor(
+  store: Pick<OpenTofuControlStore,
+    "getCapsule" | "listCapsules" | "getInstallConfig" | "getSecretBlob" |
+    "getSource" | "getSourceSnapshot" | "getWorkspace" |
+    "getLatestCapsuleCompatibilityReportForSourceSnapshot" | "getAppBillingOwnership">,
+  target: InstallConfig,
+): Promise<boolean> {
+  const names = target.moduleSecretNames;
+  if (!Array.isArray(names) || names.length === 0 ||
+      names.some((name, index) => typeof name !== "string" ||
+        index > 0 && names[index - 1]! >= name) ||
+      names.some((name) => Object.hasOwn(target.variableMapping, name)) ||
+      target.workspaceId === undefined) return false;
+  const reAdoption = target.internal?.reAdoption;
+  const bake = target.internal?.workspacePolicyBake;
+  if ((reAdoption === undefined) === (bake === undefined)) return false;
+  const predecessorId = reAdoption?.previousInstallConfigId ?? bake?.previousInstallConfigId;
+  const predecessorDigest = reAdoption?.previousInstallConfigDigest ?? bake?.previousInstallConfigDigest;
+  if (!predecessorId || !predecessorDigest || predecessorId === target.id) return false;
+  const predecessor = await store.getInstallConfig(predecessorId);
+  if (!predecessor || predecessor.workspaceId !== target.workspaceId ||
+      (predecessor.modulePath ?? ".") !== (target.modulePath ?? ".") ||
+      await stableJsonDigest(predecessor) !== predecessorDigest) return false;
+  const oldNames = predecessor.moduleSecretNames;
+  const hadProfile = Object.hasOwn(predecessor, "moduleSecretNames");
+  if (hadProfile && stableStringify(oldNames) !== stableStringify(names)) return false;
+  const targetGeneration = target.moduleSecretGeneration;
+  const oldGeneration = predecessor.moduleSecretGeneration;
+  const replacing = reAdoption !== undefined &&
+    targetGeneration === target.id && targetGeneration !== oldGeneration;
+  if (!replacing && (!hadProfile || targetGeneration !== oldGeneration ||
+      Object.hasOwn(target, "moduleSecretGeneration") !==
+        Object.hasOwn(predecessor, "moduleSecretGeneration"))) return false;
+  if (bake && replacing) return false;
+  const candidates = reAdoption
+    ? [await store.getCapsule(reAdoption.capsuleId)]
+    : await store.listCapsules(target.workspaceId);
+  for (const capsule of candidates) {
+    if (!capsule || capsule.workspaceId !== target.workspaceId ||
+        capsule.installConfigId !== predecessor.id ||
+        reAdoption && reAdoption.capsuleId !== capsule.id) continue;
+    const currentOwner = await store.getAppBillingOwnership(capsule.id);
+    if (!currentOwner?.ownerAccountId || !Number.isSafeInteger(currentOwner.ownershipEpoch)) continue;
+    if (replacing) {
+      if (reAdoption?.previousOwnerAccountId !== currentOwner.ownerAccountId ||
+          reAdoption.previousOwnershipEpoch !== currentOwner.ownershipEpoch ||
+          !Number.isSafeInteger(reAdoption.previousManagementEpoch)) continue;
+    } else {
+      if (oldGeneration === undefined) {
+        if (currentOwner.ownershipEpoch !== 0) continue;
+      } else {
+        const origin = await store.getInstallConfig(oldGeneration);
+        const originReceipt = origin?.internal?.reAdoption;
+        if (origin?.id !== oldGeneration || origin.moduleSecretGeneration !== oldGeneration ||
+            originReceipt?.capsuleId !== capsule.id ||
+            originReceipt.previousOwnerAccountId !== currentOwner.ownerAccountId ||
+            originReceipt.previousOwnershipEpoch !== currentOwner.ownershipEpoch) continue;
+      }
+      const blob = await store.getSecretBlob(moduleSecretOwnerRef(capsule.id, oldGeneration));
+      if (!blob || !await moduleSecretBlobMatchesScope(blob, {
+        workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+        sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+        ownerAccountId: currentOwner.ownerAccountId, names,
+        ...(oldGeneration === undefined ? {} : { generation: oldGeneration }),
+      })) continue;
+    }
+    const source = await store.getSource(capsule.sourceId);
+    if (!source || source.workspaceId !== capsule.workspaceId ||
+        source.ownerCapsuleId !== capsule.id) continue;
+    if (reAdoption) {
+      const snapshotId = target.internal?.sourceSnapshotId;
+      const snapshot = snapshotId ? await store.getSourceSnapshot(snapshotId) : undefined;
+      if (!snapshot || snapshot.repositoryManifest?.status !== "present") continue;
+      const manifest = snapshot.repositoryManifest;
+      const scopePath = snapshot.path === "" ? "." : snapshot.path;
+      const modulePath = target.modulePath ?? ".";
+      const repositoryPath = scopePath === "." ? modulePath
+        : modulePath === "." ? scopePath
+        : `${scopePath}/${modulePath}`;
+      const module = manifest.document.install.modules[repositoryPath];
+      const reviewedNames = module?.inputs?.filter((input) =>
+        input.secret === true && input.required === true && input.source.kind === "user"
+      ).map((input) => input.name).sort();
+      const report = snapshot && module
+        ? await store.getLatestCapsuleCompatibilityReportForSourceSnapshot(
+          snapshot.id, { sourceId: source.id, capsuleId: capsule.id },
+        )
+        : undefined;
+      const reviewedDocument = module
+        ? { ...manifest.document,
+          install: { ...manifest.document.install,
+            modules: { [modulePath]: module } } } as typeof manifest.document
+        : undefined;
+      const reportNames = report && reviewedDocument
+        ? repositoryModuleSecretNames(reviewedDocument, report, modulePath)
+        : undefined;
+      if (!await hasValidDerivedTargetSeal(target) ||
+          target.id !== await reAdoptionTargetInstallConfigId({
+            scopeRef: capsuleScopeRef(capsule), capsuleId: capsule.id,
+            actorSubject: reAdoption.actorSubject,
+            idempotencyKeyHash: reAdoption.idempotencyKeyHash,
+          }) ||
+          reAdoption.sourceSnapshotId !== snapshotId ||
+          !snapshot || snapshot.workspaceId !== capsule.workspaceId ||
+          snapshot.sourceId !== capsule.sourceId || snapshot.url !== source.url ||
+          snapshot.path !== source.defaultPath ||
+          manifest.digest !== target.internal?.repositoryInstallUxDigest ||
+          stableStringify(reviewedNames) !== stableStringify(names) ||
+          stableStringify(reportNames) !== stableStringify(names) ||
+          !target.sourceSelector ||
+          (predecessor.sourceSelector !== undefined &&
+            (normalizeInstallConfigSourceUrl(predecessor.sourceSelector.url) !==
+                normalizeInstallConfigSourceUrl(source.url) ||
+              predecessor.sourceSelector.path !== source.defaultPath)) ||
+          normalizeInstallConfigSourceUrl(target.sourceSelector.url) !==
+            normalizeInstallConfigSourceUrl(source.url) ||
+          target.sourceSelector.path !== source.defaultPath) continue;
+      return true;
+    }
+    if (!bake || bake.workspaceId !== capsule.workspaceId) continue;
+    const workspace = await store.getWorkspace(capsule.workspaceId);
+    const ceiling = workspacePolicyCeiling(workspace?.policy);
+    const bakedPolicy = bakeWorkspacePolicy(ceiling, predecessor.policy);
+    if (!ceiling || !bakedPolicy ||
+        stableStringify(bakedPolicy) !== stableStringify(target.policy) ||
+        await stableJsonDigest(JSON.parse(canonicalPolicyJson(ceiling))) !== bake.workspacePolicyDigest) continue;
+    const bakedPolicyDigest = await stableJsonDigest(JSON.parse(canonicalPolicyJson(bakedPolicy)));
+    const targetIdDigest = await stableJsonDigest({
+      kind: "workspace_policy_bake_v1", workspaceId: capsuleScopeRef(capsule),
+      capsuleId: capsule.id, installConfigId: predecessor.id,
+      installConfigDigest: predecessorDigest, bakedPolicyDigest,
+    });
+    if (target.id !== `icfg_${targetIdDigest.replace(/^sha256:/u, "").slice(0, 16)}`) continue;
+    const { reAdoption: _oldReAdoption, ...preservedInternal } = predecessor.internal ??
+      { reason: "per_install_overrides" as const };
+    void _oldReAdoption;
+    const expected: InstallConfig = {
+      ...predecessor, id: target.id, workspaceId: target.workspaceId,
+      policy: bakedPolicy,
+      internal: { ...preservedInternal, reason: "per_install_overrides", workspacePolicyBake: bake },
+      createdAt: target.createdAt, updatedAt: target.updatedAt,
+    };
+    if (stableStringify(expected) === stableStringify(target)) return true;
+  }
+  return false;
 }
 
 export type CapsuleInitialAuthorityResult =
@@ -2105,6 +2324,20 @@ export function capsuleWithOwnershipForAdmission(
 export interface CapsuleInstallConfigRebindInput {
   readonly capsuleId: string;
   readonly targetInstallConfigId: string;
+  /** Sealed candidate for an explicit generation change, never a config field. */
+  readonly moduleSecretBlob?: StoredSecretBlob;
+  /** Value-free immutable owner and predecessor receipt for an explicit change. */
+  readonly moduleSecretTransition?: {
+    readonly ownerAccountId: string;
+    readonly ownershipEpoch: number;
+    readonly managementEpoch: number;
+    readonly predecessorInstallConfigId: string;
+    readonly predecessorInstallConfigDigest: string;
+    readonly targetInstallConfigId: string;
+    readonly targetInstallConfigDigest: string;
+    readonly previousGeneration?: string;
+    readonly targetGeneration: string;
+  };
   /**
    * Optional exact active Workspace-management authority captured before
    * asynchronous rebind preparation. New rebinds require this authority (or
@@ -2134,6 +2367,132 @@ export interface CapsuleInstallConfigRebindInput {
       InstallConfigCommittedPostApplyRecoveryProof;
   };
   readonly updatedAt: string;
+}
+
+export type ModuleSecretRebindMode = "ordinary" | "inherit" | "replacement" | "replayed";
+
+export function moduleSecretGenerationOwnerMatches(
+  owner: Pick<CapsuleOwnership, "ownerAccountId" | "ownershipEpoch" | "managementEpoch">,
+  capsuleId: string,
+  generation: string | undefined,
+  origin?: InstallConfig,
+): boolean {
+  if (generation === undefined) {
+    return owner.ownershipEpoch === 0 && owner.managementEpoch === 0;
+  }
+  const receipt = origin?.internal?.reAdoption;
+  return origin?.id === generation && origin.moduleSecretGeneration === generation &&
+    receipt?.capsuleId === capsuleId &&
+    receipt.previousOwnerAccountId === owner.ownerAccountId &&
+    receipt.previousOwnershipEpoch === owner.ownershipEpoch &&
+    receipt.previousManagementEpoch === owner.managementEpoch;
+}
+
+/** Checks the complete value-free transition before any Capsule pointer write. */
+export async function moduleSecretRebindValid(
+  input: CapsuleInstallConfigRebindInput,
+  capsule: Capsule,
+  predecessor: InstallConfig | undefined,
+  target: InstallConfig | undefined,
+  owner: Pick<CapsuleOwnership, "ownerAccountId" | "ownershipEpoch" | "managementState" | "managementEpoch"> | undefined,
+  existingTargetBlob?: StoredSecretBlob,
+  generationConfig?: InstallConfig,
+): Promise<ModuleSecretRebindMode | undefined> {
+  if (!target || target.id !== input.targetInstallConfigId) return undefined;
+  const replay = capsule.installConfigId === target.id;
+  if (replay && input.expected.installConfigId === target.id) {
+    if (target.moduleSecretGeneration === target.id ||
+        input.moduleSecretBlob !== undefined || input.moduleSecretTransition !== undefined) {
+      return undefined;
+    }
+    if (!Object.hasOwn(target, "moduleSecretNames")) return "replayed";
+    return owner?.managementState === "active" &&
+        moduleSecretGenerationOwnerMatches(owner, capsule.id, target.moduleSecretGeneration, generationConfig) &&
+        existingTargetBlob &&
+        await moduleSecretBlobMatchesScope(existingTargetBlob, {
+          workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+          sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+          ownerAccountId: owner.ownerAccountId, names: target.moduleSecretNames!,
+          ...(target.moduleSecretGeneration === undefined ? {} :
+            { generation: target.moduleSecretGeneration }),
+        })
+      ? "replayed" : undefined;
+  }
+  if (!predecessor || predecessor.id !== input.expected.installConfigId ||
+      predecessor.workspaceId !== capsule.workspaceId ||
+      target.workspaceId !== capsule.workspaceId ||
+      await stableJsonDigest(predecessor) !== input.expected.installConfigDigest ||
+      await stableJsonDigest(target) !== input.expected.targetInstallConfigDigest) return undefined;
+  const oldNames = predecessor.moduleSecretNames;
+  const newNames = target.moduleSecretNames;
+  const hadProfile = Object.hasOwn(predecessor, "moduleSecretNames");
+  const hasProfile = Object.hasOwn(target, "moduleSecretNames");
+  if (hadProfile && (!hasProfile || stableStringify(oldNames) !== stableStringify(newNames)) ||
+      hasProfile && (!Array.isArray(newNames) || newNames.length === 0) ||
+      !hasProfile && Object.hasOwn(target, "moduleSecretGeneration") ||
+      !hadProfile && Object.hasOwn(predecessor, "moduleSecretGeneration") ||
+      // Moving a module needs a new secret review only when a protected
+      // binding is involved. Ordinary revisions may change their module path.
+      ((hadProfile || hasProfile) &&
+        (predecessor.modulePath ?? ".") !== (target.modulePath ?? "."))) return undefined;
+  const oldGeneration = predecessor.moduleSecretGeneration;
+  const targetGeneration = target.moduleSecretGeneration;
+  const replacement = hasProfile && targetGeneration === target.id &&
+    targetGeneration !== oldGeneration;
+  if (hasProfile && !hadProfile && !replacement) return undefined;
+  if (!replay && capsule.installConfigId !== predecessor.id) return undefined;
+  if (replacement) {
+    const receipt = input.moduleSecretTransition;
+    const blob = input.moduleSecretBlob;
+    const adoption = target.internal?.reAdoption;
+    if (!receipt || !blob || !adoption || !owner ||
+        owner.managementState !== "active" ||
+        receipt.ownerAccountId !== owner.ownerAccountId ||
+        receipt.ownershipEpoch !== owner.ownershipEpoch ||
+        receipt.managementEpoch !== owner.managementEpoch ||
+        receipt.predecessorInstallConfigId !== predecessor.id ||
+        receipt.predecessorInstallConfigDigest !== input.expected.installConfigDigest ||
+        receipt.targetInstallConfigId !== target.id ||
+        receipt.targetInstallConfigDigest !== input.expected.targetInstallConfigDigest ||
+        receipt.previousGeneration !== oldGeneration ||
+        receipt.targetGeneration !== target.id ||
+        adoption.capsuleId !== capsule.id ||
+        adoption.previousInstallConfigId !== predecessor.id ||
+        adoption.previousInstallConfigDigest !== input.expected.installConfigDigest ||
+        adoption.previousCapsuleStatus !== input.expected.status ||
+        adoption.previousStateGeneration !== input.expected.currentStateGeneration ||
+        adoption.previousStateVersionId !== input.expected.currentStateVersionId ||
+        adoption.previousExecutionAuthorityEpoch !== input.expected.executionAuthorityEpoch ||
+        adoption.previousOwnerAccountId !== owner.ownerAccountId ||
+        adoption.previousOwnershipEpoch !== owner.ownershipEpoch ||
+        adoption.previousManagementEpoch !== owner.managementEpoch ||
+        input.expectedWorkspaceManagementAuthority === undefined) return undefined;
+    if (!await moduleSecretBlobMatchesScope(blob, {
+      workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+      sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+      ownerAccountId: owner.ownerAccountId, names: newNames!, generation: target.id,
+    })) return undefined;
+    if (replay) {
+      return existingTargetBlob && stableStringify(existingTargetBlob) === stableStringify(blob)
+        ? "replayed" : undefined;
+    }
+    return existingTargetBlob === undefined ? "replacement" : undefined;
+  }
+  if (input.moduleSecretBlob !== undefined || input.moduleSecretTransition !== undefined ||
+      targetGeneration !== oldGeneration ||
+      Object.hasOwn(target, "moduleSecretGeneration") !==
+        Object.hasOwn(predecessor, "moduleSecretGeneration") ||
+      !replay && capsule.installConfigId !== predecessor.id) return undefined;
+  if (!hasProfile) return replay ? "replayed" : "ordinary";
+  if (!owner || owner.managementState !== "active" ||
+      !moduleSecretGenerationOwnerMatches(owner, capsule.id, targetGeneration, generationConfig) ||
+      !existingTargetBlob || !await moduleSecretBlobMatchesScope(existingTargetBlob, {
+        workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+        sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+        ownerAccountId: owner.ownerAccountId, names: newNames!,
+        ...(targetGeneration === undefined ? {} : { generation: targetGeneration }),
+      })) return undefined;
+  return replay ? "replayed" : "inherit";
 }
 
 export interface CapsuleProviderBindingSetReplacement {
@@ -4250,6 +4609,8 @@ export interface OpenTofuControlStore
   ): Promise<boolean>;
   getSecretBlob(connectionId: string): Promise<StoredSecretBlob | undefined>;
   deleteSecretBlob(connectionId: string): Promise<boolean>;
+  /** Destroyed-Capsule-only cleanup of all immutable noninitial generations. */
+  deleteModuleSecretGenerations?(capsuleId: string): Promise<void>;
 
   // Source records (public fields + internal hook-secret hash / lastSeenCommit /
   // autoSync). The hook secret plaintext is NEVER stored.
@@ -6532,6 +6893,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   }
 
   async putInstallConfig(config: InstallConfig): Promise<InstallConfig> {
+    if (!installConfigSecretProfileUnchanged(this.#installConfigs.get(config.id), config)) {
+      throw new TypeError("InstallConfig sealed module profile requires initial authority");
+    }
     const stored = preserveStoredInstallConfigManagementAuthority(
       config,
       this.#installConfigs.get(config.id),
@@ -6556,6 +6920,12 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       );
     }
     if (this.#installConfigs.has(config.id)) return false;
+    if (Object.hasOwn(config, "moduleSecretNames") ||
+        Object.hasOwn(config, "moduleSecretGeneration")) {
+      if (!await authorizedModuleSecretSuccessor(this, config)) {
+        throw new TypeError("InstallConfig sealed module profile requires a current Capsule successor");
+      }
+    }
     if (config.workspaceId !== undefined) {
       assertWorkspaceManagementAdmission(
         this.#workspaces.has(config.workspaceId)
@@ -6584,6 +6954,10 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       current.workspaceId !== undefined ||
       replacement.id !== expected.id ||
       replacement.workspaceId !== undefined ||
+      Object.hasOwn(expected, "moduleSecretNames") ||
+      Object.hasOwn(replacement, "moduleSecretNames") ||
+      Object.hasOwn(expected, "moduleSecretGeneration") ||
+      Object.hasOwn(replacement, "moduleSecretGeneration") ||
       Array.from(this.#capsules.values()).some(
         (capsule) => capsule.installConfigId === expected.id,
       )
@@ -6727,6 +7101,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       assertWorkspaceManagementAuthorityInput(input.expectedWorkspaceManagementAuthority, input.capsule.workspaceId);
     }
     const { providerBindingSet } = input;
+    if (!initialAuthorityModuleSecretValid(input)) return Promise.resolve({ status: "conflict" });
     const installConfig = publicStoredInstallConfig(input.installConfig);
     const capsule = normalizeCapsule(capsuleWithoutOwnership(input.capsule));
     const ownership = input.initialOwnership;
@@ -6747,11 +7122,19 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       capsule.id,
       capsule.environment,
     );
+    const existingSecretBlob = this.#secretBlobs.get(moduleSecretOwnerRef(capsule.id));
+    const candidateSecretBlob = input.moduleSecretBlob;
+    const secretIdOccupiedByOtherOwner = candidateSecretBlob !== undefined &&
+      [...this.#secretBlobs.values()].some((blob) =>
+        blob.id === candidateSecretBlob.id &&
+        blob.connectionId !== candidateSecretBlob.connectionId);
+    if (secretIdOccupiedByOtherOwner) return Promise.resolve({ status: "conflict" });
     if (
       existingConfig ||
       existingCapsule ||
       existingBinding ||
-      existingBindingSlot
+      existingBindingSlot ||
+      existingSecretBlob
     ) {
       const epoch = this.#capsuleExecutionAuthorityEpochs.get(capsule.id);
       return Promise.resolve(
@@ -6763,7 +7146,8 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
           stableStringify(publicStoredInstallConfig(existingConfig)) === stableStringify(installConfig) &&
           stableStringify(capsuleWithScopeRef(existingCapsule)) ===
             stableStringify(capsuleWithScopeRef(capsule)) &&
-          stableStringify(existingBinding) === stableStringify(providerBindingSet)
+          stableStringify(existingBinding) === stableStringify(providerBindingSet) &&
+          initialAuthorityModuleSecretReplayMatches(input.moduleSecretBlob, existingSecretBlob)
           ? { status: "replayed", capsule: existingCapsule }
           : { status: "conflict" },
       );
@@ -6815,6 +7199,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     this.#capsules.set(capsule.id, capsule);
     if (ownership) this.#capsuleOwnership.set(capsule.id, structuredClone(ownership));
     this.#providerBindingSets.set(providerBindingSet.id, providerBindingSet);
+    if (input.moduleSecretBlob) {
+      this.#secretBlobs.set(input.moduleSecretBlob.connectionId, structuredClone(input.moduleSecretBlob));
+    }
     // The Workspace's owner/admin people join a new app as members only when
     // the app's owner is the Workspace's owner. An app installed by someone
     // else is that person's alone (TASK-0118 P9.1-c).
@@ -7531,6 +7918,31 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     const observedConfig = this.#installConfigs.get(
       observedCapsule.installConfigId,
     );
+    const predecessor = this.#installConfigs.get(input.expected.installConfigId);
+    const observedSecretOwner = this.#capsuleOwnership.get(observedCapsule.id);
+    const targetGeneration = observedTarget?.moduleSecretGeneration;
+    const existingTargetBlob = observedTarget &&
+      Object.hasOwn(observedTarget, "moduleSecretNames")
+      ? this.#secretBlobs.get(moduleSecretOwnerRef(observedCapsule.id, targetGeneration))
+      : undefined;
+    const generationConfig = targetGeneration
+      ? this.#installConfigs.get(targetGeneration)
+      : undefined;
+    const moduleSecretMode = await moduleSecretRebindValid(
+      input,
+      observedCapsule,
+      predecessor ? publicStoredInstallConfig(predecessor) : undefined,
+      observedTarget ? publicStoredInstallConfig(observedTarget) : undefined,
+      observedSecretOwner,
+      existingTargetBlob,
+      generationConfig ? publicStoredInstallConfig(generationConfig) : undefined,
+    );
+    if (moduleSecretMode === undefined ||
+        (input.targetInstallConfigId !== observedCapsule.installConfigId &&
+          observedTarget && Object.hasOwn(observedTarget, "moduleSecretNames") &&
+          !await authorizedModuleSecretSuccessor(this, publicStoredInstallConfig(observedTarget)))) {
+      return { status: "conflict", capsule: observedCapsule };
+    }
     const bindingReplacement = input.providerBindingSetReplacement;
     const observedBindingSet = bindingReplacement
       ? memoryProviderBindingSetForCapsule(
@@ -7621,6 +8033,18 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     ) {
       return { status: "conflict", capsule };
     }
+    const secretOwnerRef = Object.hasOwn(target, "moduleSecretNames")
+      ? moduleSecretOwnerRef(capsule.id, target.moduleSecretGeneration)
+      : undefined;
+    const currentSecretBlob = secretOwnerRef
+      ? this.#secretBlobs.get(secretOwnerRef)
+      : undefined;
+    if (moduleSecretMode === "replacement"
+      ? currentSecretBlob !== undefined
+      : secretOwnerRef !== undefined &&
+        stableStringify(currentSecretBlob) !== stableStringify(existingTargetBlob)) {
+      return { status: "conflict", capsule };
+    }
     if (capsule.installConfigId === input.targetInstallConfigId) {
       return bindingReplacement === undefined ||
           (currentBindingSet !== undefined &&
@@ -7647,6 +8071,10 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     if (
       !observedConfig ||
       currentConfig !== observedConfig ||
+      (input.targetInstallConfigId !== observedCapsule.installConfigId &&
+        observedSecretOwner &&
+        (this.#capsuleOwnership.get(capsule.id)?.ownerAccountId !== observedSecretOwner.ownerAccountId ||
+          this.#capsuleOwnership.get(capsule.id)?.ownershipEpoch !== observedSecretOwner.ownershipEpoch)) ||
       capsule.installConfigId !== observedCapsule.installConfigId ||
       capsule.installConfigId !== input.expected.installConfigId ||
       observedConfigDigest !== input.expected.installConfigDigest ||
@@ -7768,6 +8196,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
         bindingReplacement.target.id,
         bindingReplacement.target,
       );
+    }
+    if (moduleSecretMode === "replacement" && input.moduleSecretBlob) {
+      this.#secretBlobs.set(input.moduleSecretBlob.connectionId, structuredClone(input.moduleSecretBlob));
     }
     this.#capsuleExecutionAuthorityEpochs.set(capsule.id, epoch + 1);
     this.#capsules.set(capsule.id, updated);
@@ -8549,6 +8980,20 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
 
   deleteSecretBlob(connectionId: string): Promise<boolean> {
     return Promise.resolve(this.#secretBlobs.delete(connectionId));
+  }
+
+  deleteModuleSecretGenerations(capsuleId: string): Promise<void> {
+    const capsule = this.#capsules.get(capsuleId);
+    if (!capsule || capsule.id !== capsuleId || capsule.status !== "destroyed") {
+      return Promise.reject(new TypeError("module secret generations require terminal Capsule"));
+    }
+    const prefix = moduleSecretGenerationPrefix(capsuleId);
+    for (const [ownerRef, blob] of this.#secretBlobs) {
+      if (ownerRef.startsWith(prefix) && blob.kind === MODULE_SECRET_KIND &&
+        blob.connectionId === ownerRef && blob.id === `secret_${ownerRef}` &&
+        blob.workspaceId === capsule.workspaceId) this.#secretBlobs.delete(ownerRef);
+    }
+    return Promise.resolve();
   }
 
   putSource(source: StoredSource): Promise<StoredSource> {

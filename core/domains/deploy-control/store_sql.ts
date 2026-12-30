@@ -10,6 +10,7 @@ import {
   type RevokeConnectionIfUnchangedInput,
 } from "../connections/store.ts";
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
+import { MODULE_SECRET_KIND, moduleSecretGenerationPrefix, moduleSecretOwnerRef } from "./module_secret_material.ts";
 import {
   assertRunQuotaCountsWithinLimit,
   hasRunCountQuota,
@@ -372,6 +373,11 @@ import {
   installConfigManagementAuthority,
   installConfigRequiresManagementAuthority,
   publicStoredInstallConfig,
+  initialAuthorityModuleSecretValid,
+  initialAuthorityModuleSecretReplayMatches,
+  installConfigSecretProfileUnchanged,
+  authorizedModuleSecretSuccessor,
+  moduleSecretRebindValid,
   storeInstallConfig,
   sourceSyncRunStoredIdentityMatches,
   sourceSyncRunManagementAuthority,
@@ -7075,6 +7081,28 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
   async putInstallConfig(config: InstallConfig): Promise<InstallConfig> {
     const publicConfig = publicStoredInstallConfig(config);
     const configJson = installConfigJsonPreservingAuthority(publicConfig);
+    if (Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      if (!installConfigSecretProfileUnchanged(await this.getInstallConfig(publicConfig.id), publicConfig)) {
+        throw new TypeError("InstallConfig sealed module profile requires initial authority");
+      }
+      // UPDATE only: deletion between the observation and write must not turn
+      // a sealed profile into an insert without its Capsule-owned blob.
+      const updated = await this.#db.update(pgSchema.installConfigs).set({
+        configJson,
+        createdAt: publicConfig.createdAt,
+        updatedAt: publicConfig.updatedAt,
+      }).where(and(
+        eq(pgSchema.installConfigs.id, publicConfig.id),
+        publicConfig.workspaceId === undefined
+          ? isNull(pgSchema.installConfigs.workspaceId)
+          : eq(pgSchema.installConfigs.workspaceId, publicConfig.workspaceId),
+        sql`${pgSchema.installConfigs.configJson} -> 'moduleSecretNames' = ${JSON.stringify(publicConfig.moduleSecretNames)}::jsonb`,
+      )).returning({ id: pgSchema.installConfigs.id });
+      if (updated.length !== 1) {
+        throw new TypeError("InstallConfig sealed module profile changed before update");
+      }
+      return publicConfig;
+    }
     const written = await this.#db
       .insert(pgSchema.installConfigs)
       .values({
@@ -7096,19 +7124,22 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         // ordinary config without that key retains the historical full-write
         // behavior; the SQL predicate makes the metadata-bearing decision
         // atomic with the upsert itself.
-        setWhere: or(
-          sql`NOT (${pgSchema.installConfigs.configJson} ? 'workspaceManagementAuthority')`,
-          and(
-            publicConfig.workspaceId === undefined
-              ? isNull(pgSchema.installConfigs.workspaceId)
-              : eq(
-                  pgSchema.installConfigs.workspaceId,
-                  publicConfig.workspaceId,
-                ),
-            sql`${pgSchema.installConfigs.configJson} ->> 'id' = ${publicConfig.id}`,
-            publicConfig.workspaceId === undefined
-              ? sql`${pgSchema.installConfigs.configJson} ->> 'workspaceId' IS NULL`
-              : sql`${pgSchema.installConfigs.configJson} ->> 'workspaceId' = ${publicConfig.workspaceId}`,
+        setWhere: and(
+          sql`NOT (${pgSchema.installConfigs.configJson} ? 'moduleSecretNames')`,
+          or(
+            sql`NOT (${pgSchema.installConfigs.configJson} ? 'workspaceManagementAuthority')`,
+            and(
+              publicConfig.workspaceId === undefined
+                ? isNull(pgSchema.installConfigs.workspaceId)
+                : eq(
+                    pgSchema.installConfigs.workspaceId,
+                    publicConfig.workspaceId,
+                  ),
+              sql`${pgSchema.installConfigs.configJson} ->> 'id' = ${publicConfig.id}`,
+              publicConfig.workspaceId === undefined
+                ? sql`${pgSchema.installConfigs.configJson} ->> 'workspaceId' IS NULL`
+                : sql`${pgSchema.installConfigs.configJson} ->> 'workspaceId' = ${publicConfig.workspaceId}`,
+            ),
           ),
         ),
       })
@@ -7142,6 +7173,9 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         .where(eq(pgSchema.installConfigs.id, publicConfig.id))
         .limit(1);
       if (existing[0] !== undefined) return false;
+      if (Object.hasOwn(publicConfig, "moduleSecretNames")) {
+        throw new TypeError("InstallConfig sealed module profile requires initial authority");
+      }
       const stored = storeInstallConfig(config);
       const rows = await this.#db
         .insert(pgSchema.installConfigs)
@@ -7167,6 +7201,13 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       );
     }
 
+    if (Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      if (await this.getInstallConfig(publicConfig.id)) return false;
+      if (!await authorizedModuleSecretSuccessor(this, publicConfig)) {
+        throw new TypeError("InstallConfig sealed module profile requires a current Capsule successor");
+      }
+    }
+
     return await this.#client.transaction(async (transaction) => {
       // Workspace is the outer lock for this create-only operation. Existing
       // config ids are read-only observations, so retries remain available
@@ -7183,7 +7224,6 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         [config.id],
       );
       if (current.rows[0] !== undefined) return false;
-
       assertWorkspaceManagementAdmission(
         management,
         workspaceId,
@@ -7255,7 +7295,9 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     if (
       publicReplacement.id !== publicExpected.id ||
       publicExpected.workspaceId !== undefined ||
-      publicReplacement.workspaceId !== undefined
+      publicReplacement.workspaceId !== undefined ||
+      Object.hasOwn(publicExpected, "moduleSecretNames") ||
+      Object.hasOwn(publicReplacement, "moduleSecretNames")
     ) {
       return false;
     }
@@ -7442,6 +7484,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     }
     const binding = input.providerBindingSet;
     const installConfig = publicStoredInstallConfig(input.installConfig);
+    if (!initialAuthorityModuleSecretValid(input)) return { status: "conflict" };
     if (
       installConfig.id !== capsule.installConfigId ||
       installConfig.workspaceId !== capsule.workspaceId ||
@@ -7472,16 +7515,17 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       const sourceRow = sourceRows.rows[0];
       const source = sourceRow ? sourceFromPgRow(sourceRow) : undefined;
       // Initial authority is rare and must be one exact create-or-replay CAS.
-      // Serialize every candidate across the three tables so two concurrent
+      // Serialize every candidate across the authority tables so two concurrent
       // first-install requests cannot both observe absence and turn a unique
       // constraint into an indeterminate transport-style failure.
       await transaction.query(
         `lock table takosumi_install_configs,
                     takosumi_capsules,
-                    takosumi_provider_env_binding_sets
+                    takosumi_provider_env_binding_sets,
+                    takosumi_connection_secret_blobs
            in share row exclusive mode`,
       );
-      const [configRows, capsuleRows, bindingRows] = await Promise.all([
+      const [configRows, capsuleRows, bindingRows, secretBlobRows, secretBlobIdRows] = await Promise.all([
         db
           .select({ json: pgSchema.installConfigs.configJson })
           .from(pgSchema.installConfigs)
@@ -7510,7 +7554,25 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
               ),
             ),
           ),
+        db
+          .select({ json: pgSchema.secretBlobs.blobJson })
+          .from(pgSchema.secretBlobs)
+          .where(eq(pgSchema.secretBlobs.connectionId, moduleSecretOwnerRef(capsule.id)))
+          .limit(1),
+        input.moduleSecretBlob
+          ? db.select({ connectionId: pgSchema.secretBlobs.connectionId })
+            .from(pgSchema.secretBlobs)
+            .where(eq(pgSchema.secretBlobs.id, input.moduleSecretBlob.id))
+            .limit(1)
+          : Promise.resolve([]),
       ]);
+      if (secretBlobIdRows[0] &&
+          secretBlobIdRows[0].connectionId !== input.moduleSecretBlob?.connectionId) {
+        return { status: "conflict" as const };
+      }
+      const existingSecretBlob = secretBlobRows[0]
+        ? parseJson(secretBlobRows[0].json) as StoredSecretBlob
+        : undefined;
       const bindingRow = bindingRows.find((row) => {
         const candidate = parseJson(row.json) as ProviderBindingSet;
         return candidate.id === binding.id;
@@ -7524,7 +7586,8 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         configRows[0] ||
         capsuleRows[0] ||
         bindingRow ||
-        bindingSlotRow
+        bindingSlotRow ||
+        existingSecretBlob
       ) {
         if (
           !configRows[0] ||
@@ -7554,7 +7617,8 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         return capsuleRows[0].epoch === 1 &&
             configDigest === expectedConfig &&
             capsuleDigest === expectedCapsule &&
-            bindingDigest === expectedBinding
+            bindingDigest === expectedBinding &&
+            initialAuthorityModuleSecretReplayMatches(input.moduleSecretBlob, existingSecretBlob)
           ? { status: "replayed" as const, capsule }
           : { status: "conflict" as const };
       }
@@ -7654,6 +7718,23 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         createdAt: binding.createdAt,
         updatedAt: binding.updatedAt,
       });
+      if (input.moduleSecretBlob) {
+        const blob = input.moduleSecretBlob;
+        await db.insert(pgSchema.secretBlobs).values({
+          id: blob.id,
+          connectionId: blob.connectionId,
+          workspaceId: blob.workspaceId ?? null,
+          kind: blob.kind,
+          ciphertext: blob.ciphertext,
+          encryptedDek: blob.encryptedDek,
+          nonce: blob.nonce,
+          aad: blob.aad,
+          keyVersion: blob.keyVersion,
+          createdAt: blob.createdAt,
+          rotatedAt: blob.rotatedAt ?? null,
+          blobJson: blob,
+        });
+      }
       return { status: "created" as const, capsule };
     });
   }
@@ -7757,6 +7838,34 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
   async rebindCapsuleInstallConfig(
     input: CapsuleInstallConfigRebindInput,
   ): Promise<CapsuleInstallConfigRebindResult> {
+    const observedCapsule = await this.getCapsule(input.capsuleId);
+    let approvedSecretSuccessorDigest: string | undefined;
+    let approvedSecretOwner: { readonly ownerAccountId: string; readonly ownershipEpoch: number } | undefined;
+    if (observedCapsule && observedCapsule.installConfigId !== input.targetInstallConfigId) {
+      const [current, target] = await Promise.all([
+        this.getInstallConfig(observedCapsule.installConfigId),
+        this.getInstallConfig(input.targetInstallConfigId),
+      ]);
+      if (current && Object.hasOwn(current, "moduleSecretNames") ||
+          target && Object.hasOwn(target, "moduleSecretNames")) {
+        const ownerBefore = await this.getAppBillingOwnership(observedCapsule.id);
+        if (!current || !target ||
+            !await authorizedModuleSecretSuccessor(this, target)) {
+          return { status: "conflict", capsule: observedCapsule };
+        }
+        const ownerAfter = await this.getAppBillingOwnership(observedCapsule.id);
+        if (!ownerBefore?.ownerAccountId || !ownerAfter ||
+            ownerBefore.ownerAccountId !== ownerAfter.ownerAccountId ||
+            ownerBefore.ownershipEpoch !== ownerAfter.ownershipEpoch) {
+          return { status: "conflict", capsule: observedCapsule };
+        }
+        approvedSecretOwner = {
+          ownerAccountId: ownerAfter.ownerAccountId,
+          ownershipEpoch: ownerAfter.ownershipEpoch ?? 0,
+        };
+        approvedSecretSuccessorDigest = await stableJsonDigest(target);
+      }
+    }
     const expectedManagementAuthority = input.expectedWorkspaceManagementAuthority
       ? { ...input.expectedWorkspaceManagementAuthority }
       : undefined;
@@ -7778,6 +7887,10 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           json: pgSchema.capsules.capsuleJson,
           epoch: pgSchema.capsules.executionAuthorityEpoch,
           workspaceId: pgSchema.capsules.workspaceId,
+          ownerAccountId: pgSchema.capsules.ownerAccountId,
+          ownershipEpoch: pgSchema.capsules.ownershipEpoch,
+          managementState: pgSchema.capsules.managementState,
+          managementEpoch: pgSchema.capsules.managementEpoch,
         })
         .from(pgSchema.capsules)
         .where(eq(pgSchema.capsules.id, input.capsuleId))
@@ -7852,10 +7965,10 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       }>(
         `select id, config_json as json
            from takosumi_install_configs
-          where id = $1 or id = $2
+          where id = $1 or id = $2 or id = $3
           order by id
           for share`,
-        [capsule.installConfigId, input.targetInstallConfigId],
+        [capsule.installConfigId, input.targetInstallConfigId, input.expected.installConfigId],
       );
       const storedConfigsById = new Map<string, StoredInstallConfig>(
         configRows.rows.map((row) => [
@@ -7873,6 +7986,79 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         input.targetInstallConfigId,
       );
       const targetConfig = configsById.get(input.targetInstallConfigId);
+      let generationConfig = targetConfig?.moduleSecretGeneration
+        ? configsById.get(targetConfig.moduleSecretGeneration)
+        : undefined;
+      if (targetConfig?.moduleSecretGeneration && !generationConfig) {
+        const generationRows = await transaction.query<{ readonly json: unknown }>(
+          `select config_json as json from takosumi_install_configs where id = $1 for share`,
+          [targetConfig.moduleSecretGeneration],
+        );
+        generationConfig = generationRows.rows[0]
+          ? publicStoredInstallConfig(parseJson(generationRows.rows[0].json) as StoredInstallConfig)
+          : undefined;
+      }
+      const predecessorConfig = configsById.get(input.expected.installConfigId);
+      const secretTransition = input.moduleSecretTransition;
+      const hasSecretProfile = Boolean(
+        input.moduleSecretBlob || secretTransition ||
+        targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames") ||
+        predecessorConfig && Object.hasOwn(predecessorConfig, "moduleSecretNames"),
+      );
+      let existingTargetBlob: StoredSecretBlob | undefined;
+      if (hasSecretProfile) {
+        // Absence of the immutable generation is authority too. Serialize its
+        // read and insert with the Capsule pointer CAS in this transaction.
+        await transaction.query(
+          "lock table takosumi_connection_secret_blobs in share row exclusive mode",
+        );
+        if (targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames")) {
+          const ref = moduleSecretOwnerRef(capsule.id, targetConfig.moduleSecretGeneration);
+          const rows = await db.select({ json: pgSchema.secretBlobs.blobJson })
+            .from(pgSchema.secretBlobs)
+            .where(eq(pgSchema.secretBlobs.connectionId, ref))
+            .limit(1);
+          existingTargetBlob = rows[0]
+            ? parseJson(rows[0].json) as StoredSecretBlob
+            : undefined;
+        }
+        if (input.moduleSecretBlob) {
+          const occupiedId = await db.select({ connectionId: pgSchema.secretBlobs.connectionId })
+            .from(pgSchema.secretBlobs)
+            .where(eq(pgSchema.secretBlobs.id, input.moduleSecretBlob.id))
+            .limit(1);
+          if (occupiedId[0] && occupiedId[0].connectionId !== input.moduleSecretBlob.connectionId) {
+            return { status: "conflict" as const, capsule };
+          }
+        }
+      }
+      const secretMode = await moduleSecretRebindValid(
+        input,
+        capsule,
+        predecessorConfig,
+        targetConfig,
+        capsuleRow.ownerAccountId ? {
+          ownerAccountId: capsuleRow.ownerAccountId,
+          ownershipEpoch: capsuleRow.ownershipEpoch,
+          managementState: capsuleRow.managementState === "active" ? "active" : "draining",
+          managementEpoch: capsuleRow.managementEpoch,
+        } : undefined,
+        existingTargetBlob,
+        generationConfig,
+      );
+      if (secretMode === undefined) {
+        return { status: "conflict" as const, capsule };
+      }
+      if (input.targetInstallConfigId !== capsule.installConfigId &&
+          (targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames") ||
+            configsById.get(capsule.installConfigId) &&
+              Object.hasOwn(configsById.get(capsule.installConfigId)!, "moduleSecretNames")) &&
+          (approvedSecretSuccessorDigest === undefined ||
+            capsule.installConfigId !== observedCapsule?.installConfigId ||
+            !targetConfig ||
+            await stableJsonDigest(targetConfig) !== approvedSecretSuccessorDigest)) {
+        return { status: "conflict" as const, capsule };
+      }
       const recoveryProof = input.expected.committedPostApplyRecovery;
       if (
         !targetConfig ||
@@ -8125,6 +8311,14 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           and(
             eq(pgSchema.capsules.id, input.capsuleId),
             eq(pgSchema.capsules.workspaceId, capsuleRow.workspaceId),
+            ...(approvedSecretOwner ? [
+              eq(pgSchema.capsules.ownerAccountId, approvedSecretOwner.ownerAccountId),
+              eq(pgSchema.capsules.ownershipEpoch, approvedSecretOwner.ownershipEpoch),
+            ] : []),
+            ...(hasSecretProfile ? [
+              eq(pgSchema.capsules.managementState, "active"),
+              eq(pgSchema.capsules.managementEpoch, capsuleRow.managementEpoch),
+            ] : []),
             // The replacement record is derived from this exact observed
             // JSON. Fence the whole record so a concurrent non-authority
             // patch cannot be erased by the stale whole-JSON write below.
@@ -8158,6 +8352,23 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         )
         .returning({ json: pgSchema.capsules.capsuleJson });
       if (rows[0]) {
+        if (secretMode === "replacement") {
+          const blob = input.moduleSecretBlob!;
+          await db.insert(pgSchema.secretBlobs).values({
+            id: blob.id,
+            connectionId: blob.connectionId,
+            workspaceId: blob.workspaceId ?? null,
+            kind: blob.kind,
+            ciphertext: blob.ciphertext,
+            encryptedDek: blob.encryptedDek,
+            nonce: blob.nonce,
+            aad: blob.aad,
+            keyVersion: blob.keyVersion,
+            createdAt: blob.createdAt,
+            rotatedAt: blob.rotatedAt ?? null,
+            blobJson: blob,
+          });
+        }
         if (bindingReplacement) {
           const bindingTable = pgSchema.providerBindingSets;
           await db
@@ -10602,6 +10813,29 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       pgSchema.secretBlobs,
       eq(pgSchema.secretBlobs.connectionId, connectionId),
     );
+  }
+
+  async deleteModuleSecretGenerations(capsuleId: string): Promise<void> {
+    const prefix = moduleSecretGenerationPrefix(capsuleId);
+    // The length-tagged prefix cannot match another Capsule's generation, even
+    // if IDs overlap. Require the blob's physical and JSON identity to agree
+    // with the same committed terminal Capsule before removing sealed data.
+    await this.#db.delete(pgSchema.secretBlobs).where(and(
+      sql`starts_with(${pgSchema.secretBlobs.connectionId}, ${prefix})`,
+      eq(pgSchema.secretBlobs.kind, MODULE_SECRET_KIND),
+      sql`${pgSchema.secretBlobs.id} = 'secret_' || ${pgSchema.secretBlobs.connectionId}`,
+      sql`${pgSchema.secretBlobs.blobJson} ->> 'id' = ${pgSchema.secretBlobs.id}`,
+      sql`${pgSchema.secretBlobs.blobJson} ->> 'connectionId' = ${pgSchema.secretBlobs.connectionId}`,
+      sql`${pgSchema.secretBlobs.blobJson} ->> 'workspaceId' = ${pgSchema.secretBlobs.workspaceId}`,
+      sql`${pgSchema.secretBlobs.blobJson} ->> 'kind' = ${pgSchema.secretBlobs.kind}`,
+      exists(this.#db.select({ id: pgSchema.capsules.id }).from(pgSchema.capsules).where(and(
+        eq(pgSchema.capsules.id, capsuleId),
+        eq(pgSchema.capsules.workspaceId, pgSchema.secretBlobs.workspaceId),
+        eq(pgSchema.capsules.status, "destroyed"),
+        sql`${pgSchema.capsules.capsuleJson} ->> 'id' = ${capsuleId}`,
+        sql`${pgSchema.capsules.capsuleJson} ->> 'status' = 'destroyed'`,
+      ))),
+    ));
   }
 
   // --- sources (public + internal hook-secret hash / lastSeenCommit) --------

@@ -193,16 +193,26 @@ export async function createCapsuleInstallConfigReAdoption(
 /** Read-only, target-bound presentation; never fetches repository text. */
 export async function getCapsuleInstallConfigReAdoptionContext(
   capsuleId: string,
-  revisionPlanId: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  revisionPlanId: string | undefined,
+  options: Pick<RequestOpts, "isCurrent"> & { readonly target?: "current" } = {},
 ): Promise<CapsuleInstallConfigReAdoptionInputContext> {
-  const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/install-config-re-adoption-context${query({ revisionPlanId })}`;
+  if (Boolean(revisionPlanId) === (options.target === "current")) {
+    throw new TypeError("Choose either a revision target or the current protected configuration");
+  }
+  const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/install-config-re-adoption-context${query(
+    revisionPlanId ? { revisionPlanId } : { target: "current" },
+  )}`;
   const body = await withControlDeadline("Target inputs read", options, (scope) =>
     controlFetch<CapsuleInstallConfigReAdoptionInputContextResponse>(path, scope));
   const value = body?.installConfigReAdoptionContext;
   const nonempty = (field: unknown): field is string => typeof field === "string" && field.length > 0;
   const names = new Set<string>();
-  if (!isRecord(value) || value.capsuleId !== capsuleId || value.revisionPlanId !== revisionPlanId ||
+  const secretNames = new Set<string>();
+  const localized = (text: unknown) => text === undefined || (isRecord(text) &&
+    Object.keys(text).every(key => (key === "ja" || key === "en") && typeof text[key] === "string"));
+  if (!isRecord(value) || value.capsuleId !== capsuleId ||
+    (revisionPlanId ? value.revisionPlanId !== revisionPlanId || value.target !== undefined
+      : value.target !== "current" || value.revisionPlanId !== undefined) ||
     ![value.sourceId, value.sourceSnapshotId, value.targetRef, value.resolvedCommit, value.modulePath,
       value.currentInstallConfigId, value.authorityGuard, value.baseInstallConfigId].every(nonempty) ||
     !Number.isSafeInteger(value.currentStateGeneration) || value.currentStateGeneration < 0 ||
@@ -216,7 +226,15 @@ export async function getCapsuleInstallConfigReAdoptionContext(
       return variable.currentValue.status === "present"
         ? Object.prototype.hasOwnProperty.call(variable.currentValue, "value")
         : variable.currentValue.status === "unset" || variable.currentValue.status === "unavailable";
-    })) {
+    }) ||
+    (value.moduleSecretInputRequired !== undefined && typeof value.moduleSecretInputRequired !== "boolean") ||
+    (value.moduleSecretInputs !== undefined && (!Array.isArray(value.moduleSecretInputs) || !value.moduleSecretInputs.every(field => {
+      if (!isRecord(field) || !nonempty(field.name) || secretNames.has(field.name) ||
+        !localized(field.label) || !localized(field.description)) return false;
+      secretNames.add(field.name);
+      return true;
+    }))) ||
+    (value.moduleSecretInputRequired === true && secretNames.size === 0)) {
     throw new ControlApiError(502, "invalid_re_adoption_context", "The target inputs could not be confirmed.");
   }
   return value;

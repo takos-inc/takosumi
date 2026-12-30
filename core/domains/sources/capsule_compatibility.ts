@@ -175,7 +175,17 @@ export function analyzeOpenTofuCapsuleFiles(
     });
   }
 
-  const rootModuleVariableScan = scanRootModuleVariableDeclarations(hclFiles);
+  const rootModuleVariableScan = scanRootModuleVariableDeclarations(configuration.files);
+  for (const declaration of rootModuleVariableScan.declarations) {
+    if (declaration.sensitive !== null && declaration.ephemeral !== null) continue;
+    findings.push({
+      severity: "error",
+      compatibilityImpact: "unsupported",
+      code: "variable_metadata_expression_unsupported",
+      message: `Root module variable ${declaration.name} uses a non-literal sensitive or ephemeral expression that compatibility analysis cannot prove safely.`,
+      suggestion: "Use literal true/false variable metadata before compatibility review.",
+    });
+  }
   for (const duplicate of rootModuleVariableScan.duplicates) {
     findings.push({
       severity: "error",
@@ -375,7 +385,10 @@ export function analyzeOpenTofuCapsuleFiles(
     resources,
     dataSources,
     provisioners,
-    rootModuleVariables: collectRootModuleVariableNames(hclFiles),
+    rootModuleVariables: Array.from(new Set([
+      ...collectRootModuleVariableNames(hclFiles),
+      ...rootModuleVariableScan.declarations.map((declaration) => declaration.name),
+    ])).sort(),
     rootModuleVariableDeclarations: rootModuleVariableScan.declarations,
     rootModuleOutputs,
   };
@@ -1337,6 +1350,8 @@ interface RootModuleVariableDeclarationOccurrence {
   readonly order: number;
   readonly hasTypeAttribute: boolean;
   readonly hasDefaultAttribute: boolean;
+  readonly hasSensitiveAttribute: boolean;
+  readonly hasEphemeralAttribute: boolean;
 }
 
 interface RootModuleVariableDeclarationScan {
@@ -1352,20 +1367,55 @@ function scanRootModuleVariableDeclarations(
   const overrideOccurrences: RootModuleVariableDeclarationOccurrence[] = [];
   let order = 0;
   for (const file of files) {
-    if (!isRootModuleTfFile(file.path)) continue;
+    if (!isRootModuleConfigurationFile(file.path)) continue;
     const isOverride = isRootModuleOverrideFile(file.path);
+    if (openTofuConfigurationFileKind(file.path) === "json") {
+      let parsed: unknown;
+      try { parsed = JSON.parse(file.text) as unknown; } catch { continue; }
+      if (!isPlainRecord(parsed)) continue;
+      const variables = parsed.variable;
+      for (const block of jsonVariableBlocks(variables)) {
+        for (const [name, body] of Object.entries(block)) {
+          if (!isPlainRecord(body)) continue;
+          const occurrence = {
+            declaration: {
+              name,
+              type: rootModuleVariableJsonBasicType(body.type),
+              hasDefault: Object.hasOwn(body, "default"),
+              ...(Object.hasOwn(body, "sensitive") ? { sensitive: jsonBooleanMetadata(body.sensitive) } : {}),
+              ...(Object.hasOwn(body, "ephemeral") ? { ephemeral: jsonBooleanMetadata(body.ephemeral) } : {}),
+            },
+            path: file.path,
+            order: order++,
+            hasTypeAttribute: Object.hasOwn(body, "type"),
+            hasDefaultAttribute: Object.hasOwn(body, "default"),
+            hasSensitiveAttribute: Object.hasOwn(body, "sensitive"),
+            hasEphemeralAttribute: Object.hasOwn(body, "ephemeral"),
+          } satisfies RootModuleVariableDeclarationOccurrence;
+          (isOverride ? overrideOccurrences : baseOccurrences).push(occurrence);
+        }
+      }
+      continue;
+    }
     for (const block of matchNamedBlocks(file.text, "variable")) {
       const maskedBody = maskHclCommentsAndHeredocs(block.body);
+      const attributes = parseHclBodySegments(maskedBody).filter((segment) => segment.kind === "attribute");
+      const sensitive = hclVariableBooleanMetadata(attributes, "sensitive");
+      const ephemeral = hclVariableBooleanMetadata(attributes, "ephemeral");
       const occurrence = {
         declaration: {
           name: block.name,
           type: rootModuleVariableBasicType(block.body),
           hasDefault: rootModuleVariableHasDefault(block.body),
+          ...(sensitive !== undefined ? { sensitive } : {}),
+          ...(ephemeral !== undefined ? { ephemeral } : {}),
         },
         path: file.path,
         order: order++,
         hasTypeAttribute: /^\s*type\s*=/mu.test(maskedBody),
         hasDefaultAttribute: /^\s*default\s*=/mu.test(maskedBody),
+        hasSensitiveAttribute: sensitive !== undefined,
+        hasEphemeralAttribute: ephemeral !== undefined,
       } satisfies RootModuleVariableDeclarationOccurrence;
       (isOverride ? overrideOccurrences : baseOccurrences).push(occurrence);
     }
@@ -1421,6 +1471,12 @@ function scanRootModuleVariableDeclarations(
       ...(occurrence.hasDefaultAttribute
         ? { hasDefault: occurrence.declaration.hasDefault }
         : {}),
+      ...(occurrence.hasSensitiveAttribute
+        ? { sensitive: occurrence.declaration.sensitive }
+        : {}),
+      ...(occurrence.hasEphemeralAttribute
+        ? { ephemeral: occurrence.declaration.ephemeral }
+        : {}),
     });
   }
   return {
@@ -1453,13 +1509,52 @@ function compareRootModuleVariableOccurrences(
 }
 
 function isRootModuleOverrideFile(path: string): boolean {
-  if (!isRootModuleTfFile(path)) return false;
+  if (!isRootModuleConfigurationFile(path)) return false;
   return (
     path === "override.tf" ||
     path === "override.tofu" ||
+    path === "override.tf.json" ||
+    path === "override.tofu.json" ||
     path.endsWith("_override.tf") ||
-    path.endsWith("_override.tofu")
+    path.endsWith("_override.tofu") ||
+    path.endsWith("_override.tf.json") ||
+    path.endsWith("_override.tofu.json")
   );
+}
+
+function isRootModuleConfigurationFile(path: string): boolean {
+  return !path.includes("/") && openTofuConfigurationFileKind(path) !== undefined;
+}
+
+function jsonVariableBlocks(value: unknown): readonly Record<string, unknown>[] {
+  if (Array.isArray(value)) return value.flatMap(jsonVariableBlocks);
+  return isPlainRecord(value) ? [value] : [];
+}
+
+function jsonBooleanMetadata(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+function rootModuleVariableJsonBasicType(value: unknown): CapsuleRootModuleVariableDeclaration["type"] {
+  if (typeof value !== "string") return "unknown";
+  switch (value.trim()) {
+    case "string": return "string";
+    case "number": return "number";
+    case "bool": return "boolean";
+    case "any": return "json";
+    default: return /^(?:list|map|object|set|tuple)\s*\(/u.test(value.trim()) ? "json" : "unknown";
+  }
+}
+
+function hclVariableBooleanMetadata(
+  attributes: readonly HclBodySegment[],
+  name: "sensitive" | "ephemeral",
+): boolean | null | undefined {
+  const matches = attributes.filter((segment) => segment.ownerKey === name);
+  if (matches.length === 0) return undefined;
+  if (matches.length !== 1) return null;
+  const value = matches[0]!.rhs?.trim();
+  return value === "true" ? true : value === "false" ? false : null;
 }
 
 function rootModuleVariableBasicType(

@@ -33,6 +33,8 @@ export function publicInstallConfigRecord(
     requiredInterfaces: _requiredInterfaces,
     runtimeBindingMaterialization: _runtimeBindingMaterialization,
     privateRunFiles: _privateRunFiles,
+    moduleSecretNames: _moduleSecretNames,
+    moduleSecretGeneration: _moduleSecretGeneration,
     ...publicRecord
   } = config;
   const store = config.store;

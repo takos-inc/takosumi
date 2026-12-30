@@ -1134,6 +1134,35 @@ test("a transient Source sync failure stays retryable and records the owner erro
   });
 });
 
+test.each(["required", "unsafe", "optional"] as const)(
+  "a %s protected revision preserves the reviewed target before any Plan starts",
+  async (protectedRevision) => {
+    const fixture = revisionFixture({ protectedRevision, acceptedRepositoryInstallUx: true });
+    const created = await fixture.request(
+      "/api/v1/capsules/cap_revision/revision-plans", "POST", { ref: "release/v2" },
+      { "idempotency-key": "protected-release-" + protectedRevision },
+    );
+    const id = (await created.json()).revisionPlan.id;
+    await fixture.reconcile(id);
+    fixture.succeedSourceSync();
+    await fixture.reconcile(id);
+    const result = await (await fixture.reconcile(id)).json();
+    expect(result.revisionPlan.sourceSnapshotId).toBeTruthy();
+    expect(result.revisionPlan.compatibilityReportId).toBeTruthy();
+    expect(result.revisionPlan.planRunId).toBeUndefined();
+    expect(fixture.counts).toEqual({ sync: 1, compatibility: 1, plan: 0 });
+    if (protectedRevision === "optional") {
+      expect(result.revisionPlan.phase).toBe("planning");
+    } else {
+      expect(result.revisionPlan.phase).toBe("failed");
+      expect(result.nextAction).toBe("none");
+      expect(result.revisionPlan.diagnostic.code).toBe(protectedRevision === "unsafe"
+        ? "revision_protected_input_changed" : "revision_protected_input_required");
+      expect(JSON.stringify(result)).not.toContain("new_passcode");
+    }
+  },
+);
+
 test("a revision to the exact applied commit is already current; the same commit under another ref is planned", async () => {
   const commit = "1".repeat(40);
   const pinned = revisionFixture({ adoptedRef: commit });
@@ -1444,6 +1473,7 @@ function revisionFixture(
     readonly loseAckOnce?: readonly LostAckMutation[];
     readonly deterministicConflict?: "sync" | "compatibility" | "plan_snapshot";
     readonly compatibilityLevel?: CapsuleCompatibilityReport["level"];
+    readonly protectedRevision?: "required" | "unsafe" | "optional";
     readonly mutateInstallConfigDuringPlan?: boolean;
     readonly sourceDefaultPath?: string;
     readonly adoptedPath?: string;
@@ -1726,8 +1756,11 @@ function revisionFixture(
         resources: [],
         dataSources: [],
         provisioners: [],
-        rootModuleVariables: [],
-        rootModuleVariableDeclarations: [],
+        rootModuleVariables: options.protectedRevision ? ["new_passcode"] : [],
+        rootModuleVariableDeclarations: options.protectedRevision ? [{
+          name: "new_passcode", type: "string", hasDefault: options.protectedRevision === "optional",
+          sensitive: true, ephemeral: options.protectedRevision !== "unsafe",
+        }] : [],
         rootModuleOutputs: [],
         createdAt: now,
       };
@@ -2081,7 +2114,15 @@ function revisionFixture(
         archiveDigest: `sha256:${"b".repeat(64)}`,
         archiveSizeBytes: 42,
         repositoryInstallMetadata: { status: "absent" },
-        repositoryManifest: { status: "absent" },
+        repositoryManifest: options.protectedRevision ? {
+          status: "present", digest: `sha256:${"9".repeat(64)}`,
+          document: { apiVersion: "takosumi.com/v2.5", kind: "Repository",
+            install: { modules: { "deploy/app/deploy/app": { inputs: [{
+              name: "new_passcode", type: "string",
+              source: { kind: "user" }, secret: true, required: options.protectedRevision !== "optional",
+              label: { en: "Access", ja: "パスコード" },
+            }] } } } },
+        } : { status: "absent" },
         repositoryModules: {
           status: "ready",
           scopePath: current.path,

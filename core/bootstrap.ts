@@ -102,7 +102,8 @@ import {
   resolveTargetConnection,
 } from "./adapters/vault/run_issued_operator_reconciliation.ts";
 import type { FixedOperatorProviderConnectionDeclaration } from "takosumi-contract/credential-recipe-host";
-import type { SecretBoundaryCrypto } from "./adapters/secret-store/memory.ts";
+import { PlaceholderSecretBoundaryCrypto, type SecretBoundaryCrypto } from "./adapters/secret-store/memory.ts";
+import { createModuleSecretMaterial } from "./domains/deploy-control/module_secret_material.ts";
 import { RunGroupsService } from "./domains/run-groups/mod.ts";
 import { ActivityService } from "./domains/activity/mod.ts";
 import {
@@ -1408,6 +1409,14 @@ export async function createTakosumiService(
           ...(options.gitHttpsProbe ? { gitHttpsProbe: options.gitHttpsProbe } : {}),
         })
       : undefined);
+  // The development placeholder can never protect a user's installation inputs.
+  const moduleSecretMaterial = options.secretCrypto &&
+      !(options.secretCrypto instanceof PlaceholderSecretBoundaryCrypto)
+    ? createModuleSecretMaterial({
+        store: sharedOpenTofuStore,
+        crypto: options.secretCrypto,
+      })
+    : undefined;
   const runtimeSecretFileMaterializer =
     options.runtimeSecretFileMaterializer ??
     (options.secretCrypto
@@ -1611,6 +1620,7 @@ export async function createTakosumiService(
   let interfaceService: InterfaceService;
   const capsulesService = new CapsulesService({
     store: sharedOpenTofuStore,
+    ...(moduleSecretMaterial ? { moduleSecretMaterial } : {}),
     activity: activityService,
     projects: projectsService,
     capsuleLifecycleAdmission,
@@ -1668,6 +1678,7 @@ export async function createTakosumiService(
       ? { runtimeSecretFileMaterializer }
       : {}),
     ...(runtimeInputMaterializer ? { runtimeInputMaterializer } : {}),
+    ...(moduleSecretMaterial ? { moduleSecretMaterial } : {}),
     ...(options.runnerProfiles
       ? { runnerProfiles: options.runnerProfiles }
       : {}),

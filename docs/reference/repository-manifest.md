@@ -166,6 +166,30 @@ presence. Public label/helper/placeholder text is scanned for known
 credential-like material; ordinary prose such as “Use a token value” remains
 valid.
 
+### Protected input for a child module
+
+A repository can request a required user string with `secret: true`.
+The installer offers a write-only field only when the selected snapshot
+declares a string with both `sensitive = true` and `ephemeral = true` and
+no default. The variable must belong exclusively to the user. A runtime
+requirement, another input or a host mapping cannot supply the same variable.
+Optional secrets with a module default stay omitted. The host never fills
+them with empty strings to stand in for an unknown credential.
+
+Use a provider's write-only argument for the destination. If the provider
+requires a separate change token, an optional advanced, non-sensitive user
+string can specify `"format": "secret_revision"`. On replacement the
+dashboard suggests a fresh random UUID in that field when its previous
+value is left alone. The ordinary input and the new protected values are
+reviewed together. The hint supplies no execution permission. Other clients
+must advance the token explicitly. Never derive a public token from a password.
+
+Use a Runner that supports protected child-module inputs. Takosumi sends
+the approved values through the private dispatch to OpenTofu during Plan
+and Apply. A trusted source and provider are essential. Code that receives
+a value controls how it uses that value. This path does not combine private
+module strings with source-build commands or lifecycle commands.
+
 ### Context ID inputs in v2.5
 
 v2.5 retains the v2.4 provided-Interface, `sourceBuild`, and runtime binding shapes.

@@ -195,7 +195,7 @@ export const jaInstall = {
   "installStore.reviewNotSet": "未設定",
   "installStore.reviewSet": "設定済み",
   "installStore.rootConfiguration": "ルート構成",
-  "installStore.secretHint": "入力した値は保存されません。作られるものを確認するときにだけ送ります。",
+  "installStore.secretHint": "このブラウザには保存されません。確認してから送ります。",
   "installStore.secretJsonHint": "JSON は1行で入力してください。入力中も表示されません。",
   "installStore.selectValue": "選択してください",
   "installStore.settingInvalid": "この形式では入力できません。",

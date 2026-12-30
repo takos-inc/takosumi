@@ -12,7 +12,7 @@ import type { JsonValue } from "./types.ts";
 import type { PublicCapsule } from "./install-configs.ts";
 import type { StateVersion } from "./state-versions.ts";
 import type { ProviderResolution } from "./provider-resolution.ts";
-import type { AppExecutionApproval, CapsuleProviderRequirement } from "./capsules.ts";
+import type { AppExecutionApproval, CapsuleProviderRequirement, CapsuleRootModuleVariableDeclaration } from "./capsules.ts";
 import type { PlanResourceScope } from "./plan-scope.ts";
 import type {
   RunExecutionArtifactIdentity,
@@ -271,6 +271,16 @@ export interface PlanRun {
    * are not safe to redispatch.
    */
   readonly executionInputsDigest?: string;
+  /**
+   * Value-free input contract retained for teardown of a protected module.
+   * The source and module are pinned by this Plan. Its file cache and transient
+   * preparation bundle can be retired as soon as the Apply commits.
+   */
+  readonly protectedModuleInputs?: {
+    readonly nonce: string;
+    readonly profileDigest: string;
+    readonly declarations: readonly CapsuleRootModuleVariableDeclaration[];
+  };
   /** Execution routing retained for reconciliation after private input retirement. */
   readonly runnerAssignment?: {
     readonly appExecutionApproval?: AppExecutionApproval;
@@ -493,7 +503,8 @@ export interface PlanRunCapsuleContext {
 
 export type PublicPlanRun = Omit<
   PlanRun,
-  "runnerAssignment" | "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
+  "runnerAssignment" | "executionInputsDigest" | "protectedModuleInputs" | "providerLockArtifact" |
+  "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
 >;
 
 export interface PlanRunSummary {

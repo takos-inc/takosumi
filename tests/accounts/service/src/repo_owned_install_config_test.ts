@@ -310,6 +310,50 @@ test("repository adoption carries an explicitly allowed generic OIDC capability"
   ]);
 });
 
+test("secret module names are preview-only and cannot collide with base configuration", async () => {
+  const secretDocument: RepositoryManifestDocument = {
+    ...repositoryDocument,
+    install: { modules: { ".": { ...repositoryDocument.install.modules["."], inputs: [
+      { name: "service_key", type: "string", required: true, secret: true,
+        label: { en: "Service key" }, source: { kind: "user" } },
+    ] } } },
+  };
+  const secretSnapshot: SourceSnapshot = {
+    ...sourceSnapshot,
+    repositoryManifest: { status: "present", digest: MANIFEST_DIGEST, document: secretDocument },
+  };
+  const secretReport: CapsuleCompatibilityReport = {
+    ...compatibilityReport,
+    rootModuleVariables: ["service_key"],
+    rootModuleVariableDeclarations: [
+      { name: "service_key", type: "string", hasDefault: false,
+        sensitive: true, ephemeral: true },
+    ],
+  };
+  let writes = 0;
+  const operations = { capsules: {
+    getInstallConfig: async () => { throw new OpenTofuControllerError("not_found", "missing"); },
+    createInstallConfigIfAbsent: async () => { writes += 1; return true; },
+  } } as unknown as ControlPlaneOperations;
+  const input = { operations, source, sourceSnapshot: secretSnapshot,
+    baseConfig: baseConfig(), modulePath: ".", capsuleName: "repo-interface",
+    workspaceId: source.workspaceId, installingPrincipalId: "tsub_installer",
+    compatibilityReport: secretReport } as const;
+  const preview = await previewRepoOwnedInstallConfig(input);
+  expect(preview.status).toBe("accepted");
+  if (preview.status !== "accepted") throw new Error("expected secret preview");
+  expect(preview.installConfig.moduleSecretNames).toEqual(["service_key"]);
+  expect(preview.installConfig.variableMapping).not.toHaveProperty("service_key");
+  expect((await ensureRepoOwnedInstallConfig(input))).toMatchObject({ status: "invalid",
+    diagnostic: { code: "repository_install_ux_secret_initial_authority_required" } });
+  expect(writes).toBe(0);
+  const collision = await previewRepoOwnedInstallConfig({ ...input,
+    baseConfig: baseConfig({ variableMapping: { service_key: "unsafe" } }) });
+  expect(collision).toMatchObject({ status: "invalid",
+    diagnostic: { code: "repository_install_ux_secret_initial_authority_required" } });
+  expect(JSON.stringify(collision)).not.toContain("unsafe");
+});
+
 test("v2.6 repository adoption preserves compiler-owned ownerSubject provenance", async () => {
   const variableNames = [
     "public_url",

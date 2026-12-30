@@ -10,6 +10,8 @@ import { handleRunnerRequest } from "../../runner/lib/http_server.ts";
 import { runCommand } from "../../runner/lib/exec.ts";
 import { runPlan, runReviewedPlanApply } from "../../runner/lib/plan_apply.ts";
 import {
+  assertRuntimeInputVariablesDeclared,
+  MODULE_SECRET_VARIABLE,
   prepareRuntimeInputVariableFile,
   runtimeInputRedactionValues,
   runtimeInputVariableFileBody,
@@ -355,6 +357,119 @@ test("run-scoped sensitive input dispatch shapes fail closed", async () => {
   } finally {
     await cleanup(runId);
   }
+});
+
+test("module secret inputs require the complete canonical map on every dispatch phase", () => {
+  const names = ["INPUT_00", "INPUT_01"];
+  const values = { INPUT_00: SECRET, INPUT_01: OTHER_SECRET };
+  const request = (
+    action: "plan" | "apply" | "destroy",
+    nextValues: Readonly<Record<string, string>>,
+  ) => ({
+    action,
+    credentials: {
+      manifest: { contract: "takosumi.run-credentials/v1" },
+      runtimeInputs: [{
+        variableName: MODULE_SECRET_VARIABLE,
+        names,
+        values: nextValues,
+      }],
+    },
+  });
+
+  // Plan, Apply, and Destroy use the same request shape. The broker must send
+  // every mapped value for each; the runner never infers or supplies defaults.
+  for (const action of ["plan", "apply", "destroy"] as const) {
+    expect(runtimeInputsFromRequest(request(action, values))[0]?.values).toEqual(values);
+    expect(() => runtimeInputsFromRequest(request(action, {}))).toThrow(
+      "module secret inputs require the complete non-empty value map",
+    );
+  }
+  expect(() => runtimeInputsFromRequest(request("apply", { INPUT_00: SECRET }))).toThrow(
+    "run-scoped sensitive input values do not match their names",
+  );
+  expect(() => runtimeInputsFromRequest(request("apply", {
+    INPUT_00: SECRET,
+    INPUT_01: "",
+  }))).toThrow("run-scoped sensitive input value is malformed");
+  expect(() => runtimeInputsFromRequest(request("apply", {
+    INPUT_00: SECRET,
+    INPUT_01: OTHER_SECRET,
+    INPUT_02: OTHER_SECRET,
+  }))).toThrow("run-scoped sensitive input values do not match their names");
+  expect(() => runtimeInputsFromRequest({
+    credentials: {
+      manifest: { contract: "takosumi.run-credentials/v1" },
+      runtimeInputs: [{
+        variableName: MODULE_SECRET_VARIABLE,
+        names: ["INPUT_00", "INPUT_02"],
+        values: { INPUT_00: SECRET, INPUT_02: OTHER_SECRET },
+      }],
+    },
+  })).toThrow("module secret input aliases must be canonical and contiguous");
+});
+
+test("module secret dispatch fails closed unless generated root declares an ephemeral sensitive map(string)", () => {
+  const valid = {
+    files: {
+      "variables.tf": [
+        `variable "${MODULE_SECRET_VARIABLE}" {`,
+        "  type = map(string)",
+        "  sensitive = true",
+        "  ephemeral = true",
+        "}",
+      ].join("\n"),
+    },
+  };
+  const dispatch = [{
+    variableName: MODULE_SECRET_VARIABLE,
+    names: ["INPUT_00"],
+    values: { INPUT_00: SECRET },
+  }];
+  expect(() => assertRuntimeInputVariablesDeclared(dispatch, valid)).not.toThrow();
+  for (const declaration of [
+    `variable "${MODULE_SECRET_VARIABLE}" {\n  type = map(string)\n  sensitive = true\n}`,
+    `variable "${MODULE_SECRET_VARIABLE}" {\n  type = map(string)\n  sensitive = false\n  ephemeral = true\n}`,
+    `variable "${MODULE_SECRET_VARIABLE}" {\n  type = map(number)\n  sensitive = true\n  ephemeral = true\n}`,
+    `variable "${MODULE_SECRET_VARIABLE}" {\n  type = map(string)\n  validation {\n    sensitive = true\n    ephemeral = true\n  }\n}`,
+  ]) {
+    expect(() => assertRuntimeInputVariablesDeclared(dispatch, {
+      files: { "variables.tf": declaration },
+    })).toThrow("module secret input variable must be a sensitive ephemeral map(string)");
+  }
+  expect(() => assertRuntimeInputVariablesDeclared(dispatch, {
+    files: {
+      "one.tf": valid.files["variables.tf"],
+      "two.tf": valid.files["variables.tf"],
+    },
+  })).toThrow("run-scoped sensitive input variable is not declared by the generated root");
+});
+
+test("module secret map cannot be shadowed by TF_VAR environment or a generic runtime entry", () => {
+  const entry = {
+    variableName: MODULE_SECRET_VARIABLE,
+    names: ["INPUT_00"],
+    values: { INPUT_00: SECRET },
+  };
+  const make = (env: Record<string, string>, runtimeInputs = [entry]) => ({
+    credentials: {
+      manifest: { contract: "takosumi.run-credentials/v1" },
+      env,
+      runtimeInputs,
+    },
+  });
+  expect(() => runtimeInputsFromRequest(make({}))).not.toThrow();
+  expect(() => runtimeInputsFromRequest(make({
+    [`TF_VAR_${MODULE_SECRET_VARIABLE}`]: OTHER_SECRET,
+  }))).toThrow("module secret inputs cannot collide with an environment variable");
+  expect(() => runtimeInputsFromRequest(make({}, [
+    entry,
+    { variableName: MODULE_SECRET_VARIABLE, names: ["INPUT_00"], values: { INPUT_00: OTHER_SECRET } },
+  ]))).toThrow("run-scoped sensitive input variables must be unique");
+  // Existing provider maps retain their plan-time empty-map behavior.
+  expect(runtimeInputsFromRequest(make({}, [
+    { variableName: VARIABLE, names: ["SIGNING_KEY"], values: {} },
+  ]))[0]?.values).toEqual({});
 });
 
 test("run-scoped sensitive FIFO keeps values out of child argv, env, and fd 0", async () => {

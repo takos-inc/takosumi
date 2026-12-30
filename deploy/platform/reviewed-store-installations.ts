@@ -6,7 +6,7 @@
  * its bindings. Recheck the exact permission separately for each installer. */
 export const stagingInstallReleases = [
   { listing: "tako/takos", git: "https://github.com/takos-inc/takos",
-    path: "deploy/takoform-edge-v2", commit: "35b0b86994d92173df57547668845a1696016887",
+    path: "deploy/takoform-edge-v2", commit: "85bf5020bbaf5199d1bbc2fb1925d6525ae2e092",
     maxAdditions: 32, resources: ["random_bytes", "tls_private_key", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_actor_namespace", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage",
     path: "deploy/takoform-edge-v2", commit: "8f7b84dcc379512d00dd09cb2957f4551fbabed0",
@@ -48,7 +48,7 @@ export const stagingInstallReleases = [
     path: "deploy/takoform-edge-v2", commit: "005492eaf5670716357d2330549dad9413c1f09c",
     maxAdditions: 1, resources: ["edge_worker"] },
   { listing: "tako/vyline", git: "https://github.com/takos-inc/vyline",
-    path: "deploy/takoform-edge-v2", commit: "1b9ef1a3fd94c828a16961dc06f5fb2c3b2b9d35",
+    path: "deploy/takoform-edge-v2", commit: "87affd48b6df6c11332e2bbb97803877b0494138",
     maxAdditions: 7, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_worker", "edge_cron_trigger"] },
   { listing: "tako/edge-starter", git: "https://github.com/takos-inc/takosumi-store",
     path: "examples/edge-starter", commit: "a5e643479775ab54378c6f2960d72c0279cd0740",

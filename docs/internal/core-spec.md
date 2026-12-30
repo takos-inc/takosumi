@@ -709,9 +709,12 @@ Idempotency-Key: <opaque-key>
 The caller first reads the Capsule and uses the returned opaque
 `installConfigReAdoption.authorityGuard`. The guard is usable as-is; it does
 not require the caller to know or submit the private InstallConfig digest. The
-closed request body is `baseInstallConfigId`, `sourceSnapshotId`, bounded
-non-secret `reason`, optional `reviewedUserVariables`, and
-`expected.authorityGuard`. When present, `reviewedUserVariables` is the exact
+closed request body accepts `baseInstallConfigId`, `sourceSnapshotId`, bounded
+non-secret `reason`, optional `reviewedUserVariables`, optional
+`moduleSecretValues`, and `expected.authorityGuard`. A reviewed context may
+also identify either `target=current` or a `revisionPlanId`. The server
+reads that exact applied or proposed revision and verifies the report's
+scope before using it. When present, `reviewedUserVariables` is the exact
 complete replacement set for non-secret inputs declared by that pinned
 repository module with `source.kind=user`. Every required input must be present.
 Omitting an optional input unsets it; an unchanged optional value must be
@@ -723,6 +726,14 @@ is bounded before digest to 32 levels, 4,096 nodes, 256 UTF-8 bytes per key, and
 mapping-based re-adoption behavior. The exact set is part of the request digest
 and same-key replay identity. The operation is not an InstallConfig patch and
 does not apply infrastructure.
+
+Only the installed app's current owner may supply `moduleSecretValues`.
+The full set is transient and matches the reviewed, required, sensitive,
+ephemeral string declarations. The request digest covers the change intent
+and field names. Replay compares the supplied values with the original
+sealed generation. Neither plaintext nor a password-derived digest is stored
+in the request history. The predecessor's ownership and management epochs
+prevent a transfer away and back from restoring access to its old values.
 
 The operation creates one immutable, derived InstallConfig target and then
 performs one authority-fenced Capsule rebind. The memory, PostgreSQL, and D1

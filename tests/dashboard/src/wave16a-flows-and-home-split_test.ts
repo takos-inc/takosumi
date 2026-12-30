@@ -227,7 +227,7 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
       expect(varInput).not.toContain('type="number"');
 
       // C9X-07: AppReAdoptionInputs accepts isCurrent, owns zero submission errors, and guards IME Enter.
-      expect(reAdoption).toContain("readonly onReview: (create: (isCurrent: () => boolean) => Promise<string>) => Promise<void>;");
+      expect(reAdoption).toContain("readonly onReview: (create: (isCurrent: () => boolean) => Promise<string>, privateInput?: boolean) => Promise<void>;");
       expect(reAdoption).toContain("await props.onReview(async (isCurrent = () => true) => {");
       expect(reAdoption).toContain("isCurrent() && inScope(held) && readToken === submitToken");
       const submitCatch = reAdoption.slice(
@@ -375,7 +375,7 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
   const { useInstallAttempt } = await import(resolve(dashboard, "src/views/new/use-install-attempt.ts"));
   const { continueVariables } = await import(resolve(dashboard, "src/views/new/install-attempt.ts"));
   const { ControlApiError } = await import(resolve(dashboard, "src/lib/control-api-core.ts"));
-  const { buildReAdoptionInputs, initialReAdoptionDrafts, reAdoptionRevisionFromError } = await import(
+  const { buildReAdoptionInputs, buildReAdoptionModuleSecrets, prepareSecretRevisionInputs, initialReAdoptionDrafts, reAdoptionRevisionFromError } = await import(
     resolve(dashboard, "src/lib/re-adoption-inputs.ts"),
   );
   const { reAdoptionContext } = await import("../fixtures/re-adoption-context.ts");
@@ -784,10 +784,11 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
 
   test("C9X-07: AppReAdoptionInputs honors onReview isCurrent and keeps submission errors single-owned (no red error on revision_already_current)", async () => {
     const formRaw = readFileSync(resolve(dashboard, "src/views/app/AppReAdoptionInputs.tsx"), "utf8");
-    const formSource = formRaw.slice(
-      formRaw.indexOf("  const [context, setContext]"),
-      formRaw.indexOf("\n  return ("),
-    );
+    const start = formRaw.indexOf("  const [context, setContext]");
+    const end = formRaw.indexOf("\n  const renderVariable =", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const formSource = formRaw.slice(start, end);
     const transpiled = new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(formSource);
 
     let dispose!: () => void;
@@ -796,6 +797,7 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
     let caughtError: unknown;
     const gate = defer<string>();
     let capturedIsCurrent: (() => boolean) | undefined;
+    let reviewedPrivateInput: boolean | undefined;
 
     const controller = solid.createRoot((cleanup: () => void) => {
       dispose = cleanup;
@@ -804,7 +806,8 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
         revisionPlanId: "revision_failed",
         principalId: "person_a",
         busy: false,
-        onReview: async (create: (isCurrent: () => boolean) => Promise<string>) => {
+        onReview: async (create: (isCurrent: () => boolean) => Promise<string>, privateInput?: boolean) => {
+          reviewedPrivateInput = privateInput;
           try {
             await create(() => callerCurrent);
           } catch (cause) {
@@ -823,6 +826,9 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
         "friendlyError",
         "t",
         "buildReAdoptionInputs",
+        "buildReAdoptionModuleSecrets",
+        "prepareSecretRevisionInputs",
+        "randomUuid",
         "initialReAdoptionDrafts",
         "createReAdoptionPlanSubmission",
         "ControlApiError",
@@ -838,6 +844,9 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
         (cause: unknown) => ({ message: cause instanceof Error ? cause.message : "err" }),
         (key: string) => key,
         buildReAdoptionInputs,
+        buildReAdoptionModuleSecrets,
+        prepareSecretRevisionInputs,
+        () => crypto.randomUUID(),
         initialReAdoptionDrafts,
         (_selection: unknown, isCurrent: () => boolean) => {
           capturedIsCurrent = isCurrent;
@@ -857,6 +866,7 @@ if (Bun.env.TAKOSUMI_WAVE16A_CLIENT !== "1") {
       controller.edit("release_note", { mode: "set", text: "v2-note" });
       const submitPromise = controller.submit();
       expect(capturedIsCurrent?.()).toBe(true);
+      expect(reviewedPrivateInput).toBe(false);
 
       // Caller scope flips stale before submission finishes -> isCurrentSubmit turns false.
       callerCurrent = false;

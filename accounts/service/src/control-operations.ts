@@ -386,6 +386,8 @@ export interface ControlPlaneOperations {
       workspaceId: string,
       params: CapsuleListPageParams,
     ): Promise<Page<Capsule>>;
+    /** Internal readback never returns any stored value or generation. */
+    canReuseModuleSecretForOwner?(capsuleId: string, ownerAccountId: string): Promise<boolean>;
     /** Server-only create of the complete initial deployment authority. */
     createCapsuleInitialAuthority(request: {
       readonly capsuleId: string;
@@ -403,6 +405,7 @@ export interface ControlPlaneOperations {
       readonly delegateCapsuleId?: string;
       readonly autoUpdate?: boolean;
       readonly installConfig: InstallConfig;
+      readonly moduleSecretValues?: Readonly<Record<string, string>>;
       readonly providerBindingSetId: string;
       readonly providerBindings: ProviderBindingSet["bindings"];
     }): Promise<{ readonly capsule: Capsule; readonly replayed: boolean }>;

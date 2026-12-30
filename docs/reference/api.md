@@ -646,6 +646,7 @@ data and settings.
 | GET | `/api/v1/workspaces/{workspaceId}/capsules` | List Workspace Capsules |
 | GET | `/api/v1/capsules/{capsuleId}` | Read a Capsule |
 | GET | `/api/v1/capsules/{capsuleId}/install-config-re-adoption-context?revisionPlanId={id}` | Read re-adoption inputs bound to an existing target revision |
+| GET | `/api/v1/capsules/{capsuleId}/install-config-re-adoption-context?target=current` | Read the active owner's protected input descriptors for the applied revision |
 | POST | `/api/v1/capsules/{capsuleId}/install-config-re-adoptions` | Re-adopt a Capsule to the latest InstallConfig in its repository, conditional on its current binding |
 | PATCH | `/api/v1/capsules/{capsuleId}` | Update a Capsule |
 | DELETE | `/api/v1/capsules/{capsuleId}` | Schedule deletion of an applied Capsule after a grace period; `?immediate=true` creates a destroy Plan only, which still needs review and Apply |
@@ -714,6 +715,24 @@ Never submit `unavailable` as an empty value or unset, or confirm a context with
 `blockedReason`. The POST's `reviewedUserVariables` is a complete replacement:
 include optional values explicitly to keep them. A changed target or current
 authority returns 409 and requires rereading.
+
+When updating an existing app, `revision_protected_input_required` ends
+preparation before the OpenTofu Plan. Read the context using that
+`revisionPlanId`. To replace values on the running version, request
+`target=current` as the current app owner. This follows the applied Plan even
+after an update that reused an older configuration. The server returns
+`moduleSecretInputs` as labels and field names only. When
+`moduleSecretInputRequired` is true the owner must supply the full set.
+
+Send the same locator in the re-adoption POST body, either `revisionPlanId`
+or `target` set to `current`. A fresh idempotency key identifies each
+change. Use `moduleSecretValues` for the complete replacement set and keep
+those values out of `reviewedUserVariables`. A retry of the same submission
+must repeat the original values. A conflicting retry returns 409. The
+server resolves the matching compatibility report from the approved
+revision or the applied Plan and preserves the app's execution destination.
+The response never returns the stored values. Review a new Plan for the
+saved snapshot before applying changes.
 
 Normally a Capsule can rebind only when `runtimeSafety` is `safe` or no decisive
 Run exists. A narrow recovery exception applies when provider Apply succeeded and

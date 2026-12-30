@@ -2521,18 +2521,26 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(sheet).toHaveAttribute("data-install-state", "connections");
       expect(f.continued()).toBeUndefined();
     });
-    test("a secret setting is write-only and leaves the page only in the confirming answer", async ({ page }) => {
+    test("a required passcode is entered once, masked at mobile and desktop widths, and sent only in the confirming answer", async ({ page }) => {
       await page.clock.install();
+      await page.setViewportSize({ width: 390, height: 844 });
       const f = await detailFixture(page, base, false, false, "not_applicable", {
-        variables: [{ name: "api_token", type: "string", required: true, sensitive: true, label: { en: "API token", ja: "APIトークン" } }],
+        variables: [{ name: "access_code", type: "string", required: true, sensitive: true,
+          label: { en: "Deployment passcode", ja: "デプロイ用パスコード" } }],
       });
       await page.goto(sourceUrl);
       const sheet = await openInstallSheet(page);
-      const secret = sheet.getByLabel(/^API token/u);
+      const secret = sheet.getByLabel(/^Deployment passcode/u);
       await expect(secret).toBeVisible();
       await expect(secret).toHaveAttribute("type", "password");
       await expect(secret).toHaveValue("");
-      await expect(sheet).toContainText("Not saved. Sent only to check what will be created.");
+      await expectNoHorizontalOverflow(page, "required passcode at 390px");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await expect(secret).toBeVisible();
+      await expect(secret).toHaveAttribute("type", "password");
+      await expectNoHorizontalOverflow(page, "required passcode at 1440px");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(sheet).toContainText("Hidden in this browser. Sent only after you confirm.");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       // Until the setting is in, the preview keeps the definition's resource
       // details and the next needed input visible.
@@ -2553,7 +2561,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.continued()).toBeUndefined();
       await secret.press("Enter");
       await waitForPlan(page);
-      expect(f.continued()?.variables).toEqual({ api_token: "fixture-secret-value" });
+      expect(f.continued()?.variables).toEqual({ access_code: "fixture-secret-value" });
       const carrying = f.attempts.log.answers.filter((answer) => JSON.stringify(answer).includes("fixture-secret-value"));
       expect(carrying).toEqual([f.continued()]);
       expect(JSON.stringify(f.attempts.log.creates)).not.toContain("fixture-secret-value");

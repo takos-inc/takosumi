@@ -2673,18 +2673,21 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await version.locator(".ap-version-form input").fill(context.targetRef);
       await version.locator(".ap-version-form button[type=submit]").click();
       const form = page.getByTestId("app-target-inputs");
-      await expect(form.getByRole("button", { name: "Read target inputs", exact: true })).toBeVisible();
+      await expect(form.getByRole("button", { name: "Show settings", exact: true })).toBeVisible();
       expect(contextReads).toBe(0);
       // Fresh reload loses local catch state; the separate failed-Plan hint remains.
       await page.reload({ waitUntil: "domcontentloaded" });
-      await form.getByRole("button", { name: "Read target inputs", exact: true }).click();
-      await expect(form.getByRole("combobox", { name: "How to use Release note", exact: true })).toHaveValue("unresolved");
-      await form.getByRole("button", { name: "Adopt settings and review changes", exact: true }).click();
+      await form.getByRole("button", { name: "Show settings", exact: true }).click();
+      await expect(form.getByRole("combobox", { name: "Setting for Release note", exact: true })).toHaveValue("unresolved");
+      await form.getByRole("button", { name: "Review changes", exact: true }).click();
       expect(writes).toHaveLength(1);
-      await form.getByRole("combobox", { name: "How to use Release note", exact: true }).selectOption("set");
+      await form.getByRole("combobox", { name: "Setting for Release note", exact: true }).selectOption("set");
       await form.getByRole("textbox", { name: "Release note", exact: true }).fill(core.adoptionRequest.reviewedUserVariables.release_note);
-      await form.getByRole("combobox", { name: "How to use Clear optional", exact: true }).selectOption("unset");
-      const submitInputs = form.getByRole("button", { name: "Adopt settings and review changes", exact: true });
+      const optionalSettings = form.getByTestId("re-adoption-optional-settings");
+      await expect(optionalSettings).not.toHaveAttribute("open", "");
+      await optionalSettings.locator("summary").click();
+      await form.getByRole("combobox", { name: "Setting for Clear optional", exact: true }).selectOption("unset");
+      const submitInputs = form.getByRole("button", { name: "Review changes", exact: true });
       await submitInputs.click();
       const quote = page.getByRole("dialog");
       await expect(quote).toContainText("Takoserver usage charges apply.");
@@ -2706,7 +2709,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       expect(contextReads).toBe(1);
       expect(writes.map(write => write.path)).toEqual([`${base}/revision-plans`, `${base}/install-config-re-adoptions`, `${base}/revision-plans`]);
-      expect(writes[1]!.body).toEqual({ baseInstallConfigId: context.baseInstallConfigId, sourceSnapshotId: context.sourceSnapshotId,
+      expect(writes[1]!.body).toEqual({ revisionPlanId: context.revisionPlanId,
+        baseInstallConfigId: context.baseInstallConfigId, sourceSnapshotId: context.sourceSnapshotId,
         reason: "Review declared target user inputs", expected: { authorityGuard: context.authorityGuard },
         reviewedUserVariables: core.adoptionRequest.reviewedUserVariables });
       const review = { runnerProfileId: "takoserver", capsuleId: id, payer: "operator", acknowledged: true };
@@ -2718,6 +2722,224 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(writes[2]!.key).not.toBe(writes[1]!.key);
       expect(writes.some(write => /\/(apply|approve)$/u.test(write.path))).toBe(false);
       expect(errors).toEqual([]);
+    });
+
+    test("a protected-input revision diagnostic opens the settings step without a failed Plan or extra click", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const capsuleId = "cap_required_private_settings";
+      const sourceId = `src_${capsuleId}`;
+      const configId = `cfg_${capsuleId}`;
+      const revisionPlanId = "revision_requires_private_settings";
+      const context = {
+        capsuleId, revisionPlanId, sourceId, sourceSnapshotId: "snapshot_requires_private_settings",
+        targetRef: "release/with-passcode", resolvedCommit: "c".repeat(40), modulePath: ".",
+        currentInstallConfigId: configId, currentStateGeneration: 1, currentStateVersionId: "state_required_private_settings",
+        authorityGuard: AUTHORITY_GUARD, baseInstallConfigId: "generic_opentofu",
+        moduleSecretInputRequired: true,
+        moduleSecretInputs: [{ name: "deploy_passcode", label: { en: "Deployment passcode", ja: "デプロイ用パスコード" } }],
+        variables: [{ name: "private_inputs_version", type: "string", required: false, sensitive: false,
+          userEditable: true, advanced: true, format: "secret_revision", label: { en: "Private inputs version" },
+          currentValue: { status: "present", value: "version-before-passcode" } }],
+      };
+      const writes: Array<{ path: string; body: unknown }> = [];
+      const contextReads: string[] = [];
+      await page.route("**/api/v1/**", async route => {
+        const request = route.request(), url = new URL(request.url()), path = url.pathname;
+        if (request.method() !== "GET") writes.push({ path, body: request.postDataJSON() });
+        if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{ capsuleId, name: "Private version", role: "owner",
+          state: "installed", primaryAction: "open" }] } });
+        if (path === `/api/v1/capsules/${capsuleId}`) return route.fulfill({ json: {
+          capsule: { id: capsuleId, workspaceId: "ws_alpha", name: "Private version", slug: "private-version", sourceId,
+            installConfigId: configId, environment: "production", currentStateVersionId: "state_required_private_settings",
+            currentStateGeneration: 1, status: "active", freshness: "fresh", createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/app`) return route.fulfill({ json: { app: appView(capsuleId, "Private version", {
+          viewerRole: "owner", version: { updateAvailable: false, stale: false, autoUpdate: false,
+            current: { ref: "main", commit: "d".repeat(40) } },
+        }) } });
+        if (path === `/api/v1/capsules/${capsuleId}/revision-plans` && request.method() === "POST") {
+          return route.fulfill({ status: 200, json: { nextAction: "none", revisionPlan: {
+            id: revisionPlanId, operation: "revision", capsuleId, sourceId, sourceSnapshotId: context.sourceSnapshotId,
+            phase: "failed", revision: { targetRef: context.targetRef },
+            diagnostic: { code: "revision_protected_input_required", message: "protected setting must be entered" },
+          } } });
+        }
+        if (path === `/api/v1/capsules/${capsuleId}/install-config-re-adoption-context`) {
+          expect(url.search).toBe(`?revisionPlanId=${revisionPlanId}`);
+          contextReads.push(url.search);
+          return route.fulfill({ json: { installConfigReAdoptionContext: context } });
+        }
+        if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/runs`) return route.fulfill({ json: { runs: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/provider-bindings`) return route.fulfill({ json: {
+          providerBindingSet: { id: "pbs_required_private_settings", capsuleId, workspaceId: "ws_alpha", environment: "production", bindings: [] },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/current-resource-inventory`) return route.fulfill({ json: { inventory: null } });
+        if (path === `/api/v1/capsules/${capsuleId}/usage-summary`) return route.fulfill({ json: { summary: {
+          capsuleId, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0,
+        } } });
+        if (path === `/api/v1/capsule-configs/${configId}`) return route.fulfill({ json: { installConfig: {
+          id: configId, name: "Private version", workspaceId: "ws_alpha", policy: {}, variableMapping: {}, outputAllowlist: {}, interfaceBlueprints: [],
+          createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z",
+        } } });
+        return route.fallback();
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`/apps/${capsuleId}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "version");
+      const version = page.getByTestId("app-version");
+      await version.locator("details.ap-version-disclosure").nth(2).locator("summary").click();
+      await version.locator(".ap-version-form input").fill(context.targetRef);
+      await version.locator(".ap-version-form button[type=submit]").click();
+      const form = page.getByTestId("app-target-inputs");
+      await expect(form.getByTestId("protected-input-required-prompt")).toContainText("Enter the settings this version requires.");
+      await expect(form.getByLabel("Deployment passcode", { exact: true })).toBeVisible();
+      await expect(form.getByLabel("Deployment passcode", { exact: true })).toHaveAttribute("type", "password");
+      await expect(form.getByRole("alert")).toHaveCount(0);
+      await expectNoHorizontalOverflow(page, "required private settings at 390px");
+      expect(contextReads).toEqual([`?revisionPlanId=${revisionPlanId}`]);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!.path).toBe(`/api/v1/capsules/${capsuleId}/revision-plans`);
+      expect(JSON.stringify(writes[0]!.body)).not.toContain("protected setting must be entered");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await expectNoHorizontalOverflow(page, "required private settings at 1440px");
+      expect(errors).toEqual([]);
+    });
+
+    test("an owner can rotate saved private values from settings through an update review only", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const capsuleId = "cap_private_rotation";
+      const configId = `cfg_${capsuleId}`;
+      const sourceId = `src_${capsuleId}`;
+      const nextConfigId = `${configId}_next`;
+      const targetRunId = "run_private_rotation_plan";
+      const writes: Array<{ path: string; body: unknown }> = [];
+      const contextReads: string[] = [];
+      let role: "owner" | "member" = "owner";
+      const capsule = () => ({ id: capsuleId, workspaceId: "ws_alpha", name: "Private app", slug: "private-app",
+        sourceId, installConfigId: configId, environment: "production", currentStateVersionId: "state_private_current",
+        currentStateGeneration: 1, status: "active", freshness: "fresh", createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z" });
+      const context = {
+        target: "current", capsuleId, sourceId, sourceSnapshotId: "snapshot_private_current", targetRef: "main",
+        resolvedCommit: "a".repeat(40), modulePath: ".", currentInstallConfigId: configId,
+        currentStateGeneration: 1, currentStateVersionId: "state_private_current", authorityGuard: AUTHORITY_GUARD,
+        baseInstallConfigId: "generic_opentofu", moduleSecretInputRequired: false,
+        moduleSecretInputs: [
+          { name: "admin_passcode", label: { en: "Admin passcode", ja: "管理パスコード" } },
+          { name: "service_token", label: { en: "Service token", ja: "サービス用トークン" } },
+        ],
+        variables: [{ name: "private_inputs_version", type: "string", required: false, sensitive: false,
+          userEditable: true, advanced: true, format: "secret_revision", label: { en: "Private inputs version" },
+          currentValue: { status: "present", value: "version-one" } }],
+      };
+      const planRun = { ...lifecycleRun(targetRunId, "plan", "succeeded", "2026-10-02T00:00:00.000Z", { capsuleId }),
+        summary: { add: 0, change: 1, destroy: 0 }, policyStatus: "pass", planResources: [] };
+      await page.route("**/api/v1/**", async route => {
+        const request = route.request(), url = new URL(request.url()), path = url.pathname;
+        if (request.method() !== "GET") writes.push({ path, body: request.postDataJSON() });
+        if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{ capsuleId, name: "Private app", role,
+          state: "installed", primaryAction: "open" }] } });
+        if (path === `/api/v1/capsules/${capsuleId}`) return route.fulfill({ json: {
+          capsule: capsule(), installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/app`) return route.fulfill({ json: { app: appView(capsuleId, "Private app", {
+          viewerRole: role, hasModuleSecrets: role === "owner" ? true : undefined,
+          version: { updateAvailable: false, stale: false, autoUpdate: false },
+        }) } });
+        if (path === `/api/v1/capsules/${capsuleId}/install-config-re-adoption-context`) {
+          contextReads.push(url.search);
+          expect(url.search).toBe("?target=current");
+          return route.fulfill({ json: { installConfigReAdoptionContext: context } });
+        }
+        if (path === `/api/v1/capsules/${capsuleId}/install-config-re-adoptions`) return route.fulfill({ json: {
+          capsule: { ...capsule(), installConfigId: nextConfigId, currentStateGeneration: 1,
+            currentStateVersionId: "state_private_current" },
+          installConfigReAdoption: { replayed: false, targetInstallConfigId: nextConfigId,
+            sourceSnapshotId: context.sourceSnapshotId },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/revision-plans` && request.method() === "POST") return route.fulfill({ status: 201, json: {
+          revisionPlan: { id: "revision_private_rotation", operation: "revision", phase: "review_ready", generation: 1,
+            capsuleId, sourceId, sourceSnapshotId: context.sourceSnapshotId, planRunId: targetRunId,
+            revision: { targetRef: context.targetRef, base: { installConfigId: nextConfigId,
+              capsuleStateGeneration: 1, capsuleStateVersionId: "state_private_current" } } },
+          nextAction: "review_run", links: { self: "/api/v1/revision-plans/revision_private_rotation", run: `/api/v1/runs/${targetRunId}` },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/provider-bindings`) return route.fulfill({ json: {
+          providerBindingSet: { id: "pbs_private_rotation", workspaceId: "ws_alpha", capsuleId, environment: "production", bindings: [] },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/runs`) return route.fulfill({ json: { runs: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/current-resource-inventory`) return route.fulfill({ json: { inventory: null } });
+        if (path === `/api/v1/capsules/${capsuleId}/usage-summary`) return route.fulfill({ json: { summary: {
+          capsuleId, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0,
+        } } });
+        if (path === `/api/v1/capsule-configs/${configId}` || path === `/api/v1/capsule-configs/${nextConfigId}`) return route.fulfill({ json: {
+          installConfig: { id: path.endsWith("_next") ? nextConfigId : configId, name: "Private app", workspaceId: "ws_alpha",
+            policy: {}, variableMapping: {}, outputAllowlist: {}, interfaceBlueprints: [],
+            createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z" },
+        } });
+        if (path === `/api/v1/runs/${targetRunId}`) return route.fulfill({ json: { run: planRun } });
+        if (path === `/api/v1/runs/${targetRunId}/cost`) return route.fulfill({ json: { cost: {
+          runId: targetRunId, billingMode: "disabled", estimatedUsdMicros: 0, ratingStatus: "not_applicable", blocked: false, reasons: [],
+        } } });
+        if (path === `/api/v1/runs/${targetRunId}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        if (path === `/api/v1/runs/${targetRunId}/stream`) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+        if (path === "/api/v1/connections") return route.fulfill({ json: { connections: [] } });
+        return route.fallback();
+      });
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`/apps/${capsuleId}#settings`, { waitUntil: "domcontentloaded" });
+      const settings = page.getByTestId("app-settings");
+      const rotation = settings.getByTestId("app-target-inputs");
+      await expect(rotation.getByRole("heading", { name: "Passcodes and other settings", exact: true })).toBeVisible();
+      expect(contextReads).toEqual([]); // Owner-only entry does not fetch until asked.
+      await expectNoHorizontalOverflow(page, "private settings at 390px");
+      await rotation.getByRole("button", { name: "Change passcodes and settings", exact: true }).click();
+      await expect(rotation.getByTestId("re-adoption-module-secrets")).toBeVisible();
+      await expect(rotation.getByLabel("Admin passcode", { exact: true })).toHaveCount(0);
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await expectNoHorizontalOverflow(page, "private settings at 1440px");
+      await rotation.getByRole("button", { name: "Change passcodes and settings", exact: true }).click();
+      const adminPasscode = rotation.getByLabel("Admin passcode", { exact: true });
+      const serviceToken = rotation.getByLabel("Service token", { exact: true });
+      await expect(adminPasscode).toHaveAttribute("type", "password");
+      await adminPasscode.fill("fixture-admin-passcode");
+      await serviceToken.fill("fixture-service-token");
+      const details = rotation.getByTestId("re-adoption-secret-revision-details");
+      await expect(details).toBeVisible();
+      await details.locator("summary").click();
+      const generatedVersion = await details.locator("code").textContent();
+      expect(generatedVersion).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+      await rotation.getByRole("button", { name: "Review changes", exact: true }).click();
+      await page.getByRole("button", { name: "Return to review", exact: true }).click();
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "version");
+      await page.getByRole("checkbox", { name: "I reviewed these changes", exact: true }).check();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+      expect(contextReads).toEqual(["?target=current"]);
+      expect(writes.map(write => write.path)).toEqual([
+        `/api/v1/capsules/${capsuleId}/install-config-re-adoptions`,
+        `/api/v1/capsules/${capsuleId}/revision-plans`,
+      ]);
+      expect(writes[0]!.body).toMatchObject({
+        sourceSnapshotId: context.sourceSnapshotId, target: "current",
+        moduleSecretValues: { admin_passcode: "fixture-admin-passcode", service_token: "fixture-service-token" },
+        reviewedUserVariables: { private_inputs_version: generatedVersion },
+      });
+      expect(JSON.stringify(writes[1]!.body)).not.toContain("fixture-admin-passcode");
+      expect(JSON.stringify(writes[1]!.body)).not.toContain("fixture-service-token");
+      expect(writes.some(write => /\/(apply|approve)$/u.test(write.path))).toBe(false);
+      expect(errors).toEqual([]);
+
+      role = "member";
+      await page.goto(`/apps/${capsuleId}#settings`, { waitUntil: "domcontentloaded" });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-settings").getByTestId("app-target-inputs")).toHaveCount(0);
+      expect(contextReads).toEqual(["?target=current"]); // No private context request for a member.
     });
 
     test.describe("customer Cloudflare installed Plan review", () => {

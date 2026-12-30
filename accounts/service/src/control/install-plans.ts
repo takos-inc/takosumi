@@ -32,6 +32,7 @@ import {
 } from "takosumi-contract/provider-env-rules";
 import {
   normalizeCompatibilityReportModulePath,
+  rootVariableRequiresProtection,
   type CapsuleRootModuleVariableDeclaration,
   type CapsuleCompatibilityReportResponse,
   type CapsuleResourceSummary,
@@ -44,9 +45,11 @@ import type {
   SourceSyncRun,
 } from "takosumi-contract/sources";
 import { decodeCursor, encodeCursor } from "takosumi-contract/pagination";
+import { isSecretKey } from "takosumi-contract/redaction";
 
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
+import { repositoryModuleSecretNames } from "../../../../core/domains/capsules/repository_install_ux_compiler.ts";
 import {
   deterministicPlanRunId,
   installSourceSyncEvidence,
@@ -133,6 +136,7 @@ import {
 import { parseInterfaceBlueprintsValue } from "./interface-blueprints.ts";
 import {
   declaredRepositoryManifestModulePath,
+  remapRepositoryManifestModule,
   previewRepoOwnedInstallConfig,
   resolveRepoOwnedInstallModulePath,
 } from "./repo-owned-install-config.ts";
@@ -218,9 +222,8 @@ export async function handleWorkspaceInstallPlans(
   // do. A replay is still recognized against digests written before values
   // were excluded.
   const variables = parsed?.variables;
-  const [requestDigest, legacyRequestDigest, idempotencyKeyHash] = await Promise.all([
+  const [requestDigest, idempotencyKeyHash] = await Promise.all([
     stableJsonDigest(attempt ? ["git-install-attempt/v2", attempt] : requestDigestInput(parsed!)),
-    variables ? stableJsonDigest(parsed) : Promise.resolve(undefined),
     stableJsonDigest(key),
   ]);
   let existing: StoredGitInstallPlan | undefined;
@@ -233,9 +236,23 @@ export async function handleWorkspaceInstallPlans(
     });
     if (existing) break;
   }
+  const sameDelegate = existing !== undefined &&
+    (existing.delegateCapsuleId ?? undefined) === (delegateCapsuleId ?? undefined);
+  if (sameDelegate && existing && existing.requestDigest === requestDigest) {
+    // A name-only receipt replay ignores newly supplied values and does not
+    // hash or store them, as the existing idempotency contract requires.
+    return await installPlanJson(ctx, existing);
+  }
   if (existing) {
-    const sameDelegate =
-      (existing.delegateCapsuleId ?? undefined) === (delegateCapsuleId ?? undefined);
+    if (parsed?.variables &&
+      !(await safeLegacyPreflightVariables(ctx.operations, workspaceId, parsed))) {
+      return legacyUnsafeVariables(ctx.request);
+    }
+    // Only an exact, successful ordinary-variable preflight may enter the old
+    // value-bearing digest used to recognize historical receipts.
+    const legacyRequestDigest = variables
+      ? await stableJsonDigest(parsed)
+      : undefined;
     let sameRequest = existing.requestDigest === requestDigest ||
       (legacyRequestDigest !== undefined && existing.requestDigest === legacyRequestDigest);
     if (sameDelegate && !sameRequest && parsed) {
@@ -287,6 +304,10 @@ export async function handleWorkspaceInstallPlans(
   // drain -> active epoch cannot bless work prepared under the old epoch.
   const expectedWorkspaceManagementAuthority =
     await ctx.operations.workspaces.captureManagementAuthority(workspaceId);
+  if (parsed?.variables &&
+    !(await safeLegacyPreflightVariables(ctx.operations, workspaceId, parsed))) {
+    return legacyUnsafeVariables(ctx.request);
+  }
   await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
   const now = new Date().toISOString();
   if (attempt) {
@@ -521,6 +542,79 @@ export async function handleWorkspaceInstallPlans(
     result.plan,
     result.status === "created" ? 201 : 200,
   );
+}
+
+function legacyUnsafeVariables(request: Request): Response {
+  return errorJson(
+    "install_secret_requires_attempt",
+    "These settings cannot be verified as ordinary values. Start an install attempt and enter them on its input sheet.",
+    400,
+    request,
+  );
+}
+
+/** Admit only ordinary values before a legacy request can hash or store them. */
+async function safeLegacyPreflightVariables(
+  operations: ControlPlaneOperations,
+  workspaceId: string,
+  request: CreateGitInstallPlanRequest,
+): Promise<boolean> {
+  const authority = request.preflight;
+  const values = request.variables;
+  if (!authority || !values || !request.options?.modulePath) return false;
+  try {
+    const [sourceRead, snapshot, reportRead, run, config] = await Promise.all([
+      operations.getSource(authority.sourceId),
+      operations.getSourceSnapshot(authority.sourceSnapshotId),
+      operations.getCompatibilityReport(authority.compatibilityReportId),
+      operations.getRun(authority.compatibilityCheckRunId),
+      operations.capsules.getInstallConfig(authority.installConfigId),
+    ]);
+    const source = sourceRead.source;
+    const report = reportRead.report;
+    const modulePath = request.options.modulePath;
+    const declarations = report.rootModuleVariableDeclarations;
+    if (
+      source.id !== authority.sourceId || source.workspaceId !== workspaceId ||
+      normalizeInstallConfigSourceUrl(source.url) !== request.source.url ||
+      source.defaultRef !== request.source.ref || source.defaultPath !== request.source.path ||
+      (source.authConnectionId ?? undefined) !== (request.source.authConnectionId ?? undefined) ||
+      snapshot.id !== authority.sourceSnapshotId || snapshot.sourceId !== source.id ||
+      snapshot.workspaceId !== workspaceId ||
+      normalizeInstallConfigSourceUrl(snapshot.url) !== request.source.url ||
+      snapshot.ref !== request.source.ref || snapshot.path !== request.source.path ||
+      report.id !== authority.compatibilityReportId || report.sourceId !== source.id ||
+      report.sourceSnapshotId !== snapshot.id || report.capsuleId !== undefined ||
+      report.level !== "ready" ||
+      normalizeCompatibilityReportModulePath(report.modulePath) !== modulePath ||
+      run.id !== authority.compatibilityCheckRunId || run.type !== "compatibility_check" ||
+      run.status !== "succeeded" || run.workspaceId !== workspaceId ||
+      run.sourceId !== source.id || run.sourceSnapshotId !== snapshot.id ||
+      run.compatibilityReportId !== report.id ||
+      (config.workspaceId !== undefined && config.workspaceId !== workspaceId) ||
+      config.moduleSecretNames !== undefined || !declarations ||
+      !declarationsAreCanonical(declarations)
+    ) return false;
+    const byName = new Map(declarations.map((declaration) => [declaration.name, declaration]));
+    const manifest = snapshot.repositoryManifest;
+    const manifestPath = declaredRepositoryManifestModulePath(snapshot, modulePath);
+    const manifestInputs = manifest?.status === "present" && manifestPath
+      ? manifest.document.install.modules[manifestPath]?.inputs
+      : undefined;
+    return Object.keys(values).every((name) => {
+      const declaration = byName.get(name);
+      const repositoryInput = manifestInputs?.find((entry) => entry.name === name);
+      return declaration !== undefined && !rootVariableRequiresProtection(declaration) &&
+        !isSecretKey(name) &&
+        repositoryInput?.secret !== true &&
+        (repositoryInput === undefined || repositoryInput.source.kind === "user") &&
+        !Object.hasOwn(config.variableMapping, name) &&
+        !config.variablePresentation?.some((entry) => entry.name === name && entry.secret === true);
+    });
+  } catch {
+    // Missing or failed evidence never authorizes a legacy value-bearing row.
+    return false;
+  }
 }
 
 /** The request digest input: variable names only, never values. */
@@ -2658,8 +2752,11 @@ async function runTransientCreation(
   try {
     outcome = await createCapsule(claimed, ctx, variables);
   } catch (error) {
+    // A downstream error may contain caller data in its message or structured
+    // reason. The creation request's values must never enter the plan record.
+    const valueBearing = Object.keys(variables).length > 0;
     const permanentControllerDiagnostic =
-      permanentInstallControllerDiagnostic(error);
+      valueBearing ? undefined : permanentInstallControllerDiagnostic(error);
     outcome = error instanceof PermanentInstallPlanError
       ? failedPlan(claimed, error.diagnostic)
       : permanentControllerDiagnostic
@@ -2667,7 +2764,7 @@ async function runTransientCreation(
       // The outcome of the atomic creation is unknown. The values are gone
       // with this request, so the next attempt must bring them again; a
       // committed Capsule is adopted by its deterministic id first.
-      : awaitingResubmission(claimed, retryableDiagnostic(claimed, error));
+      : awaitingResubmission(claimed, retryableDiagnostic(claimed, error, valueBearing));
   }
   const completed = await ctx.operations.gitInstallPlans.completeReconcile({
     id: claimed.id,
@@ -3605,12 +3702,15 @@ async function analyzeAndCompileInstall(
           "The OpenTofu compatibility analysis is not ready for installation.",
       });
     }
+    // Compilation already resolved the repository path against the selected subtree.
+    const moduleSecretNames = preview.installConfig.moduleSecretNames ?? [];
     const facts = attemptInputFacts({
       modulePath: moduleSelection.modulePath,
       report: compatibility.report,
       installConfig: preview.installConfig,
       baseConfig: base.installConfig,
       repositoryManifest: true,
+      moduleSecretNames,
     });
     if (!facts.ok) return failedPlan(plan, facts);
     return await pauseForAttemptInputs(
@@ -3692,7 +3792,7 @@ async function createCapsule(
     }
   }
   await assertPlanApplyApprovalForNewWork(plan, operations);
-  const reviewedVariables = transientVariables ?? plan.initialVariables;
+  const receivedVariables = transientVariables ?? plan.initialVariables;
   const source = (await operations.getSource(plan.sourceId!)).source;
   if (!sourceMatchesPlan(source, plan, true) || source.status !== "active") {
     throw permanent(
@@ -3720,6 +3820,42 @@ async function createCapsule(
     source,
     snapshot,
   );
+  let reviewedVariables = receivedVariables;
+  let moduleSecretValues: Readonly<Record<string, string>> | undefined;
+  const manifest = snapshot.repositoryManifest;
+  const selectedPath = plan.installModulePath ?? plan.options.modulePath ?? ".";
+  const manifestPath = declaredRepositoryManifestModulePath(snapshot, selectedPath);
+  if (manifest?.status === "present" && manifestPath) {
+    const names = repositoryModuleSecretNames(
+      remapRepositoryManifestModule(manifest.document, manifestPath, selectedPath),
+      compatibility.report,
+      selectedPath,
+    );
+    if (names === undefined) {
+      throw permanent(
+        "repository_install_ux_secret_contract_invalid",
+        "The repository's secret input declaration does not match the analyzed module.",
+      );
+    }
+    if (names.length > 0) {
+      // The only plaintext secret path is the confirming attempt request. A
+      // legacy stored initialVariables payload is never eligible for it.
+      if (plan.mode !== "attempt" || transientVariables === undefined ||
+        names.some((name) => typeof transientVariables[name] !== "string")) {
+        throw permanent(
+          "repository_install_ux_secret_input_required",
+          "Enter the required secret settings again before installing.",
+        );
+      }
+      const secretNameSet = new Set(names);
+      moduleSecretValues = Object.fromEntries(
+        names.map((name) => [name, transientVariables[name] as string]),
+      );
+      reviewedVariables = Object.fromEntries(
+        Object.entries(transientVariables).filter(([name]) => !secretNameSet.has(name)),
+      );
+    }
+  }
   // Every install mode checks the live name before the create-only commit. A
   // duplicate name is persisted state, so retrying never clears it: an attempt
   // reopens its sheet (reopenUserFixableFailure), any other install plan ends.
@@ -3756,6 +3892,14 @@ async function createCapsule(
     createdAt: plan.createdAt,
     updatedAt: plan.createdAt,
   };
+  if (moduleSecretValues &&
+    JSON.stringify([...Object.keys(moduleSecretValues)].sort()) !==
+      JSON.stringify([...(installConfig.moduleSecretNames ?? [])].sort())) {
+    throw permanent(
+      "repository_install_ux_secret_contract_invalid",
+      "The compiled secret input contract no longer matches the analyzed module.",
+    );
+  }
   if ((plan.options.interfaceLinks?.length ?? 0) > 0) {
     const requirements = installConfig.requiredInterfaces ?? [];
     if (plan.options.interfaceLinks!.some((answer) =>
@@ -3860,6 +4004,7 @@ async function createCapsule(
       ...(plan.delegateCapsuleId ? { delegateCapsuleId: plan.delegateCapsuleId } : {}),
       expectedWorkspaceManagementAuthority: plan.workspaceManagementAuthority,
       installConfig,
+      ...(moduleSecretValues ? { moduleSecretValues } : {}),
       providerBindingSetId: deterministicInitialBindingSetId(plan.id),
       providerBindings: resolved.bindings,
     });
@@ -4236,6 +4381,14 @@ function assertReviewedVariablesMatchDeclarations(
   const byName = new Map(declarations.map((item) => [item.name, item]));
   for (const [name, value] of Object.entries(reviewed)) {
     const declaration = byName.get(name);
+    // Generic installs have no transient module-secret authority. Omitted
+    // HCL flags use OpenTofu defaults; explicit true/null cannot be stored.
+    if (declaration && rootVariableRequiresProtection(declaration)) {
+      throw permanent(
+        "generic_opentofu_sensitive_variable_unsupported",
+        "This setting cannot be safely stored during a generic install.",
+      );
+    }
     const typeMatches = declaration &&
       (declaration.type === "unknown" ||
         declaration.type === "json" ||
@@ -4256,8 +4409,12 @@ function assertReviewedVariablesMatchDeclarations(
       !Object.prototype.hasOwnProperty.call(base, declaration.name)
     ) {
       throw permanent(
-        "generic_opentofu_required_variable_missing",
-        "A required variable from the exact runner declaration was not reviewed.",
+        rootVariableRequiresProtection(declaration)
+          ? "generic_opentofu_sensitive_variable_unsupported"
+          : "generic_opentofu_required_variable_missing",
+        rootVariableRequiresProtection(declaration)
+          ? "This app requires a setting that cannot be safely stored during a generic install."
+          : "A required variable from the exact runner declaration was not reviewed.",
       );
     }
   }
@@ -5787,11 +5944,12 @@ function failedPlan(
 function retryableDiagnostic(
   plan: StoredGitInstallPlan,
   error: unknown,
+  suppressReason = false,
 ): GitInstallPlanDiagnostic {
   const controllerCode =
     error instanceof OpenTofuControllerError ? error.code : undefined;
   const reason =
-    error instanceof OpenTofuControllerError
+    !suppressReason && error instanceof OpenTofuControllerError
       ? structuredErrorReason(error)
       : undefined;
   return {

@@ -10,13 +10,12 @@
  *                   child-module requirements, preserving exact versions when
  *                   present without inferring version pins.
  *   - main.tf     : `module "child" { source = "./module"; <inputs> }`.
- *   - variables.tf : generated ONLY when a provider binding declares a
- *                   run-scoped sensitive input map. It declares one ephemeral,
- *                   sensitive, defaultless `map(string)` root variable per
- *                   declaring provider instance. A nonce-only destroy binding
- *                   needs no variable. Values never appear here, in the plan,
- *                   or in state; the runner supplies maps to `tofu` out of
- *                   band, at plan and again at apply.
+ *   - variables.tf : generated when a provider binding or child-module secret
+ *                   declares a run-scoped sensitive input map. Each is an
+ *                   ephemeral, sensitive, defaultless `map(string)` root
+ *                   variable. Values never appear here, in the plan, or in
+ *                   state; the runner supplies maps to `tofu` out of band,
+ *                   at plan and again at apply.
  *   - outputs.tf  : passthrough of the explicit output allowlist only:
  *                   `output "<public>" { value = module.child.<from> }`.
  *                   OpenTofu outputs are ordinary return values; rootgen never
@@ -59,6 +58,8 @@ export const ROOTGEN_VALIDATION_ERROR_REASONS = [
   "rootgen_runtime_input_nonce_invalid",
   "rootgen_runtime_input_argument_invalid",
   "rootgen_runtime_input_argument_conflict",
+  "rootgen_module_secret_name_invalid",
+  "rootgen_module_secret_name_conflict",
 ] as const;
 
 export type RootgenValidationErrorCode = typeof ROOTGEN_VALIDATION_ERROR_CODE;
@@ -128,12 +129,66 @@ export interface RootProviderRuntimeInputs {
 }
 
 /**
- * Reserved generated-root variable prefix. The generated root declares no other
- * root variables (child-module inputs are literal `module "child"` arguments),
- * so this namespace cannot collide with Capsule authorship.
+ * Reserved generated-root variable prefix. The generated root declares no
+ * Capsule-authored variables: ordinary child inputs are literal arguments and
+ * secret child inputs use the dedicated ephemeral variable below.
  */
 export const ROOT_RUNTIME_INPUTS_VARIABLE_PREFIX =
   "takosumi_runtime_inputs__" as const;
+
+/** One named FIFO variable carries all child-module secret string inputs. */
+export const MODULE_SECRET_VARIABLE =
+  "takosumi_runtime_inputs__module_secrets" as const;
+
+const MAX_MODULE_SECRETS = 64;
+const MODULE_META_ARGUMENTS = new Set([
+  "source",
+  "version",
+  "providers",
+  "count",
+  "for_each",
+  "depends_on",
+]);
+const UNSAFE_RECORD_KEYS = new Set([
+  ...Object.getOwnPropertyNames(Object.prototype),
+  "prototype",
+]);
+
+/**
+ * Positional key mapping shared by Host and rootgen. Input order is part of the
+ * credential contract: callers must pass canonical, sorted, unique names so
+ * both sides agree on the same key without receiving any secret values here.
+ */
+export function moduleSecretKeys(names: readonly string[]): readonly string[] {
+  if (names.length === 0 || names.length > MAX_MODULE_SECRETS) {
+    throw new RootgenValidationError(
+      "rootgen_module_secret_name_invalid",
+      `rootgen: child-module secrets require 1..${MAX_MODULE_SECRETS} sorted unique names`,
+    );
+  }
+  let previous: string | undefined;
+  for (const name of names) {
+    if (
+      !isOpenTofuIdentifier(name) ||
+      MODULE_META_ARGUMENTS.has(name) ||
+      UNSAFE_RECORD_KEYS.has(name) ||
+      name.startsWith(ROOT_RUNTIME_INPUTS_VARIABLE_PREFIX)
+    ) {
+      throw new RootgenValidationError(
+        "rootgen_module_secret_name_invalid",
+        "rootgen: child-module secret name must be a safe canonical OpenTofu input identifier",
+      );
+    }
+    if (previous !== undefined && previous >= name) {
+      throw new RootgenValidationError(
+        "rootgen_module_secret_name_invalid",
+        "rootgen: child-module secret names must be sorted and unique",
+      );
+    }
+    previous = name;
+  }
+  return names.map((_, index) => `INPUT_${String(index).padStart(2, "0")}`);
+}
 
 const RUNTIME_INPUT_NONCE_PATTERN = /^[A-Za-z0-9_-]{22,128}$/u;
 const RUNTIME_INPUT_NONCE_MIN_BYTES = 16;
@@ -206,6 +261,8 @@ export interface GenerateOpenTofuChildModuleRootInput {
   readonly inputs: Readonly<Record<string, JsonValue>>;
   readonly outputAllowlist: Readonly<Record<string, OutputAllowlistEntry>>;
   readonly providerBindings?: ReadonlyArray<RootProviderBinding>;
+  /** Sorted unique child input names supplied via one ephemeral named FIFO map. */
+  readonly moduleSecretNames?: readonly string[];
 }
 
 /**
@@ -229,19 +286,48 @@ export function generateOpenTofuChildModuleRoot(
   const runtimeInputVariables = runtimeInputVariableDeclarations(
     providerBindings,
   );
+  const moduleSecretNames = input.moduleSecretNames;
+  const moduleSecretKeysByPosition = moduleSecretNames === undefined
+    ? undefined
+    : moduleSecretKeys(moduleSecretNames);
+  if (moduleSecretNames !== undefined) {
+    if (
+      runtimeInputVariables.some(
+        ({ variableName }) => variableName === MODULE_SECRET_VARIABLE,
+      )
+    ) {
+      throw new RootgenValidationError(
+        "rootgen_module_secret_name_conflict",
+        "rootgen: child-module secret variable collides with a provider runtime variable",
+      );
+    }
+    for (const name of moduleSecretNames) {
+      if (Object.hasOwn(input.inputs, name)) {
+        throw new RootgenValidationError(
+          "rootgen_module_secret_name_conflict",
+          `rootgen: child-module secret ${name} is also an ordinary input`,
+        );
+      }
+    }
+  }
+  const variableNames = [
+    ...runtimeInputVariables.map(({ variableName }) => variableName),
+    ...(moduleSecretNames === undefined ? [] : [MODULE_SECRET_VARIABLE]),
+  ];
   return {
     files: {
       "versions.tf": renderProviderVersionsTf(rootProviderRequirements),
-      // Emitted only for a root that actually declares run-scoped sensitive
-      // provider inputs, so every existing Capsule keeps a byte-identical
-      // generated root.
-      ...(runtimeInputVariables.length > 0
-        ? { "variables.tf": renderRuntimeInputVariablesTf(runtimeInputVariables) }
+      // Emitted only when the root declares a run-scoped sensitive map, so
+      // callers without provider or module secrets keep a byte-identical root.
+      ...(variableNames.length > 0
+        ? { "variables.tf": renderRuntimeInputVariablesTf(variableNames) }
         : {}),
       "main.tf": renderGenericMainTf(
         input.inputs,
         providerBindings,
         rootProviderRequirements,
+        moduleSecretNames,
+        moduleSecretKeysByPosition,
       ),
       "outputs.tf": renderGenericOutputsTf(input.outputAllowlist),
     },
@@ -379,19 +465,29 @@ const RUNTIME_INPUT_VARIABLES_COMMENT = [
   "# values themselves.",
 ].join("\n");
 
+const MODULE_SECRET_VARIABLES_COMMENT = [
+  "# Generated by Takosumi rootgen.",
+  "# Run-scoped sensitive inputs supplied through ephemeral variables.",
+  "# Values never enter this file, the plan, or state. These variables have",
+  "# no defaults, so OpenTofu requires them at both plan and apply.",
+].join("\n");
+
 function renderRuntimeInputVariablesTf(
-  declarations: readonly RuntimeInputVariableDeclaration[],
+  variableNames: readonly string[],
 ): string {
-  const blocks = declarations.map((declaration) =>
+  const blocks = variableNames.map((variableName) =>
     [
-      `variable ${hclString(declaration.variableName)} {`,
+      `variable ${hclString(variableName)} {`,
       "  type      = map(string)",
       "  sensitive = true",
       "  ephemeral = true",
       "}",
     ].join("\n"),
   );
-  return `${[RUNTIME_INPUT_VARIABLES_COMMENT, ...blocks].join("\n\n")}\n`;
+  const comment = variableNames.includes(MODULE_SECRET_VARIABLE)
+    ? MODULE_SECRET_VARIABLES_COMMENT
+    : RUNTIME_INPUT_VARIABLES_COMMENT;
+  return `${[comment, ...blocks].join("\n\n")}\n`;
 }
 
 function renderProviderVersionsTf(
@@ -512,6 +608,8 @@ function renderGenericMainTf(
   inputs: Readonly<Record<string, JsonValue>>,
   providerBindings: ReadonlyArray<RootProviderBinding>,
   rootProviderRequirements: readonly RootProviderRequirement[],
+  moduleSecretNames?: readonly string[],
+  moduleSecretKeysByPosition?: readonly string[],
 ): string {
   const sections: string[] = [
     [
@@ -533,6 +631,16 @@ function renderGenericMainTf(
   for (const name of Object.keys(inputs).sort()) {
     assertIdentifier(name, "rootgen: input name");
     moduleLines.push(`  ${name} = ${hclJsonLiteral(inputs[name]!)}`);
+  }
+  if (
+    moduleSecretNames !== undefined &&
+    moduleSecretKeysByPosition !== undefined
+  ) {
+    moduleSecretNames.forEach((name, index) => {
+      moduleLines.push(
+        `  ${name} = var.${MODULE_SECRET_VARIABLE}[${hclString(moduleSecretKeysByPosition[index]!)}]`,
+      );
+    });
   }
   moduleLines.push("}", "");
   sections.push(moduleLines.join("\n"));

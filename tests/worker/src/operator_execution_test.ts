@@ -343,6 +343,8 @@ test("a previous rehearsal revision cannot authorize a new automatic installatio
 
 test("superseded app revisions confer no automatic creation authority in either environment", () => {
   const prior = [
+    ["takos", "35b0b86994d92173df57547668845a1696016887"],
+    ["vyline", "1b9ef1a3fd94c828a16961dc06f5fb2c3b2b9d35"],
     ["takos-git", "d7eff6650ed132358fdce83a70e66f496f21a0dc"],
     ["takos-storage", "543a3ab2db2228888d760afd9d50770b95f4aaed"],
     ["takos-office", "8bf5d493cbc3eb327b79011c73e18a32ac10181d"],

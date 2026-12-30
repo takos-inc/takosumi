@@ -1,11 +1,157 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   generateOpenTofuChildModuleRoot,
+  MODULE_SECRET_VARIABLE,
+  moduleSecretKeys,
   ROOT_RUNTIME_INPUTS_VARIABLE_PREFIX,
   rootRuntimeInputsVariableName,
   RootgenValidationError,
 } from "../../../../lib/rootgen/src/mod.ts";
+
+test("rootgen maps sorted child secret names to one ephemeral variable", () => {
+  const names = ["admin_token", "signing-key"];
+  expect(moduleSecretKeys(names)).toEqual(["INPUT_00", "INPUT_01"]);
+  expect(moduleSecretKeys(Array.from({ length: 64 }, (_, index) => `s${String(index).padStart(2, "0")}`)).at(-1)).toBe("INPUT_63");
+  const { files } = generateOpenTofuChildModuleRoot({
+    rootProviderRequirements: [],
+    inputs: { enabled: true },
+    outputAllowlist: {},
+    moduleSecretNames: names,
+  });
+  expect(files["variables.tf"]).toContain(`variable "${MODULE_SECRET_VARIABLE}" {`);
+  expect(files["variables.tf"]).toContain("  type      = map(string)");
+  expect(files["variables.tf"]).toContain("  sensitive = true");
+  expect(files["variables.tf"]).toContain("  ephemeral = true");
+  expect(files["variables.tf"]).not.toMatch(/^\s*default\s*=/mu);
+  expect(files["main.tf"]).toContain(`admin_token = var.${MODULE_SECRET_VARIABLE}["INPUT_00"]`);
+  expect(files["main.tf"]).toContain(`signing-key = var.${MODULE_SECRET_VARIABLE}["INPUT_01"]`);
+  expect(files["main.tf"]).toContain("enabled = true");
+  expect(Object.values(files).join("\n")).not.toContain("synthetic-secret-value");
+});
+
+test("rootgen rejects malformed, reserved, duplicate, and colliding child secret names", () => {
+  for (const names of [
+    [], ["a", "a"], ["z", "a"], [""], ["has space"], ["a.b"],
+    ["__proto__"], ["constructor"], ["prototype"], ["toString"],
+    ["source"], ["providers"], ["depends_on"],
+    [MODULE_SECRET_VARIABLE],
+    Array.from({ length: 65 }, (_, index) => `s${String(index).padStart(2, "0")}`),
+  ]) {
+    expect(() => moduleSecretKeys(names)).toThrow(RootgenValidationError);
+  }
+  let conflict: unknown;
+  try {
+    generateOpenTofuChildModuleRoot({
+      rootProviderRequirements: [], inputs: { token: "ordinary" },
+      outputAllowlist: {}, moduleSecretNames: ["token"],
+    });
+  } catch (error) { conflict = error; }
+  expect(conflict).toMatchObject({ details: { reason: "rootgen_module_secret_name_conflict" } });
+
+  let providerConflict: unknown;
+  try {
+    generateOpenTofuChildModuleRoot({
+      rootProviderRequirements: [{ source: "registry.opentofu.org/example/probe", moduleLocalName: "module_secrets" }],
+      inputs: {}, outputAllowlist: {}, moduleSecretNames: ["token"],
+      providerBindings: [{
+        provider: "registry.opentofu.org/example/probe", moduleLocalName: "module_secrets",
+        runtimeInputs: { nonce: "8Jd1nQ2vK7pR4sT6wX9zB0cE3fH5jL8mN1qS4uV7yA0", nonceArgument: "runtime_input_nonce", mapArgument: "runtime_inputs" },
+      }],
+    });
+  } catch (error) { providerConflict = error; }
+  expect(providerConflict).toMatchObject({ details: { reason: "rootgen_module_secret_name_conflict" } });
+});
+
+test("rootgen keeps provider and child-module ephemeral variables separate", () => {
+  const { files } = generateOpenTofuChildModuleRoot({
+    ...runtimeInputRootInput(),
+    moduleSecretNames: ["admin_token"],
+  });
+  expect(files["variables.tf"]!.match(/^variable /gmu)).toHaveLength(3);
+  expect(files["variables.tf"]).toContain(`variable "${MODULE_SECRET_VARIABLE}" {`);
+  expect(files["main.tf"]).toContain(`admin_token = var.${MODULE_SECRET_VARIABLE}["INPUT_00"]`);
+  expect(files["main.tf"]).toContain("runtime_inputs = var.takosumi_runtime_inputs__takoform");
+  expect(files["main.tf"]).toContain("runtime_inputs = var.takosumi_runtime_inputs__takoform__edge");
+});
+
+test("local OpenTofu plan and apply keep a synthetic module secret out of root, plan, and state", async () => {
+  if (!Bun.which("tofu") || !Bun.which("mkfifo") || !Bun.which("timeout") || !Bun.which("unzip")) return;
+  const root = await mkdtemp(join(tmpdir(), "takosumi-rootgen-secret-"));
+  const secret = `synthetic-module-secret-${crypto.randomUUID()}`;
+  try {
+    await mkdir(join(root, "module"));
+    const generated = generateOpenTofuChildModuleRoot({
+      rootProviderRequirements: [], inputs: {},
+      outputAllowlist: { ok: { from: "ok", type: "string" } },
+      moduleSecretNames: ["secret"],
+    });
+    for (const [name, body] of Object.entries(generated.files)) {
+      await writeFile(join(root, name), body);
+      expect(body).not.toContain(secret);
+    }
+    await writeFile(join(root, "module", "main.tf"), [
+      'variable "secret" {',
+      "  type      = string",
+      "  sensitive = true",
+      "  ephemeral = true",
+      "  validation {",
+      "    condition     = length(var.secret) > 10",
+      '    error_message = "secret too short"',
+      "  }",
+      "}",
+      'output "ok" { value = "ok" }',
+    ].join("\n"));
+    const init = Bun.spawnSync(["tofu", "init", "-backend=false", "-input=false", "-no-color"], {
+      cwd: root, stdout: "pipe", stderr: "pipe",
+    });
+    expect(init.exitCode).toBe(0);
+
+    async function withFifo(args: string[]): Promise<string> {
+      const fifo = join(root, `inputs-${crypto.randomUUID()}.tfvars`);
+      expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+      const writer = Bun.spawn(["timeout", "20s", "sh", "-c", 'cat > "$1"', "fifo-writer", fifo], {
+        cwd: root, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      });
+      writer.stdin.write(`${MODULE_SECRET_VARIABLE} = { INPUT_00 = ${JSON.stringify(secret)} }\n`);
+      writer.stdin.end();
+      const tofuArgs = args[0] === "apply"
+        ? [...args.slice(0, -1), `-var-file=${fifo}`, args.at(-1)!]
+        : [...args, `-var-file=${fifo}`];
+      const tofu = Bun.spawn(["timeout", "20s", "tofu", ...tofuArgs], {
+        cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+      });
+      const [writerExit, tofuExit, stdout, stderr] = await Promise.all([
+        writer.exited, tofu.exited, new Response(tofu.stdout).text(), new Response(tofu.stderr).text(),
+      ]);
+      await rm(fifo);
+      expect({ writerExit, tofuExit, stderr }).toMatchObject({ writerExit: 0, tofuExit: 0 });
+      return `${stdout}\n${stderr}`;
+    }
+
+    const planOutput = await withFifo(["plan", "-input=false", "-no-color", "-out=plan"]);
+    expect(planOutput).not.toContain(secret);
+    const shown = Bun.spawnSync(["tofu", "show", "-json", "plan"], {
+      cwd: root, stdout: "pipe", stderr: "pipe",
+    });
+    expect(shown.exitCode).toBe(0);
+    expect(shown.stdout.toString()).not.toContain(secret);
+    // The saved plan is a zip: inspect inflated entries, not compressed bytes.
+    const unzipped = Bun.spawnSync(["unzip", "-p", "plan"], {
+      cwd: root, stdout: "pipe", stderr: "pipe",
+    });
+    expect(unzipped.exitCode).toBe(0);
+    expect(unzipped.stdout.toString()).not.toContain(secret);
+    const applyOutput = await withFifo(["apply", "-input=false", "-no-color", "plan"]);
+    expect(applyOutput).not.toContain(secret);
+    expect(await readFile(join(root, "terraform.tfstate"), "utf8")).not.toContain(secret);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test("rootgen keys provider declarations and mappings only from selected-root tuples", () => {
   const { files } = generateOpenTofuChildModuleRoot({

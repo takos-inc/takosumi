@@ -265,6 +265,32 @@ test("reviewed preflight creates exact initial authority atomically and only ret
   expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 1, plan: 1 });
 });
 
+test.each([
+  { name: "region", sensitive: true, ephemeral: true },
+  { name: "region", sensitive: null, ephemeral: null },
+  { name: "api_token", sensitive: false, ephemeral: false },
+])("legacy POST refuses untrusted value before hashing or saving it: $name $sensitive", async ({ name, sensitive, ephemeral }) => {
+  const fixture = installFixture();
+  const preflight = fixture.seedPreflight({
+    variableDeclarations: [{ name, type: "string", hasDefault: false, sensitive, ephemeral }],
+  });
+  const value = "never-store-this-plain-secret";
+  const response = await fixture.request(
+    "/api/v1/workspaces/ws_install/install-plans", "POST",
+    { ...createBody({ modulePath: ".", providerBindings: [] }), preflight,
+      variables: { [name]: value } },
+    { "idempotency-key": `legacy-unsafe-${name}-${String(sensitive)}` },
+  );
+  expect(response.status).toBe(400);
+  const body = await response.text();
+  expect(JSON.parse(body).error.code).toBe("install_secret_requires_attempt");
+  expect(body).not.toContain(value);
+  expect(fixture.counts.capsule).toBe(0);
+  expect((await fixture.planStore.listOpenAttempts({
+    workspaceId: WORKSPACE.id, actorSubject: WORKSPACE.ownerUserId,
+  }))).toEqual([]);
+});
+
 test("reviewed preflight fails closed when its pinned host authority changes before atomic creation", async () => {
   const fixture = installFixture();
   const preflight = fixture.seedPreflight({
@@ -4340,6 +4366,75 @@ test("Git install assigns a new UUID once per new attempt and preserves historic
   expect((await create(source, "explicit-name")).status).toBe(409);
 });
 
+test.each([
+  { path: ".", loseAck: false },
+  { path: ".", loseAck: true },
+  { path: "infra", loseAck: false },
+])("repository secret reaches only initial authority: %#", async ({ path, loseAck }) => {
+  const baseManifest = repositoryManifest([path]);
+  const manifest = {
+    ...baseManifest,
+    document: {
+      ...baseManifest.document,
+      install: { modules: { [path]: { inputs: [
+        { name: "service_key", type: "string", required: true, secret: true,
+          label: { en: "Service key" }, source: { kind: "user" } },
+      ] } } },
+    },
+  } as NonNullable<SourceSnapshot["repositoryManifest"]>;
+  const fixture = attemptFixture({
+    repositoryManifest: manifest,
+    ...(loseAck ? { loseAckOnce: ["capsule" as const] } : {}),
+    compatibilityRootModuleVariables: ["service_key"],
+    compatibilityRootModuleVariableDeclarations: [
+      { name: "service_key", type: "string", hasDefault: false,
+        sensitive: true, ephemeral: true },
+    ],
+  });
+  const originalCreate = fixture.operations.capsules.createCapsuleInitialAuthority;
+  let delivered: unknown;
+  Object.assign(fixture.operations.capsules, {
+    createCapsuleInitialAuthority: async (input: Parameters<typeof originalCreate>[0]) => {
+      delivered = input.moduleSecretValues;
+      return await originalCreate(input);
+    },
+  });
+  const body = attemptBody();
+  const planId = await startAttempt(fixture, { ...body, source: { ...body.source, path } });
+  const paused = await reconcileUntilIdle(fixture, planId);
+  expect(paused.installPlan.phase).toBe("awaiting_input");
+  expect(paused.userAction.variables).toEqual([{
+    name: "service_key", type: "string", required: true, sensitive: true,
+    label: { en: "Service key" }, userEditable: true,
+  }]);
+  const value = "sensitive-test-value";
+  const confirmed = await answer(fixture, planId, {
+    expectedGeneration: paused.installPlan.generation, continue: true,
+    variables: { service_key: value },
+  });
+  expect(confirmed.status).toBe(200);
+  const payload = await confirmed.text();
+  expect(payload).not.toContain(value);
+  const firstPayload = JSON.parse(payload);
+  expect(firstPayload.installPlan).toMatchObject({ phase: loseAck ? "awaiting_input" : "planning" });
+  expect(fixture.getInstallConfig(fixture.capsules[0]!.installConfigId)?.moduleSecretNames).toEqual(["service_key"]);
+  expect(delivered).toEqual({ service_key: value });
+  expect(JSON.stringify(await fixture.planStore.get(planId))).not.toContain(value);
+  expect(JSON.stringify(fixture.getInstallConfig(fixture.capsules[0]!.installConfigId))).not.toContain(value);
+  if (loseAck) {
+    expect(firstPayload.userAction.resubmitVariables).toEqual(["service_key"]);
+    expect((await (await fixture.reconcile(planId)).json()).installPlan.phase).toBe("awaiting_input");
+    const replay = await answer(fixture, planId, {
+      expectedGeneration: firstPayload.installPlan.generation, continue: true,
+      variables: { service_key: value },
+    });
+    expect(replay.status).toBe(200);
+    expect((await replay.json()).installPlan.phase).toBe("planning");
+    expect(fixture.counts.capsule).toBe(1);
+    expect(JSON.stringify(await fixture.planStore.get(planId))).not.toContain(value);
+  }
+});
+
 test("install attempt pauses once for the whole sheet, auto-selects the only connection, and continues with transient values", async () => {
   const fixture = attemptFixture();
   const planId = await startAttempt(fixture);
@@ -7352,6 +7447,7 @@ function installFixture(
   readonly compatibilityRunStatus?: "succeeded" | "failed" | (() => "succeeded" | "failed");
     readonly compatibilityReportLevel?: CapsuleCompatibilityReport["level"];
     readonly compatibilityRootModuleVariableDeclarations?: CapsuleCompatibilityReport["rootModuleVariableDeclarations"];
+    readonly compatibilityRootModuleVariables?: CapsuleCompatibilityReport["rootModuleVariables"];
     readonly compatibilityRootProviderRequirements?: CapsuleCompatibilityReport["rootProviderRequirements"];
     readonly compatibilityResources?: CapsuleCompatibilityReport["resources"];
     readonly omitCompatibilityRootModuleVariableDeclarations?: boolean;
@@ -7891,7 +7987,7 @@ function installFixture(
           options.compatibilityRootProviderRequirements ?? [],
         dataSources: [],
         provisioners: [],
-        rootModuleVariables: [],
+        rootModuleVariables: options.compatibilityRootModuleVariables ?? [],
         ...(options.omitCompatibilityRootModuleVariableDeclarations
           ? {}
           : {

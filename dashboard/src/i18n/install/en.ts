@@ -197,7 +197,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.reviewNotSet": "Not set",
   "installStore.reviewSet": "Set",
   "installStore.rootConfiguration": "Root configuration",
-  "installStore.secretHint": "Not saved. Sent only to check what will be created.",
+  "installStore.secretHint": "Hidden in this browser. Sent only after you confirm.",
   "installStore.secretJsonHint": "Enter the JSON on one line; it stays hidden as you type.",
   "installStore.selectValue": "Choose…",
   "installStore.settingInvalid": "This value isn't in the expected format.",

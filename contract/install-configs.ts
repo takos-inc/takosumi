@@ -763,10 +763,19 @@ export interface InstallConfigCommittedPostApplyRecoveryProof {
  * preserves the original re-adoption behavior for existing clients.
  */
 export interface CreateCapsuleInstallConfigReAdoptionRequest {
+  /** Select the already reviewed immutable application target, without starting another inspection. */
+  readonly target?: "current";
+  readonly revisionPlanId?: string;
   readonly baseInstallConfigId?: string;
   readonly sourceSnapshotId: string;
   readonly reason: string;
   readonly reviewedUserVariables?: Readonly<Record<string, JsonValue>>;
+  /**
+   * Write-only. An explicit owner change supplies the full set of module
+   * secrets. Never include these values in a digest, receipt, or public view.
+   * Omission retains the existing generation only when its authority matches.
+   */
+  readonly moduleSecretValues?: Readonly<Record<string, string>>;
   readonly expected: {
     readonly authorityGuard: string;
   };
@@ -806,6 +815,18 @@ export interface InstallConfig {
    * never part of this declaration.
    */
   readonly privateRunFiles?: readonly InstallConfigPrivateRunFile[];
+  /**
+   * Exact root-module variable names whose values the host supplies only to
+   * the private Run boundary. Sorted, unique, 1-64 names. No secret value,
+   * provider credential, or ciphertext belongs in this record or its public view.
+   */
+  readonly moduleSecretNames?: readonly string[];
+  /**
+   * Internal identity of the reviewed configuration that introduced this
+   * generation. Absent for the original installation. Ordinary updates retain
+   * this identity, while an owner-confirmed replacement uses its new config ID.
+   */
+  readonly moduleSecretGeneration?: string;
   /**
    * Versioned lifecycle actions owned by Takosumi service configuration.
    * OpenTofu Outputs remain ordinary return values and are never interpreted
@@ -873,6 +894,10 @@ export interface InstallConfig {
       readonly previousStateGeneration: number;
       readonly previousStateVersionId?: string;
       readonly previousExecutionAuthorityEpoch: number;
+      /** All three are required for an owner-confirmed secret replacement. */
+      readonly previousOwnerAccountId?: string;
+      readonly previousOwnershipEpoch?: number;
+      readonly previousManagementEpoch?: number;
       /**
        * Exact value-free ProviderBindingSet slot authority observed with the
        * current InstallConfig. Optional only for rows sealed before deployment
@@ -1046,6 +1071,8 @@ export type PublicInstallConfig = Omit<
   | "requiredInterfaces"
   | "runtimeBindingMaterialization"
   | "privateRunFiles"
+  | "moduleSecretNames"
+  | "moduleSecretGeneration"
 >;
 
 /**

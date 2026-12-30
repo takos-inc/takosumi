@@ -215,6 +215,36 @@ test("app detail projects the authorized browser role without reading the accoun
   expect(listReads).toBe(0);
 });
 
+test("only an owner sees the private-settings hint and no secret inventory", async () => {
+  const h = await fixture();
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  expect((await h.app()).hasModuleSecrets).toBeUndefined();
+  const config = h.core.capsules.getInstallConfig.bind(h.core.capsules);
+  h.core.capsules.getInstallConfig = async (id) => ({
+    ...await config(id), workspaceId: WORKSPACE,
+    moduleSecretNames: ["private_fixture_setting"],
+    moduleSecretGeneration: "opaque-test-revision",
+  });
+  const owner = await h.app();
+  expect(owner.hasModuleSecrets).toBe(true);
+  expect(JSON.stringify(owner)).not.toContain("private_fixture_setting");
+  expect(JSON.stringify(owner)).not.toContain("opaque-test-revision");
+  const now = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: now, updatedAt: now,
+  });
+  const member = await h.app(h.stranger);
+  expect(member.viewerRole).toBe("member");
+  expect(member.hasModuleSecrets).toBeUndefined();
+  expect(JSON.stringify(member)).not.toContain("private_fixture_setting");
+  const app = await h.core.capsules.getCapsule(CAPSULE);
+  await h.ledger.putCapsule({ ...app, status: "destroyed" });
+  expect((await h.app()).hasModuleSecrets).toBeUndefined();
+});
+
 test("a mismatched managed OIDC issuer is reported value-free on app and Home reads", async () => {
   const expectedIssuer = "https://auth.example.test";
   const oldIssuer = "https://app.example.test";

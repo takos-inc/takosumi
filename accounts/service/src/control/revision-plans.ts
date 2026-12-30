@@ -25,6 +25,7 @@ import type {
 } from "takosumi-contract/sources";
 
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
+import { IMMUTABLE_COMMIT, sameGitName } from "./git-source-identity.ts";
 import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import {
   revisionCompatibilityEvidence,
@@ -68,7 +69,8 @@ import {
   operatorAppProfile, currentAppCustomerAdmission, executionReviewError, type AppCustomerAdmission,
 } from "./app-runner-selection.ts";
 import { requireResourceAccess } from "./app-authorization.ts";
-import { declaredRepositoryManifestModulePath } from "./repo-owned-install-config.ts";
+import { declaredRepositoryManifestModulePath, remapRepositoryManifestModule } from "./repo-owned-install-config.ts";
+import { repositoryModuleSecretNames } from "../../../../core/domains/capsules/repository_install_ux_compiler.ts";
 import { readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import {
   parsePlanIdempotencyKey,
@@ -79,7 +81,6 @@ const MAX_DIAGNOSTIC_CODE = 64;
 const MAX_DIAGNOSTIC_REASON = 128;
 const MAX_DIAGNOSTIC_MESSAGE = 256;
 const DIAGNOSTIC_TOKEN = /^[A-Za-z][A-Za-z0-9._:-]*$/u;
-const IMMUTABLE_COMMIT = /^[0-9a-f]{40}$/iu;
 const PRICE_REVIEW_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 /** The terminal answer when the target is exactly what the app already runs. */
@@ -1128,6 +1129,41 @@ async function analyzeRevisionCompatibility(
         "The target revision is not runnable under this Capsule's compatibility policy.",
     });
   }
+  // Do not spend a Plan execution discovering that a new protected input
+  // cannot yet be delivered. Keep the exact reviewed revision for owner input.
+  const manifest = snapshot.repositoryManifest;
+  const manifestPath = declaredRepositoryManifestModulePath(snapshot, identity.modulePath);
+  const currentSecrets = identity.installConfig.moduleSecretNames;
+  if (manifest?.status === "present" && manifestPath) {
+    const entries = manifest.document.install.modules[manifestPath]!.inputs;
+    if (currentSecrets?.length || entries.some((entry) => entry.required && entry.secret)) {
+      const targetSecrets = repositoryModuleSecretNames(
+        remapRepositoryManifestModule(manifest.document, manifestPath, identity.modulePath),
+        compatibility.report,
+        identity.modulePath,
+      );
+      if (!targetSecrets?.length || (currentSecrets && (targetSecrets.length !== currentSecrets.length ||
+        targetSecrets.some((name, index) => name !== currentSecrets[index])))) {
+        return failedPlan(plan, {
+          code: "revision_protected_input_changed",
+          message: "The new version changes the protected input contract. Keep the running version until the configuration is reviewed.",
+        });
+      }
+      if (!currentSecrets || await operations.capsules.canReuseModuleSecretForOwner?.(
+        plan.capsuleId, plan.createdBy,
+      ) !== true) {
+        return failedPlan(plan, {
+          code: "revision_protected_input_required",
+          message: "The app owner must enter the protected settings required by this version.",
+        });
+      }
+    }
+  } else if (currentSecrets?.length) {
+    return failedPlan(plan, {
+      code: "revision_protected_input_changed",
+      message: "The new version no longer declares the protected inputs for this app.",
+    });
+  }
   return progressed(plan, { phase: "planning" });
 }
 
@@ -1476,16 +1512,6 @@ function isAdoptedRevision(
     sameGitName(adopted.ref, plan.revision.targetRef) &&
     adopted.path === plan.source.path &&
     sameGitName(adopted.resolvedCommit, resolvedCommit)
-  );
-}
-
-/** Ref names compare exactly; full commit ids compare without case. */
-export function sameGitName(left: string, right: string): boolean {
-  return (
-    left === right ||
-    (IMMUTABLE_COMMIT.test(left) &&
-      IMMUTABLE_COMMIT.test(right) &&
-      left.toLowerCase() === right.toLowerCase())
   );
 }
 

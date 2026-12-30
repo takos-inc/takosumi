@@ -6,8 +6,10 @@ import {
 } from "../../../../core/domains/capsules/mod.ts";
 import type { CreateCapsuleInitialAuthorityRequest } from "../../../../core/domains/capsules/mod.ts";
 import { stableJsonDigest } from "../../../../core/adapters/source/digest.ts";
+import { stableStringify } from "../../../../core/shared/runtime/digest.ts";
 import {
   InMemoryOpenTofuControlStore,
+  authorizedModuleSecretSuccessor,
   WorkspaceManagementAdmissionConflictError,
 } from "../../../../core/domains/deploy-control/store.ts";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
@@ -23,6 +25,13 @@ import {
   type InstallConfig,
 } from "takosumi-contract/install-configs";
 import type { Workspace } from "takosumi-contract/workspaces";
+import type { SourceSnapshot } from "takosumi-contract/sources";
+import type { CapsuleCompatibilityReport } from "takosumi-contract/capsules";
+import type { ModuleSecretMaterial } from "../../../../core/domains/deploy-control/module_secret_material.ts";
+import { MODULE_SECRET_KIND, moduleSecretOwnerRef } from "../../../../core/domains/deploy-control/module_secret_material.ts";
+import { createModuleSecretMaterial } from "../../../../core/domains/deploy-control/module_secret_material.ts";
+import { PartitionedSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
+import { installConfigSuccessorDigest, reAdoptionTargetInstallConfigId } from "../../../../core/domains/capsules/repository_re_adoption.ts";
 import type { ApplyRun } from "@takosumi/internal/deploy-control-api";
 import { withHistoricalPublicHostReservations } from "../../../helpers/deploy-control/historical_public_host_store.ts";
 import { transitionProviderBindingSetForFixture } from "../../../helpers/deploy-control/model_fixture.ts";
@@ -35,6 +44,7 @@ function build(
   store: OpenTofuControlStore = new InMemoryOpenTofuControlStore(),
   retireOwnedSource?: (sourceId: string, reason: string) => Promise<unknown>,
   revokeCapsuleInterfaceLinks?: (workspaceId: string, capsuleId: string) => Promise<void>,
+  moduleSecretMaterial?: ModuleSecretMaterial,
 ) {
   let counter = 0;
   const newId = (prefix: string) =>
@@ -45,6 +55,7 @@ function build(
     now: () => new Date(NOW),
     retireOwnedSource,
     revokeCapsuleInterfaceLinks,
+    moduleSecretMaterial,
   });
   STORE_BY_SERVICE.set(service, store);
   return { store, service };
@@ -1202,4 +1213,421 @@ test("InstallConfig reads list only selectable service-side configuration", asyn
   await expect(service.getInstallConfig("cfg_missing")).rejects.toMatchObject({
     code: "not_found",
   });
+});
+
+test("initial module secrets are sealed in the atomic Capsule commit and exact retries replay", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  await seedWorkspaceAndSource(store);
+  const digest = `sha256:${"a".repeat(64)}`;
+  await store.putSourceSnapshot({
+    id: "snap_module_secret",
+    origin: "git",
+    workspaceId: "ws_1",
+    sourceId: "src_1",
+    url: "https://example.com/acme/repo.git",
+    ref: "release",
+    resolvedCommit: "a".repeat(40),
+    path: "infra",
+    archiveRef: "archive_test",
+    archiveDigest: digest,
+    archiveSizeBytes: 1,
+    fetchedByRunId: "run_sync",
+    fetchedAt: NOW,
+    repositoryManifest: {
+      status: "present", digest,
+      document: {
+        apiVersion: "takosumi.com/v1", kind: "Repository",
+        install: { modules: { "infra": { inputs: [{
+          name: "token", source: { kind: "user" }, type: "string",
+          secret: true, required: true,
+        }] } } },
+      },
+    },
+  } as SourceSnapshot);
+  await store.putCapsuleCompatibilityReport({
+    id: "report_module_secret",
+    sourceId: "src_1",
+    sourceSnapshotId: "snap_module_secret",
+    modulePath: ".",
+    level: "ready",
+    findings: [], providerPackages: [], rootProviderRequirements: [],
+    resources: [], dataSources: [], provisioners: [],
+    rootModuleVariables: ["token"],
+    rootModuleVariableDeclarations: [{
+      name: "token", type: "string", hasDefault: false,
+      sensitive: true, ephemeral: true,
+    }],
+    createdAt: NOW,
+  } as CapsuleCompatibilityReport);
+  const ownerRef = moduleSecretOwnerRef("cap_module_secret");
+  const profileDigest = await stableJsonDigest({
+    contract: "takosumi.module-secret-profile/v1",
+    sourceId: "src_1", modulePath: ".", names: ["token"],
+  });
+  const sealed = {
+    id: `secret_${ownerRef}`,
+    connectionId: ownerRef,
+    workspaceId: "ws_1",
+    kind: MODULE_SECRET_KIND,
+    ciphertext: btoa("0123456789abcdef"),
+    encryptedDek: "module-secret-inputs-aes-gcm/v1/module-secret-inputs:cap_module_secret",
+    nonce: btoa("0123456789ab"),
+    aad: stableStringify({
+      contract: MODULE_SECRET_KIND, ownerRef,
+      workspaceId: "ws_1", capsuleId: "cap_module_secret",
+      sourceId: "src_1", modulePath: ".", ownerAccountId: "user_1",
+      names: ["token"], profileDigest,
+    }),
+    keyVersion: 1,
+    createdAt: NOW,
+  };
+  const preparedScopes: unknown[] = [];
+  const material: ModuleSecretMaterial = {
+    async prepare(scope, _values) {
+      preparedScopes.push(scope);
+      return sealed;
+    },
+    async describe() { return { nonce: "synthetic-nonce", profileDigest }; },
+    async describeForDestroy() { throw new Error("unused"); },
+    async open() { throw new Error("unused"); },
+    async retire() { throw new Error("unused"); },
+    async retireDestroyed() { throw new Error("unused"); },
+  };
+  const { service } = build(store, undefined, undefined, material);
+  const config = initialInstallConfig("cfg_module_secret", {
+    modulePath: ".",
+    moduleSecretNames: ["token"],
+    internal: {
+      reason: "per_install_overrides",
+      sourceSnapshotId: "snap_module_secret",
+      repositoryInstallUxDigest: digest,
+    },
+  });
+  const request: CreateCapsuleInitialAuthorityRequest = {
+    workspaceId: "ws_1",
+    capsuleId: "cap_module_secret",
+    providerBindingSetId: "pbind_module_secret",
+    name: "module-secret",
+    environment: "production",
+    sourceId: "src_1",
+    installingPrincipalId: "user_1",
+    installConfig: config,
+    moduleSecretValues: { token: "synthetic-value-123" },
+    providerBindings: [],
+  };
+  const created = await service.createCapsuleInitialAuthority(request);
+  expect(created.replayed).toBe(false);
+  expect(await store.getSecretBlob(ownerRef)).toEqual(sealed);
+  expect(await store.getInstallConfig(config.id)).toEqual(config);
+  expect(await service.putInstallConfig(config)).toEqual(config);
+  await expect(service.putInstallConfig({
+    ...config, modulePath: "other",
+  })).rejects.toMatchObject({ code: "failed_precondition" });
+  expect(JSON.stringify(created.capsule)).not.toContain("synthetic-value-123");
+  expect(JSON.stringify(await store.getInstallConfig(config.id))).not.toContain("synthetic-value-123");
+  expect(preparedScopes).toEqual([{
+    workspaceId: "ws_1", capsuleId: "cap_module_secret", sourceId: "src_1",
+    modulePath: ".", ownerAccountId: "user_1", names: ["token"],
+  }]);
+  expect((await service.createCapsuleInitialAuthority(request)).replayed).toBe(true);
+  for (const modulePath of ["./foo", "foo/", "foo\\bar", "../foo"]) {
+    await expect(service.createCapsuleInitialAuthority({
+      ...request, installConfig: { ...config, modulePath },
+    })).rejects.toMatchObject({ code: "failed_precondition" });
+  }
+  expect(preparedScopes).toHaveLength(2);
+  const owner = store.getCapsuleOwnership(created.capsule.id);
+  expect(owner?.ownerAccountId).toBe("user_1");
+  const management = await store.getWorkspaceManagement("ws_1");
+  const targetId = await reAdoptionTargetInstallConfigId({
+    scopeRef: "ws_1", capsuleId: created.capsule.id,
+    actorSubject: "user_1", idempotencyKeyHash: digest,
+  });
+  const receipt = {
+    capsuleId: created.capsule.id, actorSubject: "user_1", reason: "reviewed update",
+    idempotencyKeyHash: digest, requestDigest: digest,
+    previousInstallConfigId: config.id,
+    previousInstallConfigDigest: await stableJsonDigest(config),
+    previousCapsuleStatus: created.capsule.status,
+    previousStateGeneration: created.capsule.currentStateGeneration,
+    previousExecutionAuthorityEpoch:
+      (await store.getCapsuleExecutionAuthorityEpoch(created.capsule.id))!,
+    authorityGuard: "synthetic-reviewed-guard",
+    baseInstallConfigId: config.id,
+    baseInstallConfigDigest: await stableJsonDigest(config),
+    sourceSnapshotId: "snap_module_secret",
+    derivedTargetDigest: `sha256:${"0".repeat(64)}`,
+  };
+  const provisional = {
+    ...config, id: targetId, name: "reviewed-successor",
+    sourceSelector: { url: "https://example.com/acme/repo.git", path: "infra" },
+    internal: { ...config.internal!, reAdoption: receipt },
+  } as InstallConfig;
+  const successor: InstallConfig = {
+    ...provisional,
+    internal: {
+      ...provisional.internal!,
+      reAdoption: {
+        ...provisional.internal!.reAdoption!,
+        derivedTargetDigest: await installConfigSuccessorDigest(provisional),
+      },
+    },
+  };
+  const successorService = new CapsulesService({
+    store, moduleSecretMaterial: material,
+    appOwnership: { async getOwnership(capsuleId) {
+      return store.getCapsuleOwnership(capsuleId);
+    } },
+  });
+  const authority = {
+    workspaceId: "ws_1", managementState: "active" as const,
+    managementEpoch: management!.managementEpoch,
+  };
+  expect((await store.getSource("src_1"))?.ownerCapsuleId).toBe(created.capsule.id);
+  expect(await authorizedModuleSecretSuccessor(store, successor)).toBe(true);
+  expect(await successorService.createInstallConfigIfAbsent(successor, authority)).toBe(true);
+  expect(await successorService.createInstallConfigIfAbsent(successor, authority)).toBe(false);
+  await expect(successorService.createInstallConfigIfAbsent({
+    ...successor, id: "cfg_wrong_secret_successor", moduleSecretNames: ["other"],
+  }, authority)).rejects.toMatchObject({ code: "failed_precondition" });
+});
+
+test("module secret profile refuses missing, extra, overlapping, or unreviewed values", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const material: ModuleSecretMaterial = {
+    async prepare() { throw new Error("unreviewed profile reached secret preparation"); },
+    async describe() { throw new Error("unused"); },
+    async describeForDestroy() { throw new Error("unused"); },
+    async open() { throw new Error("unused"); },
+    async retire() { throw new Error("unused"); },
+    async retireDestroyed() { throw new Error("unused"); },
+  };
+  const { service } = build(store, undefined, undefined, material);
+  await seedWorkspaceAndSource(store);
+  const config = initialInstallConfig("cfg_untrusted_profile", {
+    moduleSecretNames: ["token"],
+  });
+  const base: CreateCapsuleInitialAuthorityRequest = {
+    workspaceId: "ws_1", capsuleId: "cap_untrusted_profile",
+    providerBindingSetId: "pbind_untrusted_profile", name: "untrusted-profile",
+    environment: "production", sourceId: "src_1", installingPrincipalId: "user_1",
+    installConfig: config, providerBindings: [],
+  };
+  for (const values of [undefined, {}, { token: "synthetic-value-123", extra: "another-value" }]) {
+    await expect(service.createCapsuleInitialAuthority({ ...base, moduleSecretValues: values }))
+      .rejects.toMatchObject({ code: "invalid_argument" });
+  }
+  await expect(service.createCapsuleInitialAuthority({
+    ...base, moduleSecretValues: { token: "synthetic-value-123" },
+  })).rejects.toMatchObject({ code: "failed_precondition" });
+  await expect(service.createCapsuleInitialAuthority({
+    ...base,
+    installConfig: { ...config, variableMapping: { token: "ordinary" } },
+    moduleSecretValues: { token: "synthetic-value-123" },
+  })).rejects.toMatchObject({ code: "invalid_argument" });
+  await expect(service.createCapsuleInitialAuthority({
+    ...base,
+    installConfig: { ...config, moduleSecretNames: ["__proto__"] },
+    moduleSecretValues: { token: "synthetic-value-123" },
+  })).rejects.toMatchObject({ code: "invalid_argument" });
+  await expect(service.createCapsuleInitialAuthority({
+    ...base, installConfig: initialInstallConfig("cfg_no_profile"),
+    moduleSecretValues: { token: "synthetic-value-123" },
+  })).rejects.toMatchObject({ code: "invalid_argument" });
+  await expect(service.createCapsuleInitialAuthority({
+    ...base, installConfig: { ...config, moduleSecretNames: undefined },
+  })).rejects.toMatchObject({ code: "invalid_argument" });
+  await expect(service.putInstallConfig(config)).rejects.toMatchObject({ code: "failed_precondition" });
+  await expect(service.createInstallConfigIfAbsent(config)).rejects.toMatchObject({ code: "failed_precondition" });
+  expect(await store.getCapsule(base.capsuleId)).toBeUndefined();
+  expect(await store.getSecretBlob(moduleSecretOwnerRef(base.capsuleId))).toBeUndefined();
+});
+
+test("owner re-entry adds an immutable secret generation only with the Capsule rebind", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  await seedWorkspaceAndSource(store);
+  const material = createModuleSecretMaterial({
+    store,
+    crypto: new PartitionedSecretBoundaryCrypto({
+      globalPassphrase: crypto.randomUUID() + crypto.randomUUID(),
+    }),
+  });
+  const service = new CapsulesService({
+    store, moduleSecretMaterial: material,
+    appOwnership: { async getOwnership(id) {
+      return store.getCapsuleOwnership(id);
+    } },
+  });
+  const capsule = await createInitialCapsule(service, {
+    capsuleId: "cap_reentry", providerBindingSetId: "pbind_reentry",
+    installConfig: initialInstallConfig("cfg_reentry", { modulePath: "." }),
+  });
+  const digest = `sha256:${"b".repeat(64)}`;
+  await store.putSourceSnapshot({
+    id: "snap_reentry", origin: "git", workspaceId: "ws_1", sourceId: "src_1",
+    url: "https://example.com/acme/repo.git", ref: "release",
+    resolvedCommit: "b".repeat(40), path: "infra",
+    archiveRef: "archive_reentry", archiveDigest: digest,
+    archiveSizeBytes: 1, fetchedByRunId: "run_sync_reentry", fetchedAt: NOW,
+    repositoryManifest: { status: "present", digest, document: {
+      apiVersion: "takosumi.com/v1", kind: "Repository",
+      install: { modules: { infra: { inputs: [{
+        name: "token", source: { kind: "user" }, type: "string",
+        secret: true, required: true,
+      }] } } },
+    } },
+  } as SourceSnapshot);
+  await store.putCapsuleCompatibilityReport({
+    id: "report_reentry", sourceId: "src_1", sourceSnapshotId: "snap_reentry",
+    modulePath: ".", level: "ready", findings: [], providerPackages: [],
+    rootProviderRequirements: [], resources: [], dataSources: [], provisioners: [],
+    rootModuleVariables: ["token"], rootModuleVariableDeclarations: [{
+      name: "token", type: "string", hasDefault: false,
+      sensitive: true, ephemeral: true,
+    }], createdAt: NOW,
+  } as CapsuleCompatibilityReport);
+  const base = (await store.getInstallConfig(capsule.installConfigId))!;
+  const owner = store.getCapsuleOwnership(capsule.id)!;
+  const management = (await store.getWorkspaceManagement(capsule.workspaceId))!;
+  const baseDigest = await stableJsonDigest(base);
+  const requestHash = `sha256:${"c".repeat(64)}`;
+  const targetId = await reAdoptionTargetInstallConfigId({
+    scopeRef: capsule.workspaceId, capsuleId: capsule.id,
+    actorSubject: owner.ownerAccountId, idempotencyKeyHash: requestHash,
+  });
+  const receipt = {
+    capsuleId: capsule.id, actorSubject: owner.ownerAccountId,
+    reason: "explicit owner re-entry", idempotencyKeyHash: requestHash,
+    requestDigest: requestHash, previousInstallConfigId: base.id,
+    previousInstallConfigDigest: baseDigest,
+    previousCapsuleStatus: capsule.status,
+    previousStateGeneration: capsule.currentStateGeneration,
+    previousExecutionAuthorityEpoch: (await store.getCapsuleExecutionAuthorityEpoch(capsule.id))!,
+    previousOwnerAccountId: owner.ownerAccountId,
+    previousOwnershipEpoch: owner.ownershipEpoch,
+    previousManagementEpoch: owner.managementEpoch,
+    authorityGuard: `sha256:${"d".repeat(64)}`,
+    baseInstallConfigId: base.id, baseInstallConfigDigest: baseDigest,
+    sourceSnapshotId: "snap_reentry", derivedTargetDigest: `sha256:${"0".repeat(64)}`,
+  };
+  const draft = {
+    ...base, id: targetId, name: "reentry-reviewed",
+    sourceSelector: { url: "https://example.com/acme/repo.git", path: "infra" },
+    moduleSecretNames: ["token"], moduleSecretGeneration: targetId,
+    internal: {
+      reason: "per_install_overrides" as const,
+      sourceSnapshotId: "snap_reentry", repositoryInstallUxDigest: digest,
+      reAdoption: receipt,
+    },
+  } satisfies InstallConfig;
+  const target: InstallConfig = {
+    ...draft,
+    internal: {
+      ...draft.internal,
+      reAdoption: {
+        ...receipt, derivedTargetDigest: await installConfigSuccessorDigest(draft),
+      },
+    },
+  };
+  const authority = {
+    workspaceId: capsule.workspaceId, managementState: "active" as const,
+    managementEpoch: management.managementEpoch,
+  };
+  expect(await service.canReuseModuleSecretForOwner(capsule.id, owner.ownerAccountId)).toBe(false);
+  expect(await service.createInstallConfigIfAbsent(target, authority)).toBe(true);
+  expect(await store.getSecretBlob(moduleSecretOwnerRef(capsule.id, targetId))).toBeUndefined();
+  const values = { token: crypto.randomUUID() };
+  const rebindRequest = {
+    capsuleId: capsule.id, targetInstallConfigId: target.id,
+    expectedWorkspaceManagementAuthority: authority,
+    expected: {
+      installConfigId: base.id, installConfigDigest: baseDigest,
+      currentStateGeneration: capsule.currentStateGeneration,
+      currentStateVersionId: capsule.currentStateVersionId,
+      status: capsule.status,
+      executionAuthorityEpoch: receipt.previousExecutionAuthorityEpoch,
+    },
+    actorSubject: owner.ownerAccountId, reason: receipt.reason,
+    requestDigest: receipt.requestDigest, moduleSecretValues: values,
+  } as const;
+  expect((await service.rebindInstallConfig(rebindRequest)).replayed).toBe(false);
+  const blob = await store.getSecretBlob(moduleSecretOwnerRef(capsule.id, targetId));
+  expect(blob).toBeDefined();
+  expect(JSON.stringify(blob)).not.toContain(values.token);
+  expect(JSON.stringify(await store.getInstallConfig(target.id))).not.toContain(values.token);
+  expect(await service.canReuseModuleSecretForOwner(capsule.id, owner.ownerAccountId)).toBe(true);
+  expect((await service.rebindInstallConfig(rebindRequest)).replayed).toBe(true);
+  await expect(service.rebindInstallConfig({
+    ...rebindRequest, moduleSecretValues: { token: crypto.randomUUID() },
+  })).rejects.toMatchObject({ code: "failed_precondition" });
+  expect(await store.getSecretBlob(moduleSecretOwnerRef(capsule.id, targetId))).toEqual(blob);
+
+  const transferred = {
+    ...owner, ownerAccountId: "user_2",
+    ownershipEpoch: owner.ownershipEpoch + 1,
+    managementEpoch: owner.managementEpoch + 1,
+  };
+  expect(store.setCapsuleOwnership(transferred, false, owner.ownershipEpoch)).toBe(true);
+  expect(await service.canReuseModuleSecretForOwner(capsule.id, "user_2")).toBe(false);
+  await expect(service.rebindInstallConfig(rebindRequest)).rejects.toMatchObject({
+    code: "failed_precondition",
+  });
+  const currentCapsule = (await store.getCapsule(capsule.id))!;
+  const currentConfig = (await store.getInstallConfig(target.id))!;
+  const currentDigest = await stableJsonDigest(currentConfig);
+  const secondHash = `sha256:${"e".repeat(64)}`;
+  const secondId = await reAdoptionTargetInstallConfigId({
+    scopeRef: capsule.workspaceId, capsuleId: capsule.id,
+    actorSubject: "user_2", idempotencyKeyHash: secondHash,
+  });
+  const secondReceipt = {
+    ...receipt,
+    actorSubject: "user_2", idempotencyKeyHash: secondHash,
+    requestDigest: secondHash,
+    previousInstallConfigId: target.id,
+    previousInstallConfigDigest: currentDigest,
+    previousCapsuleStatus: currentCapsule.status,
+    previousStateGeneration: currentCapsule.currentStateGeneration,
+    previousExecutionAuthorityEpoch:
+      (await store.getCapsuleExecutionAuthorityEpoch(capsule.id))!,
+    previousOwnerAccountId: "user_2",
+    previousOwnershipEpoch: transferred.ownershipEpoch,
+    previousManagementEpoch: transferred.managementEpoch,
+    baseInstallConfigId: target.id,
+    baseInstallConfigDigest: currentDigest,
+    derivedTargetDigest: `sha256:${"0".repeat(64)}`,
+  };
+  const secondDraft = {
+    ...target, id: secondId, moduleSecretGeneration: secondId,
+    internal: { ...target.internal!, reAdoption: secondReceipt },
+  } satisfies InstallConfig;
+  const secondTarget: InstallConfig = {
+    ...secondDraft,
+    internal: {
+      ...secondDraft.internal,
+      reAdoption: {
+        ...secondReceipt,
+        derivedTargetDigest: await installConfigSuccessorDigest(secondDraft),
+      },
+    },
+  };
+  expect(await service.createInstallConfigIfAbsent(secondTarget, authority)).toBe(true);
+  const secondValues = { token: crypto.randomUUID() };
+  expect((await service.rebindInstallConfig({
+    capsuleId: capsule.id, targetInstallConfigId: secondId,
+    expectedWorkspaceManagementAuthority: authority,
+    expected: {
+      installConfigId: target.id, installConfigDigest: currentDigest,
+      currentStateGeneration: currentCapsule.currentStateGeneration,
+      currentStateVersionId: currentCapsule.currentStateVersionId,
+      status: currentCapsule.status,
+      executionAuthorityEpoch: secondReceipt.previousExecutionAuthorityEpoch,
+    },
+    actorSubject: "user_2", reason: secondReceipt.reason,
+    requestDigest: secondReceipt.requestDigest,
+    moduleSecretValues: secondValues,
+  })).replayed).toBe(false);
+  expect(await service.canReuseModuleSecretForOwner(capsule.id, "user_2")).toBe(true);
+  expect(await store.getSecretBlob(moduleSecretOwnerRef(capsule.id, target.id))).toEqual(blob);
+  expect(await store.getSecretBlob(moduleSecretOwnerRef(capsule.id, secondId))).toBeDefined();
 });

@@ -3,7 +3,7 @@ import { installConfigSourceCoordinateMatches, normalizeInstallConfigSourceUrl }
 import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
 import { capsuleInstallConfigReAdoptionAuthoritySnapshot, readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import { matchesCurrentRevision, revisionTargetIdentity } from "./install-config-re-adoption-context.ts";
-import { sameGitName } from "./revision-plans.ts";
+import { sameGitName } from "./git-source-identity.ts";
 import { evaluateSourceUrl } from "../../../../core/domains/sources/url-policy.ts";
 import type { AppAccess, AppRole } from "takosumi-contract/app-access";
 /**
@@ -522,6 +522,12 @@ export async function readCapsuleAppView(
   });
   return {
     ...overview.view,
+    ...(viewerRole === "owner" && applied && capsule.status !== "destroyed" &&
+        installConfig.value?.id === capsule.installConfigId &&
+        installConfig.value.workspaceId === capsule.workspaceId &&
+        installConfig.value.moduleSecretNames?.length
+      ? { hasModuleSecrets: true as const }
+      : {}),
     ...(signInRecovery ? { signInRecovery } : {}),
     ...(configuredModulePath ? { configuredModulePath } : {}),
     links: { uses: overview.view.links.uses.map(enrich), usedBy: overview.view.links.usedBy.map(enrich) },

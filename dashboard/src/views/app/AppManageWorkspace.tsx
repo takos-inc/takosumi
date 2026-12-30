@@ -182,7 +182,7 @@ function reAdoptionRevisionFromError(cause: unknown, capsuleId: string, sourceId
     nextAction?: unknown;
     revisionPlan?: {
       id?: unknown; operation?: unknown; capsuleId?: unknown; sourceId?: unknown; sourceSnapshotId?: unknown;
-      compatibilityReportId?: unknown; phase?: unknown; revision?: { targetRef?: unknown };
+      compatibilityReportId?: unknown; phase?: unknown; diagnostic?: { code?: unknown }; revision?: { targetRef?: unknown };
     };
   };
   const plan = body.revisionPlan;
@@ -191,6 +191,11 @@ function reAdoptionRevisionFromError(cause: unknown, capsuleId: string, sourceId
     typeof plan.revision?.targetRef !== "string" || !plan.revision.targetRef) return undefined;
   if (cause.code === "revision_already_current" &&
     (typeof plan.compatibilityReportId !== "string" || !plan.compatibilityReportId)) return undefined;
+  if (cause.code === "revision_protected_input_required") {
+    return cause.status === 409 && plan.diagnostic?.code === "revision_protected_input_required" &&
+      body.nextAction === "none" && plan.phase === "failed" ? plan.id : undefined;
+  }
+  if (cause.code === "revision_protected_input_changed") return undefined;
   return plan.phase === "failed" || (cause.code === "re_adoption_target_changed" && body.nextAction === "review_run")
     ? plan.id : undefined;
 }
@@ -1087,6 +1092,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   const rollbackAttemptKeys = new Map<string, string>();
   let reviewScopeEpoch = 0;
   const [reAdoptionRevisionId, setReAdoptionRevisionId] = createSignal<string>();
+  const [reAdoptionProtectedInputRevisionId, setReAdoptionProtectedInputRevisionId] = createSignal<string>();
   const [autoUpdateBusy, setAutoUpdateBusy] = createSignal(false);
   const [autoUpdateError, setAutoUpdateError] = createSignal<string>();
   const [autoUpdateReadPending, setAutoUpdateReadPending] = createSignal<boolean>();
@@ -1201,6 +1207,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         setInitialRetryInProgress(undefined);
         setReservedReviewCheck(undefined);
         setReAdoptionRevisionId(undefined);
+        setReAdoptionProtectedInputRevisionId(undefined);
         setPendingRevision(undefined);
         setRevisionReadback(undefined);
         setStarting(undefined);
@@ -1245,6 +1252,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       readonly seamless?: true;
       readonly replaceReview?: { readonly previous: ActiveReview; readonly hold: () => ReturnType<typeof holdUninstallReview> | undefined };
       readonly submittedRemoval?: () => ReturnType<typeof trackSubmittedUninstallReview> | undefined;
+      readonly privateInput?: boolean;
     } = {},
   ) => {
     const busy = options.replaceReview ? starting() !== undefined || review() !== options.replaceReview.previous : reviewBusy();
@@ -1294,6 +1302,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         ...(options.restartable === false ? {} : { restart: () => create(isCurrent) }),
       });
       if (purpose === "update") setReAdoptionRevisionId(undefined);
+      if (purpose === "update") setReAdoptionProtectedInputRevisionId(undefined);
       queueMicrotask(() => {
         const reviewEl = typeof document !== "undefined" ? document.getElementById("app-review") : null;
         reviewEl?.scrollIntoView({ block: "nearest", behavior: "instant" });
@@ -1302,6 +1311,16 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     } catch (cause) {
       if (cause instanceof AppExecutionReviewCancelled) return;
       if (isCurrent()) {
+        if (purpose === "update" && cause instanceof ControlApiError && cause.code === "revision_protected_input_required") {
+          const target = reAdoptionRevisionFromError(cause, forCapsule, capsule()?.sourceId);
+          if (target) {
+            setReAdoptionRevisionId(target);
+            setReAdoptionProtectedInputRevisionId(target);
+            setSectionError(undefined);
+            setNotice(undefined);
+            return;
+          }
+        }
         const preparing = cause instanceof ControlApiError && cause.name === "RevisionPlanPreparingError" &&
           cause.code === "revision_plan_preparing"
           ? cause.details as { readonly revisionPlanId?: unknown; readonly capsuleId?: unknown } | undefined
@@ -1342,7 +1361,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         if (isRevisionAlreadyCurrent(cause)) {
           setNotice({ section, key: "controlError.revisionAlreadyCurrent" });
         } else {
-          const message = uninstallConnectionRefused ? t("app.uninstall.connectionUnavailable")
+          const message = options.privateInput ? t("app.reAdoption.secretChangeFailed")
+            : uninstallConnectionRefused ? t("app.uninstall.connectionUnavailable")
             : reviewTimedOut ? t("app.review.notStarted")
             : chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message;
           const revisionTimeoutRunId = purpose === "update" && cause instanceof ControlApiError &&
@@ -3168,10 +3188,13 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       {target => <Suspense fallback={sectionLoading("version")}><AppReAdoptionInputs
                         capsuleId={capsuleId()}
                         revisionPlanId={target()}
+                        autoReadProtectedInput={reAdoptionProtectedInputRevisionId() === target()}
                         principalId={props.principalId}
                         busy={reviewBusy() || versionChangeBusy(view())}
                         currentExecutionConsent={currentRevisionExecutionConsent}
-                        onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}
+                        onReview={(create, privateInput) => startReview("version", "update", create, {
+                          restartable: false, target: "re_adoption", ...(privateInput ? { privateInput: true } : {}),
+                        })}
                         onChanged={() => void Promise.allSettled([refetchContext(), refetchApp()])}
                       /></Suspense>}
                     </Show>
@@ -3242,6 +3265,21 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       review={reviewPanel("settings")}
                     />
                   </Suspense>
+                </Show>
+                <Show when={isOwner() && view().hasModuleSecrets === true}>
+                  <AppReAdoptionInputs
+                    capsuleId={capsuleId()}
+                    target="current"
+                    principalId={props.principalId}
+                    busy={reviewBusy() || versionChangeBusy(view())}
+                    currentExecutionConsent={currentRevisionExecutionConsent}
+                    onReview={(create, privateInput) => startReview("version", "update", create, {
+                      restartable: false,
+                      target: "module-secret-rotation",
+                      ...(privateInput ? { privateInput: true } : {}),
+                    })}
+                    onChanged={() => void Promise.allSettled([refetchContext(), refetchApp()])}
+                  />
                 </Show>
               </AppSection>
             </Show>

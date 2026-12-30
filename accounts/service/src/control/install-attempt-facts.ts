@@ -31,9 +31,10 @@ import type {
   InstallConfig,
 } from "takosumi-contract/install-configs";
 import type { ProviderBinding, ProviderBindingSet } from "takosumi-contract/connections";
-import type {
-  CapsuleCompatibilityReport,
-  CapsuleRootModuleVariableDeclaration,
+import {
+  type CapsuleCompatibilityReport,
+  type CapsuleRootModuleVariableDeclaration,
+  rootVariableRequiresProtection,
 } from "takosumi-contract/capsules";
 import { isWorkspaceBindableOperatorConnection } from "takosumi-contract/connections";
 import {
@@ -138,6 +139,8 @@ export function attemptInputFacts(input: {
   readonly installConfig: InstallConfig;
   readonly baseConfig: InstallConfig;
   readonly repositoryManifest: boolean;
+  /** Exact names proven safe for the initial authority's transient secret port. */
+  readonly moduleSecretNames?: readonly string[];
 }): AttemptInputFactsResult {
   const runtimeBindings = input.installConfig.runtimeBindingMaterialization;
   const needsRuntimeInputs = Boolean(
@@ -169,10 +172,20 @@ export function attemptInputFacts(input: {
         ? entry.defaultValue.source
         : undefined;
       if (entry.secret === true) {
-        // Install-time secret values have no host materialization boundary
-        // yet; the compiler rejects them. A required one makes the attempt
-        // impossible, an optional one is simply not offered.
+        // Only an exact required manifest/HCL secret can use the create-only
+        // transient authority. Optional and unsupported secrets stay hidden.
         if (entry.required === true && entry.defaultValue === undefined) {
+          if (input.moduleSecretNames?.includes(entry.name)) {
+            variables.push({
+              name: entry.name,
+              type: "string",
+              required: true,
+              sensitive: true,
+              label: entry.label,
+              ...(entry.helper ? { description: entry.helper } : {}),
+            });
+            continue;
+          }
           return {
             ok: false,
             code: "repository_install_ux_secret_materialization_required",
@@ -206,16 +219,28 @@ export function attemptInputFacts(input: {
     const declarations: readonly CapsuleRootModuleVariableDeclaration[] =
       input.report.rootModuleVariableDeclarations ?? [];
     const hostMapped = input.baseConfig.variableMapping;
-    variables = declarations
+    const userDeclarations = declarations.filter((declaration) =>
+      !Object.prototype.hasOwnProperty.call(hostMapped, declaration.name)
+    );
+    if (userDeclarations.some((declaration) =>
+      !declaration.hasDefault &&
+      rootVariableRequiresProtection(declaration)
+    )) {
+      return {
+        ok: false,
+        code: "generic_opentofu_sensitive_variable_unsupported",
+        message: "This app requires a setting that cannot be safely stored during a generic install.",
+      };
+    }
+    variables = userDeclarations
       .filter((declaration) =>
-        !Object.prototype.hasOwnProperty.call(hostMapped, declaration.name)
+        !rootVariableRequiresProtection(declaration)
       )
       .map((declaration) => ({
         name: declaration.name,
         type: declaration.type,
         required: !declaration.hasDefault,
-        // HCL `sensitive` cannot be proven statically: every generic value
-        // is write-only, exactly as the public InstallConfig projection.
+        // The UI is write-only even for values proven non-sensitive.
         sensitive: true,
       }));
   }
