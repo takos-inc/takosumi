@@ -70,6 +70,14 @@ async function showAppOverview(page: Page): Promise<void> {
   await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
 }
 
+// Let section navigation finish before the test replaces the document.
+// Verify the overview's Home link is usable without following it.
+async function returnBeforeReload(page: Page): Promise<void> {
+  await showAppOverview(page);
+  await expect(page).toHaveURL(url => !url.hash);
+  await page.getByTestId("app-home-back").click({ trial: true });
+}
+
 async function openAppPane(page: Page, section: AppPane): Promise<void> {
   await ensureAppOverviewRowVisible(page, section);
   await appOverviewRow(page, section).click();
@@ -3668,10 +3676,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       // authority to start a billable update without a fresh review.
       await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeEnabled();
       await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeChecked();
+      // Load the next state once. A second immediate reload cancels the
+      // previous document's modules before the app can even mount.
       operatorMode = false;
-      await page.reload({ waitUntil: "domcontentloaded" });
-
-      // A newer version: reviewed in place, applied only by Update.
       stale = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-section", "version");
@@ -3930,7 +3937,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       // A problem appears in ONE calm consumer banner directly with its primary CTA,
       // and technical logs stay inside a subtle collapsed disclosure.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       failedLatest = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "needs_attention");
@@ -6916,7 +6923,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       connectionRemoved = false;
 
       // An update in progress is followed in place; nothing is applied from here.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       scene = "updating";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "updating");
@@ -6934,7 +6941,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-version")).toBeVisible();
       await expect(app.getByTestId("app-version").getByTestId("app-update")).toHaveCount(0);
       await expect(problems.getByTestId("app-review")).toContainText("Applying");
-      await showAppOverview(page);
+      await returnBeforeReload(page);
 
       // A policy block names its structured reasons on the card and in history;
       // Review opens the blocked plan in place.
@@ -6972,7 +6979,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       // A first install waiting for review shows its review in place; only
       // the explicit click would apply it.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       scene = "installing";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "installing");
@@ -7075,7 +7082,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-settings").getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
 
       // An uninstalled app offers to install it again from its repository.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       scene = "uninstalled";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "uninstalled");

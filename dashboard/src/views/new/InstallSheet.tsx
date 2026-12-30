@@ -1215,9 +1215,14 @@ export function InstallScreen(props: {
   const hostOriginScope = createMemo(() => {
     const current = plan();
     if (!current) return;
+    const requirements = rows();
+    const reviewed = summary()?.connections ?? [];
+    // The Cloudflare URL comes from the selected connection's settings.
+    // Only skip the separate Host lookup when every provider is Cloudflare.
+    if (installDestination([...requirements, ...reviewed].map(row => row.provider)) === "cloudflare") return;
     const ids = [...new Set([
-      ...rows().flatMap((row) => row.candidates.map((candidate) => candidate.id)),
-      ...(summary()?.connections.map((connection) => connection.connectionId) ?? []),
+      ...requirements.flatMap((row) => row.candidates.map((candidate) => candidate.id)),
+      ...reviewed.map((connection) => connection.connectionId),
     ])].sort();
     return ids.length ? JSON.stringify([current.id, current.generation, current.createdBy,
       current.workspaceId, ids]) : undefined;
