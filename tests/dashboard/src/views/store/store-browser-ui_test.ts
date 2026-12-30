@@ -284,6 +284,8 @@ describe("StoreBrowser install UI", () => {
 
   test("keeps search local instead of making the reserved TCS search route a dependency", () => {
     expect(storeBrowserSource).toContain("filterTcsItems(");
+    expect(storeBrowserSource).toContain('sort() === "recommended" ? rankStoreMatches(matches, searchInput()) : matches');
+    expect(storeBrowserSource).toContain("return sortTcsItems(items, sort(), props.locale);");
     expect(storeBrowserSource).not.toContain("setActiveQuery");
     expect(storeBrowserSource).not.toContain("q: activeQuery");
     expect(storeBrowserSource).not.toContain("search the whole store");
@@ -642,10 +644,13 @@ describe("StoreBrowser install UI", () => {
     expect(standaloneConfigureBlock).toContain("setSelected(null);");
 
     // "Configure a source" focuses storeServerUrl input once Display Options mounts and clears pending flag when closed.
-    expect(storeBrowserSource).toContain("const [focusServerInputPending, setFocusServerInputPending] = createSignal(false);");
-    expect(storeBrowserSource).toContain("if (!optionsOpen()) {\n      setFocusServerInputPending(false);\n      return;\n    }");
+    expect(storeBrowserSource).toContain('createSignal<"new" | "failed">()');
+    expect(storeBrowserSource).toContain("if (!optionsOpen()) {\n      setPendingSourceFocus(undefined);\n      return;\n    }");
     expect(storeBrowserSource).toContain('panel.querySelector<HTMLInputElement>(\'input[name="storeServerUrl"]\')');
-    expect(storeBrowserSource).toContain("setFocusServerInputPending(true);");
+    expect(storeBrowserSource).toContain('setPendingSourceFocus("new");');
+    expect(storeBrowserSource).toContain('setPendingSourceFocus("failed");');
+    expect(storeBrowserSource).toContain('panel.querySelector<HTMLElement>("[data-failed-store]")');
+    expect(storeDisplayOptionsSource).toContain("data-failed-store={!st().isDefault && !st().pending && !st().ok");
 
     // Shelf h2 heading is visually larger than h3 card title (0.95rem).
     const shelfHeadingCss = storeBrowserCss.slice(

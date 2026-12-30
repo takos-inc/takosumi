@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   rankStoreListings,
+  rankStoreMatches,
   retainSpotlightSelection,
   scoreStoreListing,
   selectAlgorithmicSpotlight,
@@ -164,6 +165,48 @@ describe("store algorithmic ranking and spotlight", () => {
     const first = rankStoreListings([c, b, a], { locale: "en", nowMs: NOW, useServerOrder: false });
     const second = rankStoreListings([a, c, b], { locale: "en", nowMs: NOW, useServerOrder: false });
     expect(first.map((item) => item.id)).toEqual(second.map((item) => item.id));
+  });
+
+  test("recommended search puts exact localized app names and canonical slugs before publisher matches", () => {
+    const publisherMatch = makeListing("publisher/other", {
+      publisher: { handle: "takos", displayName: "Takos" },
+      updatedAt: "2026-12-10T11:59:00.000Z",
+    });
+    const prefixMatch = makeListing("publisher/takos-tools", {
+      suggestedName: "takos-tools",
+      name: { ja: "Takos Tools", en: "Takos Tools" },
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+    const exactName = makeListing("publisher/exact-app", {
+      suggestedName: "exact-app",
+      name: { ja: "Ｔａｋｏｓ", en: "Takos" },
+      updatedAt: "2026-11-01T00:00:00.000Z",
+    });
+    const exactSlug = makeListing("publisher/takos", {
+      suggestedName: "another-label",
+      name: { ja: "別の表示名", en: "Another display name" },
+    });
+    const exactJapaneseName = makeListing("publisher/jp-app", {
+      suggestedName: "jp-app",
+      name: { ja: "たこす", en: "Unrelated English name" },
+    });
+    const shortName = makeListing("publisher/t", {
+      name: { ja: "た", en: "T" }, source: { url: "https://example.test", path: "deploy/takos" },
+    });
+    const catalog = [publisherMatch, shortName, prefixMatch, exactName, exactSlug, exactJapaneseName];
+    const rank = (query: string) => rankStoreMatches(catalog, query).map((item) => item.id);
+    expect(rankStoreMatches(catalog, "  ")).toBe(catalog);
+    expect(rank("Takos")).toEqual([
+      exactName.id, exactSlug.id, prefixMatch.id, publisherMatch.id, shortName.id, exactJapaneseName.id,
+    ]);
+    expect(rank("PUBLISHER/TAKOS")[0]).toBe(exactSlug.id);
+    expect(rank(" Takos   tools ")[0]).toBe(prefixMatch.id);
+
+    expect(rank("Takos").slice(0, 2).sort()).toEqual(["publisher/exact-app", "publisher/takos"]);
+    expect(rank("ＴＡＫＯＳ").slice(0, 2).sort()).toEqual(["publisher/exact-app", "publisher/takos"]);
+    expect(rank("Takos tools")[0]).toBe("publisher/takos-tools");
+    expect(rank("tools")[0]).toBe("publisher/takos-tools");
+    expect(rank("たこす")[0]).toBe("publisher/jp-app");
   });
 
   test("activates Spotlight only when at least 6 ready listings exist", () => {

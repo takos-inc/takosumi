@@ -65,7 +65,7 @@ import {
 } from "takosumi-contract";
 import { appPageHref } from "../../lib/app-url.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
-import { rankStoreListings, retainSpotlightSelection, selectAlgorithmicSpotlight } from "./store-ranking.ts";
+import { rankStoreListings, rankStoreMatches, retainSpotlightSelection, selectAlgorithmicSpotlight } from "./store-ranking.ts";
 import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { installActivityLabel, installActivityMatchesSource, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
@@ -115,10 +115,11 @@ const STR = {
     en: "Partial results: apps from {stores} could not be loaded.",
   },
   additionalOutage: {
-    ja: "追加したストア「{stores}」に接続できません。ほかのストアのアプリを表示しています。",
-    en: "Additional store unavailable ({stores}). You can still browse other stores.",
+    ja: "このブラウザに追加した「{stores}」に接続できません。",
+    en: "Additional store unavailable ({stores}).",
   },
   additionalStore: { ja: "追加したストア", en: "Additional store" },
+  manageSavedStores: { ja: "ストア設定", en: "Review saved stores" },
   retry: { ja: "再試行", en: "Retry" },
   reload: { ja: "再読み込み", en: "Reload" },
   offline: {
@@ -561,27 +562,36 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const pageFailureId = createUniqueId();
   let optionsTriggerEl: HTMLButtonElement | undefined;
   let optionsPanelEl: HTMLDivElement | undefined;
-  const [focusServerInputPending, setFocusServerInputPending] = createSignal(false);
+  let sourceNoticeTrigger: HTMLButtonElement | undefined;
+  const [pendingSourceFocus, setPendingSourceFocus] = createSignal<"new" | "failed">();
+  const closeOptions = () => {
+    setOptionsOpen(false);
+    const trigger = sourceNoticeTrigger?.isConnected ? sourceNoticeTrigger : optionsTriggerEl;
+    sourceNoticeTrigger = undefined;
+    trigger?.focus();
+  };
   createEffect(() => {
     if (!optionsOpen()) {
-      setFocusServerInputPending(false);
+      setPendingSourceFocus(undefined);
       return;
     }
-    if (!focusServerInputPending() || !optionsPanelEl) return;
+    if (!pendingSourceFocus() || !optionsPanelEl) return;
     const panel = optionsPanelEl;
     const tryFocus = (): boolean => {
-      const input = panel.querySelector<HTMLInputElement>('input[name="storeServerUrl"]');
-      if (!input || !input.isConnected || panel.hidden) return false;
-      input.focus();
-      setFocusServerInputPending(false);
+      const target = pendingSourceFocus() === "failed"
+        ? panel.querySelector<HTMLElement>("[data-failed-store]") ?? panel.querySelector<HTMLElement>("[data-store-heading]")
+        : panel.querySelector<HTMLInputElement>('input[name="storeServerUrl"]');
+      if (!target?.isConnected || panel.hidden) return false;
+      target.focus();
+      setPendingSourceFocus(undefined);
       return true;
     };
     let observer: MutationObserver | undefined;
     let stopInteraction: (() => void) | undefined;
     const frame = requestAnimationFrame(() => {
-      if (disposed || !focusServerInputPending() || !optionsOpen()) return;
+      if (disposed || !pendingSourceFocus() || !optionsOpen()) return;
       if (tryFocus()) return;
-      stopInteraction = onListInteraction(() => setFocusServerInputPending(false));
+      stopInteraction = onListInteraction(() => setPendingSourceFocus(undefined));
       if (typeof MutationObserver !== "undefined") {
         observer = new MutationObserver(() => {
           if (tryFocus()) {
@@ -732,9 +742,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   // Search is deliberately local. Store discovery only needs the canonical
   // paginated listings interface; an optional server-side search route must
   // never become an availability dependency for adding an app by Git URL.
-  const displayed = createMemo(() =>
-    filterTcsItems(storeScopedItems(), searchInput()),
-  );
+  const displayed = createMemo(() => {
+    const matches = filterTcsItems(storeScopedItems(), searchInput());
+    return sort() === "recommended" ? rankStoreMatches(matches, searchInput()) : matches;
+  });
   const [inventoryGraceDone, setInventoryGraceDone] = createSignal(false);
   createEffect(() => {
     if (inventoryGraceDone()) return;
@@ -1340,7 +1351,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             onPointerEnter={preloadDisplayOptions}
             onFocus={preloadDisplayOptions}
             onTouchStart={preloadDisplayOptions}
-            onClick={() => setOptionsOpen((open) => !open)}
+            onClick={() => {
+              sourceNoticeTrigger = undefined;
+              setOptionsOpen((open) => !open);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape" && !isImeComposing(e) && optionsOpen()) {
                 e.preventDefault();
@@ -1423,8 +1437,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           if (e.key === "Escape" && !isImeComposing(e) && optionsOpen()) {
             e.preventDefault();
             e.stopPropagation();
-            setOptionsOpen(false);
-            optionsTriggerEl?.focus();
+            closeOptions();
           }
         }}
       >
@@ -1505,8 +1518,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                       type="button"
                       class="tcs-btn tcs-sm tcs-quiet"
                       onClick={() => {
-                        setOptionsOpen(false);
-                        optionsTriggerEl?.focus();
+                        closeOptions();
                       }}
                     >
                       {s("close", props.locale)}
@@ -1554,6 +1566,23 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       <Show when={partialOutage()}>
         <p class="tcs-partial tcs-source-outage" data-testid="store-partial-results">
           <span>{outageMessage()}</span>
+          <Show when={showSourceControls() && health().failed.some(item => !item.isDefault)}>
+            <button
+              type="button"
+              class="tcs-btn tcs-sm tcs-outage-settings"
+              aria-controls={displayOptionsId}
+              aria-expanded={optionsOpen()}
+              onPointerEnter={preloadDisplayOptions}
+              onFocus={preloadDisplayOptions}
+              onClick={event => {
+                sourceNoticeTrigger = event.currentTarget;
+                setOptionsOpen(true);
+                setPendingSourceFocus("failed");
+              }}
+            >
+              {s("manageSavedStores", props.locale)}
+            </button>
+          </Show>
           <button
             type="button"
             ref={catalogRetry}
@@ -1589,7 +1618,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                             onClick={() => {
                               batch(() => {
                                 setOptionsOpen(true);
-                                setFocusServerInputPending(true);
+                                setPendingSourceFocus("new");
                               });
                             }}
                           >

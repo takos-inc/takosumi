@@ -68,6 +68,30 @@ function effectiveServerRank(
   return undefined;
 }
 
+function normalizedSearchText(value: string): string {
+  return value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
+}
+
+/** Only partition the matching results. Preserve recommendation order within
+ * each group without rescoring the whole catalogue on every keystroke. */
+export function rankStoreMatches<T extends TcsListing>(matches: T[], query: string): T[] {
+  const term = normalizedSearchText(query);
+  if (!term || matches.length < 2) return matches;
+  const exact: T[] = [];
+  const prefix: T[] = [];
+  const contains: T[] = [];
+  const other: T[] = [];
+  for (const app of matches) {
+    const slug = app.id.slice(app.id.lastIndexOf("/") + 1);
+    const names = [app.name.ja, app.name.en, app.suggestedName, slug].map(normalizedSearchText);
+    if (names.includes(term) || normalizedSearchText(app.id) === term) exact.push(app);
+    else if (names.some(name => name.startsWith(term))) prefix.push(app);
+    else if (names.some(name => name.includes(term))) contains.push(app);
+    else other.push(app);
+  }
+  return exact.concat(prefix, contains, other);
+}
+
 /**
  * Pure deterministic score computed strictly from real listing metadata and
  * server-supplied recommendation order.

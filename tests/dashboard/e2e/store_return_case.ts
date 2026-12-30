@@ -1479,6 +1479,47 @@ export function registerStoreReturnCases(mode: string): void {
       expect(fixture.listReads.get("alpha")).toBe(1);
     });
 
+    test("exact app name comes first in Store search unless a sort is selected", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const fixture = await storeFixture(page, origin, ({ alpha }) => {
+        Object.assign(alpha[0]!, {
+          publisher: { handle: "orbit", displayName: "Orbit" },
+          updatedAt: "2026-06-03T00:00:00.000Z",
+        });
+        Object.assign(alpha[1]!, {
+          name: { ja: "オービットツール", en: "Orbit Tools" },
+          updatedAt: "2026-06-02T00:00:00.000Z",
+        });
+        Object.assign(alpha[2]!, {
+          name: { ja: "オービット", en: "Orbit" },
+          updatedAt: "2026-06-01T00:00:00.000Z",
+        });
+      });
+      await page.addInitScript((store) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+      }, origin + "/tcs-fixture/alpha");
+      await page.setViewportSize({ width: 854, height: 552 });
+      await page.goto("/new");
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      await search.fill(" ＯＲＢＩＴ ");
+      const buttons = page.locator("[data-tcs-listing-id] .tcs-card-open");
+      await expect(buttons).toHaveCount(3);
+      await expect(buttons.first()).toHaveAccessibleName("Orbit");
+      await expect(buttons.nth(1)).toHaveAccessibleName("Orbit Tools");
+      await expect(buttons.last()).toHaveAccessibleName("Needle alpha app 01");
+      await page.getByRole("button", { name: "Display options" }).click();
+      const sort = page.locator('select[name="storeSort"]');
+      await sort.selectOption("updated");
+      await expect(buttons.first()).toHaveAccessibleName("Needle alpha app 01");
+      await sort.selectOption("recommended");
+      await expect(buttons.first()).toHaveAccessibleName("Orbit");
+      await search.fill("オービット");
+      await expect(buttons).toHaveCount(2);
+      await expect(buttons.first()).toHaveAccessibleName("Orbit");
+      expect(fixture.detailReads()).toBe(0);
+    });
+
     test("a Store outage keeps the working result on Back and retries only the unavailable catalogue", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       const fixture = await storeFixture(page, origin);
@@ -1500,6 +1541,20 @@ export function registerStoreReturnCases(mode: string): void {
       await expect(notice).toContainText("Additional store unavailable");
       await expect(notice).toContainText(new URL(origin).host);
       await expect(notice).not.toContainText("/tcs-fixture/");
+      await page.setViewportSize({ width: 390, height: 844 });
+      const saved = notice.getByRole("button", { name: "Review saved stores" });
+      await saved.click();
+      const affected = page.locator("[data-failed-store]");
+      await expect(affected).toHaveCount(1);
+      await expect(affected).toContainText("/tcs-fixture/beta");
+      await expect(affected).toBeFocused();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(saved).toBeFocused();
+      await expect(saved).toHaveAttribute("aria-expanded", "false");
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem("tcs.stores") ?? "[]")))
+        .toEqual([origin + "/tcs-fixture/alpha", origin + "/tcs-fixture/beta"]);
+      await page.setViewportSize({ width: 1440, height: 900 });
       const target = page.getByRole("button", { name: "Needle alpha app 01", exact: true });
       await target.click();
       await expect.poll(fixture.detailReads).toBe(1);
