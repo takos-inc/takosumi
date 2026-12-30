@@ -4152,10 +4152,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const f = await detailFixture(page, base, false, false, "not_applicable", { takenNames: [fixtureAttemptName(1)] });
       await page.goto(sourceUrl);
       const sheet = await openInstallSheet(page);
-      await expandDetails(page, "install-customization");
+      // A name conflict reveals both disclosures when the sheet arrives.
+      // Clicking a summary during that transition can close it again.
       const name = sheet.getByTestId("install-app-name");
+      await expect(name).toBeVisible();
+      await expect(name).toBeEditable();
       await expect(name).toHaveValue(fixtureAttemptName(1));
-      await expect(sheet).toContainText("This app name is already in use.");
+      await expect(sheet.getByText("This app name is already in use.", { exact: true })).toBeVisible();
       await expect(page.getByTestId("install-apply-reason")).toHaveText("Check what you entered");
       await name.fill("Not A Valid Name");
       await expect(sheet).toContainText("Use lowercase letters");
