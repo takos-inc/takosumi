@@ -147,20 +147,75 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
     expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
   });
 
-  test("completes PKCE login -> callback -> verified __Host- session -> logout without env.HOSTED", async () => {
+  const browserLogin = {
+    accept: "application/vnd.takosumi.hosted-browser-login+json",
+    "sec-fetch-site": "same-origin",
+  };
+
+  test("only the dashboard fetch negotiates a JSON login destination after admission", async () => {
+    const login = PROD_ORIGIN + "/auth/oidc/login?return=%2Faccount";
+    let starts = 0;
+    const env = baseEnv({
+      HOSTED_OIDC_LOGIN_IP_RATE_LIMITER: {
+        limit: async () => ({ success: ++starts === 1 }),
+      },
+    });
+    const start = () => handleSharedAuthRouteRequest(new Request(login, { headers: browserLogin }), env);
+    const first = await start();
+    expect(first?.status).toBe(200);
+    expect(first?.headers.get("location")).toBeNull();
+    expect(first?.headers.get("cache-control")).toBe("no-store");
+    expect(first?.headers.getSetCookie()).toHaveLength(1);
+    expect(first?.headers.getSetCookie()[0]).toContain("HttpOnly; Secure; SameSite=Lax");
+    expect(Object.keys(await first!.json())).toEqual(["location"]);
+    const limited = await start();
+    expect(limited?.status).toBe(429);
+    expect(limited?.headers.getSetCookie()).toHaveLength(0);
+    expect(limited?.headers.has("location")).toBe(false);
+    expect(starts).toBe(2);
+    for (const init of [
+      { headers: { accept: browserLogin.accept } },
+      { headers: { ...browserLogin, accept: "application/json" } },
+      { headers: { ...browserLogin, "sec-fetch-site": "cross-site" } },
+      { headers: { ...browserLogin, origin: "https://other.example" } },
+      { headers: { ...browserLogin, "sec-fetch-mode": "navigate" } },
+      { headers: browserLogin, method: "HEAD" },
+    ]) {
+      const document = await handleSharedAuthRouteRequest(new Request(login, init), baseEnv());
+      expect(document?.status).toBe(302);
+      expect(document?.headers.get("location")?.startsWith(PROD_ISSUER + "/oauth/authorize?")).toBe(true);
+      expect(document?.headers.get("cache-control")).toBe("no-store");
+      expect(document?.body).toBeNull();
+    }
+  });
+
+  test.each(["document", "dashboard"])("completes %s PKCE login -> callback -> verified __Host- session -> logout without env.HOSTED", async (client) => {
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
     const { privateKey, publicJwk } = await generateSigningKeyPair("kid-1");
     const config = resolveExternalOidcConfig(baseEnv());
 
-    // 1. Login redirect mints PKCE S256 challenge + encrypted tx cookie
+    // Both representations use the same cookie, callback and PKCE verifier.
+    const fromDashboard = client === "dashboard";
+    const returnTo = fromDashboard
+      ? "/new?git=https%3A%2F%2Fexample.org%2Fapp.git&path=deploy%2Ftofu"
+      : "/apps/hello";
     const loginRes = (await handleExternalOidcRoute(
-      new Request(`${PROD_ORIGIN}/auth/oidc/login?return=%2Fapps%2Fhello`),
+      new Request(`${PROD_ORIGIN}/auth/oidc/login?return=${encodeURIComponent(returnTo)}`, {
+        headers: fromDashboard ? { ...browserLogin, origin: PROD_ORIGIN } : {},
+      }),
       config,
       { now: () => nowMs },
     ))!;
-    expect(loginRes.status).toBe(302);
-    const authorizeUrl = new URL(loginRes.headers.get("location")!);
+    expect(loginRes.status).toBe(fromDashboard ? 200 : 302);
+    expect(loginRes.headers.get("cache-control")).toBe("no-store");
+    if (fromDashboard) {
+      expect(loginRes.headers.get("content-type")).toContain("application/json");
+      expect(loginRes.headers.has("location")).toBe(false);
+    }
+    const authorizeUrl = new URL(fromDashboard
+      ? (await loginRes.json()).location
+      : loginRes.headers.get("location")!);
     expect(authorizeUrl.origin).toBe(PROD_ISSUER);
     expect(authorizeUrl.pathname).toBe("/oauth/authorize");
     expect(authorizeUrl.searchParams.get("client_id")).toBe(PROD_CLIENT_ID);
@@ -217,7 +272,7 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       { fetchImpl, now: () => nowMs },
     ))!;
     expect(callbackRes.status).toBe(302);
-    expect(callbackRes.headers.get("location")).toBe(`${PROD_ORIGIN}/apps/hello`);
+    expect(callbackRes.headers.get("location")).toBe(PROD_ORIGIN + returnTo);
     expect(seenAuthHeader).toBe(`Basic ${btoa(`${encodeURIComponent(PROD_CLIENT_ID)}:${encodeURIComponent(CLIENT_SECRET)}`)}`);
     const sessionCookie = extractCookie(callbackRes, EXTERNAL_OIDC_SESSION_COOKIE)!;
     expect(sessionCookie).toBeTruthy();

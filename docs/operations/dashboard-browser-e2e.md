@@ -113,6 +113,31 @@ The same two values may be supplied explicitly for operator tooling with
 `--base-url <http(s)-url>` and `--worker-version-id <lowercase-uuid>` (or
 `--expected-worker-version-id`) on the direct runner command.
 
+Shared staging uses an external OIDC issuer. To check a signed-out install,
+supply the exact app and issuer Worker Versions to this separate profile.
+
+```bash
+TAKOSUMI_E2E_BASE_URL=https://app-staging.takosumi.com \
+TAKOSUMI_E2E_EXPECTED_WORKER_VERSION_ID="<app-worker-uuid>" \
+TAKOSUMI_E2E_SHARED_AUTH_ISSUER_ORIGIN=https://auth-staging.takos.jp \
+TAKOSUMI_E2E_EXPECTED_ISSUER_VERSION_ID="<issuer-worker-uuid>" \
+bun scripts/run-dashboard-browser-e2e.ts shared-staging-signed-out
+```
+
+The runner selects one fixed case and accepts no Playwright arguments. It
+requires the two exact staging origins and immutable Version UUIDs, and uses
+fresh cookie-free request contexts. It fetches only allowlisted app documents,
+the signed-out dashboard session and issuer discovery/JWKS. A fresh Chromium
+page loads the real install link. It permits only the required app GETs and
+intercepts the issuer authorization navigation with a local response. Edge
+telemetry is fulfilled locally. Redirects, writes, an unexpected sign-in page,
+wrong destinations or Version headers, unexpected login JSON, OAuth
+client/callback/scope/PKCE changes, or a changed install return path fail the
+case. It checks that the SPA starts exactly one JSON login from the canonical
+`/new` path with the source intact, but never contacts the issuer authorization
+endpoint. There is no sign-in submission or install. The authenticated return
+journey has its own checks below.
+
 The shared-account install-return profile is a separately selected staging
 journey. It requires the staging app URL, external storage state, both
 expected Worker Version UUIDs, the shared issuer origin, expected canonical

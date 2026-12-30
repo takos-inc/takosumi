@@ -8,10 +8,11 @@ import {
 
 const selectedMode = process.argv[2] ?? "";
 const installReturnProfile = selectedMode === "shared-auth-install-return";
-const mode = installReturnProfile ? "live" : selectedMode;
+const sharedStagingSignedOut = selectedMode === "shared-staging-signed-out";
+const mode = installReturnProfile ? "live" : sharedStagingSignedOut ? "public-live" : selectedMode;
 if (mode !== "portable" && mode !== "live" && mode !== "public-live") {
   throw new Error(
-    "usage: bun scripts/run-dashboard-browser-e2e.ts <portable|live|public-live> [-- --playwright-args] | shared-auth-install-return",
+    "usage: bun scripts/run-dashboard-browser-e2e.ts <portable|live|public-live> [-- --playwright-args] | shared-auth-install-return | shared-staging-signed-out",
   );
 }
 
@@ -20,8 +21,8 @@ const spec = `tests/dashboard/e2e/${dashboardBrowserSpec(mode, selectedMode)}`;
 const config = "tests/dashboard/e2e/playwright.config.ts";
 const extraArgs = process.argv.slice(3);
 if (extraArgs[0] === "--") extraArgs.shift();
-if (installReturnProfile && extraArgs.length > 0) {
-  throw new Error("shared-auth-install-return uses a fixed single-test selection and accepts no Playwright arguments");
+if ((installReturnProfile || sharedStagingSignedOut) && extraArgs.length > 0) {
+  throw new Error(`${selectedMode} uses a fixed single-test selection and accepts no Playwright arguments`);
 }
 
 /** Allow the read-only public profile to be run without shell env mutation. */
@@ -148,6 +149,18 @@ if (mode === "portable") {
     validateExpectedWorkerVersionId(
       process.env.TAKOSUMI_E2E_EXPECTED_WORKER_VERSION_ID!.trim(),
     );
+  if (sharedStagingSignedOut) {
+    const issuer = process.env.TAKOSUMI_E2E_SHARED_AUTH_ISSUER_ORIGIN?.trim();
+    const issuerVersion = process.env.TAKOSUMI_E2E_EXPECTED_ISSUER_VERSION_ID?.trim();
+    if (!issuer || !issuerVersion) {
+      throw new Error("shared-staging-signed-out requires TAKOSUMI_E2E_SHARED_AUTH_ISSUER_ORIGIN and TAKOSUMI_E2E_EXPECTED_ISSUER_VERSION_ID");
+    }
+    if (baseUrl.href !== "https://app-staging.takosumi.com/" || issuer !== "https://auth-staging.takos.jp") {
+      throw new Error("shared-staging-signed-out requires the exact staging app and issuer origins");
+    }
+    process.env.TAKOSUMI_E2E_EXPECTED_ISSUER_VERSION_ID =
+      validateExpectedWorkerVersionId(issuerVersion, "TAKOSUMI_E2E_EXPECTED_ISSUER_VERSION_ID");
+  }
 }
 
 const child = Bun.spawn(
@@ -158,8 +171,10 @@ const child = Bun.spawn(
     spec,
     `--config=${config}`,
     `--project=${mode}`,
-    ...(installReturnProfile
-      ? ["--grep", "a new RP login from existing issuer SSO returns the exact install context"]
+    ...(installReturnProfile || sharedStagingSignedOut
+      ? ["--grep", installReturnProfile
+          ? "a new RP login from existing issuer SSO returns the exact install context"
+          : "shared staging signed-out public OIDC handoff"]
       : extraArgs),
   ],
   {
@@ -170,6 +185,7 @@ const child = Bun.spawn(
       TAKOSUMI_E2E_INSTALL_RETURN_PROFILE: installReturnProfile
         ? "shared-auth-install-return"
         : "",
+      TAKOSUMI_E2E_SHARED_STAGING_SIGNED_OUT_PROFILE: sharedStagingSignedOut ? "1" : "",
     },
     stdin: "inherit",
     stdout: "inherit",

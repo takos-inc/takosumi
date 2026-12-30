@@ -46,6 +46,7 @@ import { registerSharedSignInCases } from "./shared_sign_in_case.ts";
 import { registerPasswordAuthCases } from "./password_auth_case.ts";
 import { registerInstallPublicUrlCases } from "./install_public_url_case.ts";
 import { registerWebBillingCase } from "./web_billing_case.ts";
+import { registerSharedStagingSignedOutCase } from "./shared_staging_signed_out_case.ts";
 
 type Expectations = {
   readonly appName: string;
@@ -71,6 +72,7 @@ registerSharedSignInCases(mode);
 registerPasswordAuthCases(mode);
 registerInstallPublicUrlCases(mode);
 registerWebBillingCase(mode);
+registerSharedStagingSignedOutCase(mode);
 
 const expectedWorkerVersionId =
   mode === "live" || mode === "public-live"

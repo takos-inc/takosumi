@@ -248,10 +248,25 @@ export async function handleExternalOidcRoute(
       authorize.searchParams.set("ui_locales", "ja");
     }
     const headers = new Headers({
-      location: authorize.href,
       "cache-control": "no-store",
+      vary: "Accept, Sec-Fetch-Site, Sec-Fetch-Mode, Origin",
     });
     headers.append("set-cookie", formatSetCookie(EXTERNAL_OIDC_TX_COOKIE, sealedTx, Math.floor(TX_TTL_MS / 1000)));
+    // The dashboard holds a Web Lock and fetches with redirect: "error".
+    // A redirect here makes it start a second transaction via /sign-in.
+    // Negotiate only the response format. The client never gets the verifier.
+    const origin = request.headers.get("origin");
+    if (
+      request.method === "GET" && url.origin === config.origin &&
+      request.headers.get("accept") === "application/vnd.takosumi.hosted-browser-login+json" &&
+      request.headers.get("sec-fetch-site") === "same-origin" &&
+      request.headers.get("sec-fetch-mode") !== "navigate" &&
+      (origin === null || origin === config.origin)
+    ) {
+      headers.set("x-content-type-options", "nosniff");
+      return Response.json({ location: authorize.href }, { headers });
+    }
+    headers.set("location", authorize.href);
     return new Response(null, { status: 302, headers });
   }
 
