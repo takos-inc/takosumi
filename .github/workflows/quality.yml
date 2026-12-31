@@ -44,9 +44,9 @@ jobs:
           tofu_version: 1.12.5
           tofu_wrapper: false
 
-      # The Runner only accepts an executable at its installed path.
-      - name: Install OpenTofu where the Runner looks for it
-        run: sudo install -m 0755 "$(command -v tofu)" /usr/local/bin/tofu
+      # The Runner only accepts a system path that other users cannot write.
+      - name: Install OpenTofu where the Runner trusts it
+        run: sudo install -m 0755 "$(command -v tofu)" /usr/bin/tofu
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -102,9 +102,9 @@ jobs:
           tofu_version: 1.12.5
           tofu_wrapper: false
 
-      # The Runner only accepts an executable at its installed path.
-      - name: Install OpenTofu where the Runner looks for it
-        run: sudo install -m 0755 "$(command -v tofu)" /usr/local/bin/tofu
+      # The Runner only accepts a system path that other users cannot write.
+      - name: Install OpenTofu where the Runner trusts it
+        run: sudo install -m 0755 "$(command -v tofu)" /usr/bin/tofu
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -125,6 +125,8 @@ jobs:
         timeout-minutes: 35
         env:
           TAKOSUMI_TEST_SHARD: ${{ matrix.shard }}/6
+          # Private-custody tests refuse a directory that other users can write.
+          TMPDIR: ${{ runner.temp }}
           TAKOSUMI_TEST_TIMINGS_OUTPUT: ${{ runner.temp }}/takosumi-test-timings/timings.json
         run: |
           umask 077
