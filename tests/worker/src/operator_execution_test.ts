@@ -368,6 +368,10 @@ test("superseded app revisions confer no automatic creation authority in either 
     ["takos-office", "8bf5d493cbc3eb327b79011c73e18a32ac10181d"],
     ["takos-drop", "87537c66bcf4335b3f79f6d06a3507294e2e87be"],
     ["takos-notes", "0e4f8b33aeed6faf07511533ba1f98ccd6d05f4a"],
+    ["takos", "85bf5020bbaf5199d1bbc2fb1925d6525ae2e092"],
+    ["takos-storage", "8f7b84dcc379512d00dd09cb2957f4551fbabed0"],
+    ["takos-office", "bf73ca2b459e3b8d22a6c805a2a302915b4f3f0b"],
+    ["takos-git", "14d290c4823b027fa0eac8e9c807aadfc3782e19"],
   ] as const;
   for (const [repo, ref] of prior) {
     const source = { url: `https://github.com/takos-inc/${repo}`, ref, path: ".", modulePath: "deploy/takoform-edge-v2" };
@@ -392,6 +396,14 @@ test("stable modules are unique and bound to their own Host, immutable revision 
     expect(reviewedStoreCreation("staging", production, source)).toBeUndefined();
     expect(reviewedStoreCreation("production", endpoint, source)).toBeUndefined();
     expect(reviewedStoreCreation("production", production, { ...source, ref: release.tag })).toBeUndefined();
+    if (release.listing === "tako/takos-git") {
+      expect(review?.declaredResources?.edge_container).toBe(1);
+      expect(review?.declaredResources?.edge_custom_domain).toBe(1);
+      expect(review?.maxAdditions).toBe(6);
+      expect(review?.allowedResources.map(item => item.type)).toEqual([
+        "random_bytes", "edge_object_bucket", "edge_sqlite_database", "edge_worker", "edge_cron_trigger",
+      ]);
+    } else expect(review?.declaredResources).toBeUndefined();
   }
   for (const release of stagingInstallReleases) {
     const approved = reviewedStoreCreation("staging", endpoint, {
@@ -401,14 +413,7 @@ test("stable modules are unique and bound to their own Host, immutable revision 
     expect(approved?.maxAdditions).toBe(release.maxAdditions);
     expect(approved?.allowedResources.map(item => item.type)).toEqual(release.resources);
     expect(approved?.installerMcp).toEqual(await installerMcpFor(release.listing));
-    if (release.listing === "tako/takos-git") {
-      expect(approved?.declaredResources?.edge_container).toBe(1);
-      expect(approved?.declaredResources?.edge_custom_domain).toBe(1);
-      expect(approved?.maxAdditions).toBe(6);
-      expect(approved?.allowedResources.map(item => item.type)).toEqual([
-        "random_bytes", "edge_object_bucket", "edge_sqlite_database", "edge_worker", "edge_cron_trigger",
-      ]);
-    } else expect(approved?.declaredResources).toBeUndefined();
+    expect(approved?.declaredResources).toBeUndefined();
     expect(reviewedStoreCreation("production", production, {
       url: release.git, ref: release.commit, path: ".", modulePath: release.path,
     })).toBeUndefined();

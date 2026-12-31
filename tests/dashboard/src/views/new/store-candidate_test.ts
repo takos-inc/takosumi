@@ -6,40 +6,18 @@ const origin = "https://app-staging.takosumi.com";
 const base = "https://store-staging.takosumi.com";
 const config = platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_CANDIDATES;
 const path = "deploy/takoform-edge-v2";
-const git = "https://github.com/takos-inc/takos";
-const listing = { base, listingId: "tako/takos" };
+const git = "https://github.com/takos-inc/yurucommu";
+const listing = { base, listingId: "tako/yurucommu" };
 
 test("only the reviewed staging modules offer their immutable Edge v2 candidates", () => {
   const approved = [
-    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "85bf5020bbaf5199d1bbc2fb1925d6525ae2e092"],
-    ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "8f7b84dcc379512d00dd09cb2957f4551fbabed0"],
-    ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "bf73ca2b459e3b8d22a6c805a2a302915b4f3f0b"],
     ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "86677da7ec6ea96d13fe8905e1834c1735ceb0ff"],
     ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
-    ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "14d290c4823b027fa0eac8e9c807aadfc3782e19"],
-    ["tako/takos-drop", "https://github.com/takos-inc/takos-drop", "deploy/takoform-edge-v2", "b431e3a86fe650e8e8c75f22b6c703b70343f63e"],
-    ["tako/takos-notes", "https://github.com/takos-inc/takos-notes", "deploy/takoform-edge-v2", "f82d3686dc0fc952dbc197f01a9436d1b01f520c"],
-    ["tako/graphiql", "https://github.com/takos-inc/graphiql", "deploy/takoform-edge-v2", "7977e7443939f8c2f9fcec6037f8959a04c96aa4"],
-    ["tako/json-crack", "https://github.com/takos-inc/jsoncrack.com", "deploy/takoform-edge-v2", "4117884e98758d3cf5c258e2e8cc8ab2ee34f181"],
-    ["tako/cyberchef", "https://github.com/takos-inc/cyberchef", "deploy/takoform-edge-v2", "7d633ec042500df2e569e9b3aae459e9c287fb84"],
-    ["tako/keeweb", "https://github.com/takos-inc/keeweb", "deploy/takoform-edge-v2", "c20644fd4cdf14ab9a46b76159ef7fd16de7836b"],
-    ["tako/mermaid-live-editor", "https://github.com/takos-inc/mermaid-live-editor", "deploy/takoform-edge-v2", "34558d01694bea1f8604ed9c88db995f9f61818d"],
-    ["tako/netron", "https://github.com/takos-inc/netron", "deploy/takoform-edge-v2", "857906ae1e2aa0cc08b5675614fa63557e41f71e"],
-    ["tako/nomnoml", "https://github.com/takos-inc/nomnoml", "deploy/takoform-edge-v2", "8e452e3e3155e2ec2892d9a53d2dbe394a94f9f2"],
-    ["tako/oklch-studio", "https://github.com/takos-inc/oklch-studio", "deploy/takoform-edge-v2", "f5470be4c6e945fa9a4bfaa1ad241c9f157a8ef5"],
-    ["tako/pdfjs", "https://github.com/takos-inc/pdfjs", "deploy/takoform-edge-v2", "021f5124b0cb28fe3d65ed441ea2cb88f8f9d938"],
-    ["tako/regex-vis", "https://github.com/takos-inc/regex-vis", "deploy/takoform-edge-v2", "3c8b2d72b0fc91de4c16fbeea5de91e584c9dea2"],
-    ["tako/svgomg", "https://github.com/takos-inc/svgomg", "deploy/takoform-edge-v2", "dd04aa03a1d2856432db0b896431b03a97d18992"],
-    ["tako/swagger-editor", "https://github.com/takos-inc/swagger-editor", "deploy/takoform-edge-v2", "17b7beec1fcbc311ecd6972fe26c28c79b893e4e"],
-    ["tako/vega-editor", "https://github.com/takos-inc/vega-editor", "deploy/takoform-edge-v2", "93e0228d44f1f1763b49aadd3ec33e9ee2afe03f"],
-    ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "005492eaf5670716357d2330549dad9413c1f09c"],
-    ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "87affd48b6df6c11332e2bbb97803877b0494138"],
-    ["tako/edge-starter", "https://github.com/takos-inc/takosumi-store", "examples/edge-starter", "a5e643479775ab54378c6f2960d72c0279cd0740"],
   ] as const;
   expect(JSON.parse(config!).candidates).toHaveLength(approved.length);
   for (const [listingId, repository, root, commit] of approved) {
     expect(storeCandidate(config, origin, { base, listingId }, repository, root, ".")).toEqual({
-      commit, installerMcp: ["tako/takos-storage", "tako/takos-git", "tako/takos-drop", "tako/takos-notes"].includes(listingId),
+      commit, installerMcp: false,
     });
     expect(storeCandidate(config, origin, { base, listingId }, repository, "deploy/takoform-edge-v1", ".")).toBeUndefined();
   }
@@ -49,8 +27,8 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
 test("a different server, listing, origin, repository, root or module cannot select the candidate", () => {
   expect(storeCandidate(config, "https://app.takosumi.com", listing, git, path, ".")).toBeUndefined();
   expect(storeCandidate(config, origin, { ...listing, base: base + ".example" }, git, path, ".")).toBeUndefined();
-  expect(storeCandidate(config, origin, { base, listingId: "tako/takos-storage" }, git, path, ".")).toBeUndefined();
-  expect(storeCandidate(config, origin, listing, git + "-storage", path, ".")).toBeUndefined();
+  expect(storeCandidate(config, origin, { base, listingId: "tako/yurumeet" }, git, path, ".")).toBeUndefined();
+  expect(storeCandidate(config, origin, listing, git + "-core", path, ".")).toBeUndefined();
   expect(storeCandidate(config, origin, listing, git, "deploy/takoform", ".")).toBeUndefined();
   expect(storeCandidate(config, origin, listing, git, path, "other")).toBeUndefined();
   expect(storeCandidate(config, origin, undefined, git, path, ".")).toBeUndefined();
@@ -85,6 +63,26 @@ test("installer MCP consent is offered only by one exact trusted candidate or re
     "https://github.com/takos-inc/beepbox", path, "."] as const;
   expect(storeRelease(JSON.stringify({ ...release, candidates: [{ ...stable, installerMcp: true }] }),
     ...stableArgs)?.installerMcp).toBe(true);
+});
+
+test("published releases with their own resources, repository or path are offered as stable", () => {
+  const releases = platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_RELEASES;
+  for (const [listingId, repository, root, tag, commit, installerMcp] of [
+    ["tako/takos", "takos", path, "v0.12.10", "968ea69272afadca4fc36b4a3e3800b3bfa03f1b", false],
+    ["tako/takos-storage", "takos-storage", path, "v0.3.5", "a3c2155feb8c0acf888acc6f2ce45fc2f64faf6a", true],
+    ["tako/takos-office", "takos-office", path, "v0.3.5", "32a262dca715aa5a56b36bc3cb05df7e6b86d5ec", false],
+    ["tako/takos-git", "takos-git", path, "v0.6.2", "926a9ed4cf832b3f55e3376596589d165be75bad", true],
+    ["tako/takos-drop", "takos-drop", path, "v0.3.1", "b431e3a86fe650e8e8c75f22b6c703b70343f63e", true],
+    ["tako/takos-notes", "takos-notes", path, "v0.3.1", "f82d3686dc0fc952dbc197f01a9436d1b01f520c", true],
+    ["tako/vyline", "vyline", path, "v2.2.1", "87affd48b6df6c11332e2bbb97803877b0494138", false],
+    ["tako/json-crack", "jsoncrack.com", path, "v2.0.1", "4117884e98758d3cf5c258e2e8cc8ab2ee34f181", false],
+    ["tako/edge-starter", "takosumi-store", "examples/edge-starter", "v0.2.1", "a5e643479775ab54378c6f2960d72c0279cd0740", false],
+  ] as const) {
+    const url = `https://github.com/takos-inc/${repository}`;
+    expect(storeRelease(releases, origin, { base, listingId }, url, root, ".")).toEqual({ tag, commit, installerMcp });
+    expect(storeCandidate(config, origin, { base, listingId }, url, root, ".")).toBeUndefined();
+  }
+  expect(JSON.parse(releases!).candidates).toHaveLength(43);
 });
 
 test("stable reviews pin tags and commits only in their own Store and dashboard", () => {
