@@ -539,6 +539,16 @@ const ROWS: readonly Row[] = [
     action: "cancel_uninstall",
     problems: ["uninstall_blocked"],
   })),
+  {
+    name: "a new removal plan after a removal that was refused before it started",
+    facts: facts({
+      capsule: { ...APPLIED, status: "error" },
+      latestRun: run({ type: "destroy_plan", status: "waiting_approval" }),
+    }),
+    state: "uninstalling",
+    action: "review",
+    problems: [],
+  },
   // two-stage uninstall: teardown
   {
     name: "teardown running",

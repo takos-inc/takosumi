@@ -533,6 +533,12 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
     }
   }
 
+  // A refused removal sent nothing, so the Capsule is in error without being
+  // "destroying". Its new removal plan still waits for review, not for repair.
+  if (applied && capsule.status === "error" && review && isRemovalType(review.type)) {
+    return status("uninstalling", "review", connectionProblems(facts.connectionIssues));
+  }
+
   if (capsule.status === "disabled") return status("stopped", "none");
 
   const preparing = facts.revisionPreparing;
