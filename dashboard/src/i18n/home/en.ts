@@ -43,6 +43,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "apps.manageAria": "Manage {name}",
   "apps.unfinished.title": "Unfinished installations",
   "apps.unfinished.find": "Find unfinished installations",
+  "apps.unfinished.incomplete": "Some installations couldn't be checked. This list may be incomplete. Retry to check again.",
   "apps.unfinished.empty": "No unfinished installations need your review.",
   "apps.unfinished.failed": "Failed",
   "apps.unfinished.paused": "Paused",

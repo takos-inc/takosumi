@@ -42,6 +42,7 @@ export const jaHome = {
   "apps.manageAria": "{name} を管理",
   "apps.unfinished.title": "途中のインストール",
   "apps.unfinished.find": "途中のインストールを探す",
+  "apps.unfinished.incomplete": "一部のインストールを確認できませんでした。一覧は不完全な可能性があります。再試行してください。",
   "apps.unfinished.empty": "再開待ちのインストールはありません。",
   "apps.unfinished.failed": "失敗",
   "apps.unfinished.paused": "一時停止中",

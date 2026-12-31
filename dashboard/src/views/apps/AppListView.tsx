@@ -382,6 +382,7 @@ function Inner(props: { readonly subject: string }) {
   const [recoveryRows, setRecoveryRows] = createSignal<readonly UnfinishedInstall[]>();
   const [recoveryLoading, setRecoveryLoading] = createSignal(false);
   const [recoveryFailed, setRecoveryFailed] = createSignal(false);
+  const [recoveryIncomplete, setRecoveryIncomplete] = createSignal(false);
   const [recoveryReturnHandled, setRecoveryReturnHandled] = createSignal(false);
   let recoverySection: HTMLElement | undefined;
   let recoveryRead = 0;
@@ -396,11 +397,18 @@ function Inner(props: { readonly subject: string }) {
     const workspaceId = currentWorkspaceId();
     const isCurrent = () => !controller.signal.aborted && recoveryRead === read &&
       session() && workspaceId === currentWorkspaceId() && managing();
+    // Never keep rows from a prior session, Workspace or retry on screen while
+    // their current authority is being checked again.
+    setRecoveryRows(undefined);
     setRecoveryFailed(false);
+    setRecoveryIncomplete(false);
     setRecoveryLoading(true);
     try {
-      const rows = await readUnfinishedInstalls(props.subject, controller.signal, isCurrent);
-      if (isCurrent()) setRecoveryRows(rows);
+      const result = await readUnfinishedInstalls(props.subject, controller.signal, isCurrent);
+      if (isCurrent()) {
+        setRecoveryRows(result.rows);
+        setRecoveryIncomplete(result.incomplete);
+      }
     } catch {
       if (isCurrent()) setRecoveryFailed(true);
     } finally {
@@ -430,6 +438,7 @@ function Inner(props: { readonly subject: string }) {
     setRecoveryRows(undefined);
     setRecoveryLoading(false);
     setRecoveryFailed(false);
+    setRecoveryIncomplete(false);
     if (browse) browse.memory.homeRecovery = undefined;
   };
   createEffect(on(managing, (active) => {
@@ -696,17 +705,18 @@ function Inner(props: { readonly subject: string }) {
             <Show when={managing()}>
               <section ref={recoverySection} class="av-recoveries" data-testid="home-unfinished-installs" aria-label={t("apps.unfinished.title")}>
                 <div class="av-recovery-heading">
-                  <Show when={recoveryRows() || recoveryFailed()}>
+                  <Show when={recoveryRows() || recoveryFailed() || recoveryIncomplete()}>
                     <h2 class="av-start-title">{t("apps.unfinished.title")}</h2>
                   </Show>
                   <Button type="button" variant="secondary" size="sm" busy={recoveryLoading()} onClick={findRecoveries}>
-                    {t(recoveryFailed() ? "common.retry" : recoveryRows() ? "common.refresh" : "apps.unfinished.find")}
+                    {t(recoveryFailed() || recoveryIncomplete() ? "common.retry" : recoveryRows() ? "common.refresh" : "apps.unfinished.find")}
                   </Button>
                 </div>
                 <Show when={recoveryLoading()}><p role="status">{t("common.loading")}</p></Show>
                 <Show when={recoveryFailed()}><p role="alert">{t("common.fetchFailedGeneric")}</p></Show>
+                <Show when={recoveryIncomplete()}><p role="status">{t("apps.unfinished.incomplete")}</p></Show>
                 <Show when={!recoveryLoading() && !recoveryFailed() ? recoveryRows() : undefined}>
-                  {(rows) => <Show when={rows().length > 0} fallback={<p role="status">{t("apps.unfinished.empty")}</p>}>
+                  {(rows) => <Show when={rows().length > 0} fallback={recoveryIncomplete() ? undefined : <p role="status">{t("apps.unfinished.empty")}</p>}>
                     <ul>
                       <For each={rows()}>{(row) => <li>
                         <span><bdi>{row.name}</bdi> · {t(row.kind === "attempt"

@@ -424,6 +424,71 @@ export function registerHomeSearchCases(mode: string): void {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     });
 
+    test("Manage keeps checked waiting installs visible when one old failed detail read is temporarily unavailable", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const attempt = (id: string, name: string, phase: string) => ({
+        installPlan: { id, createdBy: "sub_portable_e2e", mode: "attempt", operation: "install", phase,
+          capsule: { name } },
+        userAction: phase === "failed"
+          ? { kind: "retry", restart: true, code: "source_sync_failed" }
+          : { kind: "provide_inputs" },
+      });
+      const failed = attempt("gip_0000000000000001", "Old failed setup", "failed");
+      const waiting = attempt("gip_0000000000000002", "Prepared Cloudflare Worker", "awaiting_input");
+      const exactReads: string[] = [];
+      const writes: string[] = [];
+      let failedDetailReads = 0;
+      let expiredSession = false;
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/")) {
+          writes.push(request.method());
+        }
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("includeFailed") === "1", route => expiredSession
+          ? route.fulfill({ status: 401, json: { error: "unauthorized" } })
+          : route.fulfill({ json: { includeFailed: true, installPlans: [failed, waiting] } }));
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        exactReads.push(id);
+        if (id === failed.installPlan.id && failedDetailReads++ === 0) {
+          return route.fulfill({ status: 503, json: { error: { code: "temporary_unavailable" } } });
+        }
+        const item = id === failed.installPlan.id ? failed : id === waiting.installPlan.id ? waiting : undefined;
+        return route.fulfill(item ? { json: item } : { status: 404, json: { error: { code: "not_found" } } });
+      });
+
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery).toContainText("Some installations couldn't be checked");
+      await expect(recovery.getByRole("link", { name: "Continue: Prepared Cloudflare Worker" }))
+        .toHaveAttribute("href", "/new?installPlan=" + waiting.installPlan.id);
+      await expect(recovery.getByRole("link", { name: "Review restart: Old failed setup" })).toHaveCount(0);
+      await expect(recovery.getByRole("button", { name: "Retry" })).toBeVisible();
+
+      await recovery.getByRole("button", { name: "Retry" }).click();
+      await expect(recovery.getByRole("link", { name: "Continue: Prepared Cloudflare Worker" }))
+        .toHaveAttribute("href", "/new?installPlan=" + waiting.installPlan.id);
+      await expect(recovery.getByRole("link", { name: "Review restart: Old failed setup" }))
+        .toHaveAttribute("href", "/new?installPlan=" + failed.installPlan.id);
+      await expect(recovery.getByText("Some installations couldn't be checked")).toHaveCount(0);
+      expect(exactReads.sort()).toEqual([
+        failed.installPlan.id, waiting.installPlan.id,
+        failed.installPlan.id, waiting.installPlan.id,
+      ].sort());
+      expect(writes).toEqual([]);
+
+      expiredSession = true;
+      await recovery.getByRole("button", { name: "Refresh" }).click();
+      await page.waitForURL(url => url.pathname === "/sign-in");
+      await expect(recovery.getByText("Prepared Cloudflare Worker")).toHaveCount(0);
+    });
+
     test("Back from a recovery preserves the Home search, refetches and restores only the selected focus", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha"));
       const id = "gip_1234567890abcdef";

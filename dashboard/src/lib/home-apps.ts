@@ -18,10 +18,15 @@ export type UnfinishedInstall = UnfinishedOwnerAttempt | {
   readonly state: "installing" | "needs_attention";
 };
 
+export interface UnfinishedInstallRead {
+  readonly rows: readonly UnfinishedInstall[];
+  readonly incomplete: boolean;
+}
+
 /** Explicit Manage read. The launcher projection never supplies these rows. */
 export async function readUnfinishedInstalls(
   subject: string, signal: AbortSignal, isCurrent: () => boolean,
-): Promise<readonly UnfinishedInstall[]> {
+): Promise<UnfinishedInstallRead> {
   const candidates: AccessibleApp[] = [];
   const ids = new Set<string>();
   const cursors = new Set<string>();
@@ -29,7 +34,7 @@ export async function readUnfinishedInstalls(
   let complete = false;
   for (let pageNumber = 0; pageNumber < 100 && isCurrent(); pageNumber += 1) {
     const page = await listAccessibleAppsPage(cursor, signal, "", { cache: "no-store", isCurrent });
-    if (!isCurrent()) return [];
+    if (!isCurrent()) return { rows: [], incomplete: false };
     if (!page) throw new Error("Account app history is unavailable");
     for (const app of page.apps) {
       // A changing cursor must not turn one app into two apparent attempts.
@@ -43,7 +48,7 @@ export async function readUnfinishedInstalls(
     cursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
-  if (!isCurrent()) return [];
+  if (!isCurrent()) return { rows: [], incomplete: false };
   if (!complete) throw new Error("Account app history did not finish");
   const [{ getCapsuleApp }, { readOwnerUnfinishedAttempts, checkedRecoveries }] = await Promise.all([
     loadAppViewApi(), import("./home-install-attempts.ts"),
@@ -65,10 +70,10 @@ export async function readUnfinishedInstalls(
   });
   const attemptsRead = readOwnerUnfinishedAttempts(subject, signal, isCurrent);
   const [appsResult, attemptsResult] = await Promise.allSettled([appsRead, attemptsRead]);
-  if (!isCurrent()) return [];
+  if (!isCurrent()) return { rows: [], incomplete: false };
   if (appsResult.status === "rejected") throw appsResult.reason;
   if (attemptsResult.status === "rejected") throw attemptsResult.reason;
-  return [...appsResult.value, ...attemptsResult.value];
+  return { rows: [...appsResult.value, ...attemptsResult.value.attempts], incomplete: attemptsResult.value.incomplete };
 }
 
 /** Home read model and compatibility adapter for older Takosumi servers. */
