@@ -5,7 +5,7 @@ import { redactBuildOutput, redactRunnerOutput } from "./redaction.ts";
 import { runCommand } from "./exec.ts";
 import { commandContextFromRequest, prepareProviderCredentialFiles } from "./credentials.ts";
 import { workspaceForRun } from "./artifacts.ts";
-import { runSourceBuild } from "./source_build.ts";
+import { runGuardedSourceBuild } from "./source_build_guard.ts";
 import {
   assertReleaseCommandsDoNotOverrideRuntimeSecretEnv,
   prepareRuntimeSecretFiles,
@@ -35,7 +35,7 @@ export async function runRelease(
   const workspace = workspaceForRun(runId);
   await assertDirectory(workspace.sourceRoot, "release source root");
   const commandContext = commandContextFromRequest(request, undefined, signal);
-  const buildLog = await runSourceBuild(release.sourceBuild, workspace.sourceRoot, {
+  const buildLog = await runGuardedSourceBuild(release.sourceBuild, workspace, undefined, {
     ...(commandContext.timeoutMs ? { timeoutMs: commandContext.timeoutMs } : {}),
     ...(signal ? { signal } : {}),
   });

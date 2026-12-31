@@ -105,7 +105,7 @@ import {
   resourceChangesFromPlanJson,
   summaryFromPlanJson,
 } from "./plan_json_projection.ts";
-import { runSourceBuild } from "./source_build.ts";
+import { runGuardedSourceBuild } from "./source_build_guard.ts";
 import {
   selectOpenTofuToolchain,
   withSelectedOpenTofu,
@@ -186,7 +186,8 @@ export async function runGeneratedRootPlan(
     await ensureSourceAvailable(source, workspace.sourceRoot);
     buildLog = await runTimedSourceBuild(
       sourceBuild,
-      workspace.sourceRoot,
+      workspace,
+      source.modulePath,
       {
         ...(commandContext.timeoutMs
           ? { timeoutMs: commandContext.timeoutMs }
@@ -311,7 +312,8 @@ export async function runDirectRootPlan(
   await ensureSourceAvailable(source, workspace.sourceRoot);
   const buildLog = await runTimedSourceBuild(
     sourceBuild,
-    workspace.sourceRoot,
+    workspace,
+    source.modulePath,
     {
       ...(commandContext.timeoutMs
         ? { timeoutMs: commandContext.timeoutMs }
@@ -792,6 +794,9 @@ export async function runReviewedPlanApply(
   );
   beginRunLiveProgress(runId);
   try {
+    // From here no repository build can run in this process. Check the exact
+    // bytes OpenTofu will execute, not only the ones uploaded before the build.
+    await verifyPlanArtifact(workspace.planPath, planArtifact);
     const { providerScan, requiredProviders } = await measureProviderScanPolicy(
       timer,
       {
@@ -1002,7 +1007,8 @@ export async function restoreGeneratedRootApplyWorkspace(
     await ensureSourceAvailable(source, workspace.sourceRoot);
     await runTimedSourceBuild(
       sourceBuild,
-      workspace.sourceRoot,
+      workspace,
+      source.modulePath,
       {
         ...(context.timeoutMs ? { timeoutMs: context.timeoutMs } : {}),
         ...(context.signal ? { signal: context.signal } : {}),
@@ -1042,7 +1048,8 @@ export async function restoreDirectRootApplyWorkspace(
   await ensureSourceAvailable(source, workspace.sourceRoot);
   await runTimedSourceBuild(
     sourceBuild,
-    workspace.sourceRoot,
+    workspace,
+    source.modulePath,
     {
       ...(context.timeoutMs ? { timeoutMs: context.timeoutMs } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
@@ -1063,12 +1070,13 @@ export async function restoreDirectRootApplyWorkspace(
 
 async function runTimedSourceBuild(
   sourceBuild: SourceBuildConfig | undefined,
-  sourceRoot: string,
+  workspace: RunWorkspace,
+  modulePath: string | undefined,
   options: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
   timer?: RunnerPhaseTimer,
 ): Promise<string | undefined> {
-  const run = () => runSourceBuild(sourceBuild, sourceRoot, options);
-  return sourceBuild && timer
-    ? await timer.measure("source_build", run)
-    : await run();
+  if (!sourceBuild) return undefined;
+  const moduleDir = resolveModulePath(workspace.sourceRoot, modulePath);
+  const run = () => runGuardedSourceBuild(sourceBuild, workspace, moduleDir, options);
+  return timer ? await timer.measure("source_build", run) : await run();
 }
