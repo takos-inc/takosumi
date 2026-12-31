@@ -3357,8 +3357,11 @@ test.describe("Takosumi dashboard browser surface", () => {
         await expect.poll(() => documents.length).toBe(2);
         expect(inspected).toBe(1);
         expect(verified).toBe(true);
-        const marker = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
-        expect(JSON.parse(marker ?? "null")).toMatchObject({ href: page.url(), once: true });
+        // The second request is counted before its document replaces this one.
+        await expect(async () => {
+          const marker = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
+          expect(JSON.parse(marker ?? "null")).toMatchObject({ href: page.url(), once: true });
+        }).toPass({ timeout: 10_000 });
         // Keep the script missing across the automatic reload in the failure
         // case. A successful immutable module can remain in a WebKit cache.
         if ("persist" in scenario) {
