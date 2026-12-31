@@ -164,7 +164,7 @@ export async function currentAppExecutionApproval(
       expected.planArtifactDigest !== artifact.digest ||
       (expected.currentStateVersionId ?? null) !== approval.currentStateVersionId ||
       expected.capsuleExecutionAuthorityEpoch !== plan.capsuleExecutionAuthorityEpoch ||
-      (plan.requiresApproval === true && !record(run.approval))) return { kind: "invalid" };
+      (plan.requiresApproval === true && !record(plan.approval))) return { kind: "invalid" };
   }
   const action = approval.action;
   const origin = record(plan.origin) ? plan.origin : undefined;
@@ -592,7 +592,7 @@ async function currentAppRun(
         expected.planArtifactDigest !== artifact.digest ||
         (expected.currentStateVersionId ?? null) !== app.approval.currentStateVersionId ||
         expected.capsuleExecutionAuthorityEpoch !== plan.capsuleExecutionAuthorityEpoch ||
-        (plan.requiresApproval === true && !record(run.approval))) return false;
+        (plan.requiresApproval === true && !record(plan.approval))) return false;
     }
   }
   const capsule = await options.db.prepare(`select id,space_id,owner_account_id,management_state,status,

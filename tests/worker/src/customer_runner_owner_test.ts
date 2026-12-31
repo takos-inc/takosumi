@@ -366,7 +366,9 @@ test("scheduled uninstall review is bound to its one reservation and cancellatio
   expect(await reader(await stableJsonDigest(invocation))).toBeDefined();
   const check = await claimD1ConnectionLaunch(f.db, invocation, control, issued, host.hostOptionId);
   await check();
+  // The dashboard records its review on the Plan, never on the destroy Run.
   const succeeded = { ...plan, status: "succeeded", policy: { status: "passed" },
+    requiresApproval: true, approval: { approvedBy: owner, approvedAt: Date.now() },
     planDigest: `sha256:${"4".repeat(64)}`,
     planArtifact: { kind: "runner-local", ref: "opaque", digest: `sha256:${"5".repeat(64)}` } };
   await f.db.prepare("update runs set status='succeeded',run_json=? where id=?")
@@ -389,6 +391,13 @@ test("scheduled uninstall review is bound to its one reservation and cancellatio
       destroyLease,Date.now(),JSON.stringify(destroy)).run();
   const destroyInvocation = { ...invocation, runId: destroyRunId, phase: "destroy" as const };
   const destroyControl = { runLease: { runId: destroyRunId, leaseToken: destroyLease } };
+  const { approval: _approval, ...unapproved } = succeeded;
+  const setPlan = (value: object) => f.db.prepare("update runs set run_json=? where id=?")
+    .bind(JSON.stringify(value),planRunId).run();
+  await setPlan(unapproved);
+  await expect(writeD1CustomerRunnerApproval(f.options, host, destroyInvocation, destroyControl))
+    .rejects.toThrow("approval unavailable");
+  await setPlan(succeeded);
   const destroyApproval = await writeD1CustomerRunnerApproval(f.options, host,
     destroyInvocation, destroyControl);
   const checkDestroy = await claimD1ConnectionLaunch(f.db, destroyInvocation,
