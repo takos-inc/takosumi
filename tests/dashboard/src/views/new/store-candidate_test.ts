@@ -4,24 +4,22 @@ import { platformDashboardBuildEnvironment } from "../../../../../scripts/platfo
 
 const origin = "https://app-staging.takosumi.com";
 const base = "https://store-staging.takosumi.com";
-const config = platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_CANDIDATES;
 const path = "deploy/takoform-edge-v2";
 const git = "https://github.com/takos-inc/yurucommu";
 const listing = { base, listingId: "tako/yurucommu" };
+// No app is under rehearsal now, so the selection rules use their own example.
+const commit = "0123456789abcdef0123456789abcdef01234567";
+const config: string | undefined = JSON.stringify({ origin, store: base,
+  candidates: [{ listing: listing.listingId, git, path, commit }] });
 
-test("only the reviewed staging modules offer their immutable Edge v2 candidates", () => {
-  const approved = [
-    ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "86677da7ec6ea96d13fe8905e1834c1735ceb0ff"],
-    ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
-  ] as const;
-  expect(JSON.parse(config!).candidates).toHaveLength(approved.length);
-  for (const [listingId, repository, root, commit] of approved) {
-    expect(storeCandidate(config, origin, { base, listingId }, repository, root, ".")).toEqual({
-      commit, installerMcp: false,
-    });
-    expect(storeCandidate(config, origin, { base, listingId }, repository, "deploy/takoform-edge-v1", ".")).toBeUndefined();
-  }
+test("no unpublished candidate is offered while every listed app has a release", () => {
+  expect(JSON.parse(platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_CANDIDATES!).candidates).toEqual([]);
   expect(platformDashboardBuildEnvironment("production").VITE_TAKOSUMI_STORE_CANDIDATES).toBeUndefined();
+});
+
+test("a rehearsal offers only its immutable Edge v2 candidate", () => {
+  expect(storeCandidate(config, origin, listing, git, path, ".")).toEqual({ commit, installerMcp: false });
+  expect(storeCandidate(config, origin, listing, git, "deploy/takoform-edge-v1", ".")).toBeUndefined();
 });
 
 test("a different server, listing, origin, repository, root or module cannot select the candidate", () => {
@@ -66,8 +64,11 @@ test("installer MCP consent is offered only by one exact trusted candidate or re
 });
 
 test("published releases with their own resources, repository or path are offered as stable", () => {
-  const releases = platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_RELEASES;
+  const { VITE_TAKOSUMI_STORE_RELEASES: releases, VITE_TAKOSUMI_STORE_CANDIDATES: rehearsals } =
+    platformDashboardBuildEnvironment("staging");
   for (const [listingId, repository, root, tag, commit, installerMcp] of [
+    ["tako/yurucommu", "yurucommu", path, "v2.5.6", "03b3a849ee2a9c9795e1874b9586e7e0f8bbff2f", false],
+    ["tako/yurumeet", "yurumeet", path, "v0.2.3", "3754d9a152420ef997f1d38374acb4ab52b2542d", false],
     ["tako/takos", "takos", path, "v0.12.11", "0bf2da8a4102217219f0bb62b790a9cbc493098d", false],
     ["tako/takos-storage", "takos-storage", path, "v0.3.5", "a3c2155feb8c0acf888acc6f2ce45fc2f64faf6a", true],
     ["tako/takos-office", "takos-office", path, "v0.3.6", "29db79266497c0d285daa86d308e8bbd2f782694", false],
@@ -80,9 +81,9 @@ test("published releases with their own resources, repository or path are offere
   ] as const) {
     const url = `https://github.com/takos-inc/${repository}`;
     expect(storeRelease(releases, origin, { base, listingId }, url, root, ".")).toEqual({ tag, commit, installerMcp });
-    expect(storeCandidate(config, origin, { base, listingId }, url, root, ".")).toBeUndefined();
+    expect(storeCandidate(rehearsals, origin, { base, listingId }, url, root, ".")).toBeUndefined();
   }
-  expect(JSON.parse(releases!).candidates).toHaveLength(43);
+  expect(JSON.parse(releases!).candidates).toHaveLength(45);
 });
 
 test("stable reviews pin tags and commits only in their own Store and dashboard", () => {

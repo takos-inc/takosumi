@@ -49,7 +49,7 @@ test("combined install review pins both distinct work prices to one current Host
 test("a prepared install quotes only its remaining work after the original Host offer rotates", async () => {
   const { manager, requests, state, conn } = await fixture(false, "staging");
   const installPlanId = "gip_0123456789abcdef";
-  const release = stagingInstallReleases.find(item => item.listing === "tako/yurucommu")!;
+  const release = stableInstallReleases.find(item => item.listing === "tako/yurucommu")!;
   const installSource = { url: release.git, ref: release.commit, path: ".", modulePath: release.path };
   const input = { ...settings, runnerPreferenceRevision: 1, installPlanId, installSource,
     capsuleId: deterministicInitialCapsuleId(installPlanId), planRunId: deterministicPlanRunId(installPlanId) };
@@ -96,7 +96,7 @@ test("a prepared install quotes only its remaining work after the original Host 
 test("a reviewed first install can create only its pinned resources with the current Host connection", async () => {
   const { manager, requests } = await fixture(false, "staging");
   const installPlanId = "gip_0123456789abcdef";
-  const release = stagingInstallReleases.find(item => item.listing === "tako/yurucommu")!;
+  const release = stableInstallReleases.find(item => item.listing === "tako/yurucommu")!;
   const source = { url: release.git, ref: release.commit, path: ".", modulePath: release.path };
   const args = { accountId, runnerProfileId: profile, runnerPreferenceRevision: 1, installPlanId,
     capsuleId: deterministicInitialCapsuleId(installPlanId), planRunId: deterministicPlanRunId(installPlanId) };
@@ -335,7 +335,7 @@ async function installerMcpFor(listing: string) {
 }
 
 test("a previous rehearsal revision cannot authorize a new automatic installation", () => {
-  const release = stagingInstallReleases.find(item => item.listing === "tako/yurucommu")!;
+  const release = stableInstallReleases.find(item => item.listing === "tako/yurucommu")!;
   const previous = { url: release.git, ref: "9c503f175147c39ae1d44eb7d13c506b282b8947",
     path: ".", modulePath: release.path };
   expect(reviewedStoreCreation("staging", endpoint, previous)).toBeUndefined();
@@ -372,6 +372,11 @@ test("superseded app revisions confer no automatic creation authority in either 
     ["takos-storage", "8f7b84dcc379512d00dd09cb2957f4551fbabed0"],
     ["takos-office", "bf73ca2b459e3b8d22a6c805a2a302915b4f3f0b"],
     ["takos-git", "14d290c4823b027fa0eac8e9c807aadfc3782e19"],
+    ["takos", "968ea69272afadca4fc36b4a3e3800b3bfa03f1b"],
+    ["takos-git", "926a9ed4cf832b3f55e3376596589d165be75bad"],
+    ["takos-office", "32a262dca715aa5a56b36bc3cb05df7e6b86d5ec"],
+    ["yurucommu", "86677da7ec6ea96d13fe8905e1834c1735ceb0ff"],
+    ["yurumeet", "b43fe5321125abbc062dd59b0c842af258323ef8"],
   ] as const;
   for (const [repo, ref] of prior) {
     const source = { url: `https://github.com/takos-inc/${repo}`, ref, path: ".", modulePath: "deploy/takoform-edge-v2" };

@@ -4,14 +4,14 @@
  * Container activation and custom domains require a separate decision.
  * For installer MCP, pin stableJsonDigest of the compiled blueprint without
  * its bindings. Recheck the exact permission separately for each installer. */
-export const stagingInstallReleases = [
-  { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu",
-    path: "deploy/takoform-edge-v2", commit: "86677da7ec6ea96d13fe8905e1834c1735ceb0ff",
-    maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
-  { listing: "tako/yurumeet", git: "https://github.com/takos-inc/yurumeet",
-    path: "deploy/takoform-edge-v2", commit: "b43fe5321125abbc062dd59b0c842af258323ef8",
-    maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
-] as const;
+type RehearsalRelease = Readonly<{
+  listing: string; git: string; path: string; commit: string;
+  maxAdditions: number; resources: readonly string[];
+  installerMcp?: Readonly<{ definitionDigest: `sha256:${string}` }>;
+  declaredResources?: Readonly<Record<string, number>>;
+}>;
+// Unpublished commits under rehearsal. Empty while every listed app has a release.
+export const stagingInstallReleases: readonly RehearsalRelease[] = [];
 
 // Keep the immutable review next to its budget. A new stable tag must
 // resolve to this exact commit before the dashboard can offer unattended
@@ -72,6 +72,12 @@ const stableReviews = [
 
 // Releases whose resources, path or declarations are their own.
 const stableApps = [
+  { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu",
+    path: "deploy/takoform-edge-v2", tag: "v2.5.6", commit: "03b3a849ee2a9c9795e1874b9586e7e0f8bbff2f",
+    maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
+  { listing: "tako/yurumeet", git: "https://github.com/takos-inc/yurumeet",
+    path: "deploy/takoform-edge-v2", tag: "v0.2.3", commit: "3754d9a152420ef997f1d38374acb4ab52b2542d",
+    maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos", git: "https://github.com/takos-inc/takos",
     path: "deploy/takoform-edge-v2", tag: "v0.12.11", commit: "0bf2da8a4102217219f0bb62b790a9cbc493098d",
     maxAdditions: 32, resources: ["random_bytes", "tls_private_key", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_actor_namespace", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },

@@ -1,3 +1,4 @@
+import { stagingInstallReleases } from "../../../deploy/platform/reviewed-store-installations.ts";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { Capsule, GitInstallPlanResponse } from "takosumi-contract";
 import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
@@ -5641,6 +5642,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     const reviewedBuild = process.env.TAKOSUMI_E2E_REVIEWED_RELEASE === "1";
     const candidate = { slug: "yurucommu", title: "Yurucommu", tag: "", withMcp: false,
       commit: "86677da7ec6ea96d13fe8905e1834c1735ceb0ff" };
+    // A reviewed build carries only the operator's own list, which may hold no rehearsal.
+    const rehearsed = !reviewedBuild || stagingInstallReleases.some(({ listing }) => listing === "tako/yurucommu");
     const storage = { slug: "takos-storage", title: "Takos Storage", tag: "v0.3.5", withMcp: true,
       commit: "a3c2155feb8c0acf888acc6f2ce45fc2f64faf6a" };
     const beepbox = { slug: "beepbox", title: "BeepBox", tag: "v2.0.0", withMcp: false,
@@ -5648,7 +5651,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     const links = { slug: "takos-links", title: "Takos Links", tag: "v0.3.0", withMcp: true,
       commit: "1d62aee552fd92bce5a3568e57f2de6abd54ebbb" };
     const reviewCases = [
-      { scenario: "candidate", ...candidate }, { scenario: "stable", ...beepbox },
+      ...(rehearsed ? [{ scenario: "candidate", ...candidate }] : []), { scenario: "stable", ...beepbox },
       ...(reviewedBuild ? [
         { scenario: "installer MCP", ...storage }, { scenario: "stable MCP", ...links },
         { scenario: "reviewed Notes", slug: "takos-notes", title: "Takos Notes", tag: "v0.3.1", withMcp: true,
@@ -5823,7 +5826,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
     }
 
-    if (reviewedBuild) for (const scenario of ["candidate", "stable"] as const) {
+    if (reviewedBuild) for (const scenario of rehearsed ? ["candidate", "stable"] as const : ["stable"] as const) {
       test(`a Store unknown or missing background receipt stays GET-only until extra input needs a new click (${scenario})`, async ({ page }) => {
         const store = "https://store.example.test";
         const stable = scenario === "stable";
