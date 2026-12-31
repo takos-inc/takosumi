@@ -705,29 +705,30 @@ export async function runRunnerTaskHostCli(
 
   if (command === "serve") {
     const config = parseRunnerTaskHostServeConfig(flags, io.env ?? process.env);
-    const running = await startRunnerTaskHost(config, {
-      ...io.deps,
-      log: (event) => io.stdout(JSON.stringify(event) + "\n"),
-    });
-    await new Promise<void>((resolveServe) => {
-      let stopping = false;
-      const stop = (signal: NodeJS.Signals) => {
-        if (stopping) return;
-        stopping = true;
-        process.off("SIGTERM", onTerm);
-        process.off("SIGINT", onInt);
+    // A supervisor can signal the process as soon as it receives the listening
+    // event. Keep both handlers installed until the listener and DB are closed.
+    const shutdown = Promise.withResolvers<NodeJS.Signals>();
+    const onTerm = () => shutdown.resolve("SIGTERM");
+    const onInt = () => shutdown.resolve("SIGINT");
+    process.on("SIGTERM", onTerm);
+    process.on("SIGINT", onInt);
+    try {
+      const running = await startRunnerTaskHost(config, {
+        ...io.deps,
+        log: (event) => io.stdout(JSON.stringify(event) + "\n"),
+      });
+      const signal = await shutdown.promise;
+      try {
         io.stdout(JSON.stringify({ event: "runner_task_host.stopping", signal }) + "\n");
-        void running.close().finally(() => {
-          io.stdout(JSON.stringify({ event: "runner_task_host.stopped", signal }) + "\n");
-          resolveServe();
-        });
-      };
-      const onTerm = () => stop("SIGTERM");
-      const onInt = () => stop("SIGINT");
-      process.on("SIGTERM", onTerm);
-      process.on("SIGINT", onInt);
-    });
-    return 0;
+      } finally {
+        await running.close();
+      }
+      io.stdout(JSON.stringify({ event: "runner_task_host.stopped", signal }) + "\n");
+      return 0;
+    } finally {
+      process.off("SIGTERM", onTerm);
+      process.off("SIGINT", onInt);
+    }
   }
 
   throw new TypeError(`Unknown command: ${command}`);

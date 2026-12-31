@@ -595,27 +595,58 @@ async function runAll(dir: string) {
     assert.equal((await sendMtls(delegatedHost.address.port,`/v1/tasks/${hash.slice(7)}/approval`,{nonce})).status,200);
   } finally { await delegatedHost.close(); }
 
-  // 4. Standalone CLI subprocess `serve` handles SIGTERM gracefully and leaves no process behind.
+  const serveArgs = (db: string) => [
+    "serve",
+    "--origin", origin,
+    "--listen-host", "127.0.0.1",
+    "--port", "0",
+    "--db", db,
+    "--profile-id", profileId,
+    "--image-digest", imageDigest,
+    "--cert", serverCert.certPath,
+    "--key", serverCert.keyPath,
+    "--ca", caPath,
+    "--client-cert-sha256", clientPin,
+    "--enroll",
+  ];
+
+  // The first readable readiness message must already be safe to act on.
+  // This runs in the isolated Node child, never in the test runner.
+  const listeners = () => [process.listeners("SIGTERM"), process.listeners("SIGINT")];
+  const initial = listeners();
+  const events: string[] = [];
+  const result = await runRunnerTaskHostCli(serveArgs(join(dir, "immediate.sqlite")), {
+    stdout(line) {
+      const { event, signal } = JSON.parse(line);
+      events.push(event);
+      if (event === "runner_task_host.listening") {
+        assert.ok(process.emit("SIGINT", "SIGINT"));
+        assert.ok(process.emit("SIGTERM", "SIGTERM"));
+      }
+      if (event === "runner_task_host.stopping" || event === "runner_task_host.stopped") {
+        assert.equal(signal, "SIGINT");
+      }
+    },
+    stderr: () => {},
+  });
+  assert.equal(result, 0);
+  assert.deepEqual(events, [
+    "runner_task_host.reconciled", "runner_task_host.listening",
+    "runner_task_host.stopping", "runner_task_host.stopped",
+  ]);
+  assert.deepEqual(listeners(), initial);
+  await assert.rejects(runRunnerTaskHostCli(serveArgs(join(dir, "failed.sqlite")), {
+    stdout() { throw new Error("startup logging failed"); },
+    stderr: () => {},
+  }), /startup logging failed/);
+  assert.deepEqual(listeners(), initial);
+
+  // Also exercise a real SIGTERM from the supervisor.
   const cliBundle = process.env.RUNNER_HOST_CLI_BUNDLE;
   assert.ok(cliBundle);
-  const subDbPath = join(dir, "subprocess.sqlite");
   const child = spawn(
     process.execPath,
-    [
-      cliBundle,
-      "serve",
-      "--origin", origin,
-      "--listen-host", "127.0.0.1",
-      "--port", "0",
-      "--db", subDbPath,
-      "--profile-id", profileId,
-      "--image-digest", imageDigest,
-      "--cert", serverCert.certPath,
-      "--key", serverCert.keyPath,
-      "--ca", caPath,
-      "--client-cert-sha256", clientPin,
-      "--enroll",
-    ],
+    [cliBundle, ...serveArgs(join(dir, "subprocess.sqlite"))],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   let stdout = "";
