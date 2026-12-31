@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -35,7 +35,6 @@ import {
   nativeProviderPredecessorSource,
   executionHostPredecessorSource,
   executionHostRotationPredecessorSource,
-  productionExecutionHostPredecessorSource,
   runPlatformWorkerApiKeyActivation,
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
@@ -54,6 +53,8 @@ import {
   runPlatformRunnerBillingActivation,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
+  runPlatformWorkerRelease,
+  packageProductionPlatform,
   selectRecoveredVersion,
   secretNames,
   verifyPublicReadback,
@@ -3332,22 +3333,6 @@ function productionWebAndExecutionFixture() {
   return { previous, target, checkoutOrigin, reviewedImage: base.reviewedImage };
 }
 
-test("offline checkout and execution require one exact predecessor and both production bindings", () => {
-  const { previous, target, checkoutOrigin, reviewedImage } = productionWebAndExecutionFixture();
-  expect(productionExecutionHostPredecessorSource(target, previous, reviewedImage, checkoutOrigin)).toBe(previous);
-  expect(() => productionExecutionHostPredecessorSource(target, previous, reviewedImage)).toThrow();
-  expect(() => productionExecutionHostPredecessorSource(target, previous, reviewedImage, "https://other.example.test")).toThrow();
-  for (const changed of [
-    target.replace("TakosumiWebBilling", "TakosumiExecutionHost"),
-    target.replace('service = "takoserver-control"\nentrypoint = "TakosumiWebBilling"',
-      'service = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"'),
-    target.replace("https://account.takoserver.com", "https://account-staging.takoserver.com"),
-    target.replace("[vars]\n", "[vars]\nUNRELATED = true\n"),
-    target + '\n[[services]]\nbinding = "UNRELATED"\nservice = "takoserver-control"\n',
-    target + target.slice(target.lastIndexOf("[[services]]")),
-  ]) expect(() => productionExecutionHostPredecessorSource(changed, previous, reviewedImage, checkoutOrigin)).toThrow();
-});
-
 test("production Web billing mapping validates offline but cannot activate through staging", async () => {
   const { target } = productionWebAndExecutionFixture();
   expect(() => assertConfigTargetsSource(target, "production")).not.toThrow();
@@ -3357,84 +3342,67 @@ test("production Web billing mapping validates offline but cannot activate throu
     .rejects.toThrow("arguments_invalid");
 });
 
-test("offline production accepts only the exact inactive execution Host target", async () => {
+test("production accepts only the exact execution Host target", async () => {
   const { previous, target, reviewedImage, service } = productionExecutionHostFixture();
   assertConfigTargetsSource(previous, "production");
   assertConfigTargetsSource(target, "production");
-  expect(productionExecutionHostPredecessorSource(target, previous, reviewedImage)).toBe(previous);
-  for (const invalid of [
+  for (const unsafe of [
     target.replace('service = "takoserver-control"', 'service = "takoserver-control-staging"'),
     target.replace('entrypoint = "TakosumiExecutionHost"', 'entrypoint = "Other"'),
-    target.replace(reviewedImage, 'ghcr.io/takos-inc/takosumi-runner:latest'),
-    target.replace('workers_dev = false', 'workers_dev = true'),
     target.replace('TAKOSUMI_ENVIRONMENT = "production"', 'TAKOSUMI_ENVIRONMENT = "staging"'),
     target.replace('https://auth.takos.jp', 'https://auth-staging.takos.jp'),
     target.replace('https://app.takosumi.com', 'https://app-staging.takosumi.com'),
-    target.replace('[vars]\n', '[vars]\nUNREVIEWED = "true"\n'),
     target + service,
-  ]) expect(() => productionExecutionHostPredecessorSource(invalid, previous, reviewedImage)).toThrow();
-  for (const unsafe of [
     target.replace('workers_dev = false', 'workers_dev = true'),
     target.replace('preview_urls = false', 'preview_urls = true'),
     target.replace('TAKOSUMI_FORBID_LOCAL_EXEC = "true"', 'TAKOSUMI_FORBID_LOCAL_EXEC = "false"'),
     target.replace('TAKOSUMI_TAKOFORM_RUNNER_MODE = "required"', 'TAKOSUMI_TAKOFORM_RUNNER_MODE = "optional"'),
     target.replace(reviewedImage, 'ghcr.io/takos-inc/takosumi-runner:latest'),
   ]) expect(() => assertConfigTargetsSource(unsafe, "production")).toThrow();
-  expect(() => productionExecutionHostPredecessorSource(target, target, reviewedImage)).toThrow();
   expect(() => executionHostPredecessorSource(target, previous, reviewedImage)).toThrow();
   expect(() => assertConfigTargetsSource(target, "staging")).toThrow();
-  await expect(runPlatformExecutionHostActivation(["apply"], "production"))
-    .rejects.toThrow("arguments_invalid");
+  for (const action of ["plan", "apply"]) {
+    await expect(runPlatformExecutionHostActivation([action], "production")).rejects.toThrow("arguments_invalid");
+  }
+  await expect(runPlatformWorkerRelease(["plan"], "production")).rejects.toThrow("takosumi-platform apply");
 });
 
-test.each([false, true] as const)("production execution Host plan packages twice offline without upload or activation (billing %s)", async (checkout) => {
-  const directory = mkdtempSync(join(tmpdir(), "takosumi-prod-execution-host-"));
-  const config = join(directory, "wrangler.production.toml");
-  const previousConfig = join(directory, "wrangler.previous.toml");
-  const dashboardPath = join(directory, "dashboard/dist");
-  const fixture = checkout ? productionWebAndExecutionFixture() : productionExecutionHostFixture();
-  mkdirSync(dashboardPath, { recursive: true });
-  writeFileSync(join(dashboardPath, "index.html"), "production dashboard");
-  writeFileSync(config, fixture.target, { mode: 0o600 });
-  writeFileSync(previousConfig, fixture.previous, { mode: 0o600 });
-  let dryRuns = 0;
-  let dashboardEnvironment: string | undefined;
-  const command: PlatformReleaseCommand = async (argv) => {
-    if (argv[1] !== "versions" || argv[2] !== "upload" || !argv.includes("--dry-run")) {
-      throw new Error("offline plan attempted a provider mutation");
-    }
-    dryRuns++;
-    writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
-    return { exitCode: 0, stdout: "", stderr: "" };
-  };
-  const args = ["--config", config, "--previous-config", previousConfig,
-    "--predecessor", CODE_PREDECESSOR_ID, "--control-version", STATUS_VERSION_ID,
-    "--runner-image", fixture.reviewedImage,
-    ...("checkoutOrigin" in fixture ? ["--checkout-origin", fixture.checkoutOrigin] : [])];
+test("production packaging uploads only the bytes it built and hides no Version", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-web-package-"));
   try {
-    await runPlatformExecutionHostActivation(["plan", ...args], "production", {
-      repositoryRoot: directory,
-      command,
-      assertSelectedSource: () => {},
-      runScopedGate: async () => {},
-      buildDashboard: async (environment) => {
-        dashboardEnvironment = environment;
-        return dashboardAssetTreeSeal(dashboardPath);
-      },
-      nativeRead: async () => { throw new Error("offline plan attempted provider read"); },
-    });
-    expect(dryRuns).toBe(2);
-    expect(dashboardEnvironment).toBe("production");
-    await expect(runPlatformExecutionHostActivation(["apply", ...args], "production", {
-      command,
-    })).rejects.toThrow("arguments_invalid");
-    if (checkout) {
-      await expect(runPlatformExecutionHostActivation(["plan", ...args], "staging", { command }))
-        .rejects.toThrow("arguments_invalid");
-      await expect(runPlatformExecutionHostActivation(["plan", ...args.slice(0, -1), "https://auth.takos.jp"],
-        "production", { command })).rejects.toThrow("arguments_invalid");
-    }
-    expect(dryRuns).toBe(2);
+    mkdirSync(join(directory, "docs/node_modules/.bin"), { recursive: true });
+    writeFileSync(join(directory, "docs/node_modules/.bin/vitepress"), "#!/bin/sh\n", { mode: 0o755 });
+    const uploads: string[][] = [];
+    const command: PlatformReleaseCommand = async (argv, _stdin, _cwd, environment) => {
+      if (argv.join(" ") === "bun run build") {
+        expect(environment?.VITE_TAKOSUMI_TCS_STORE_URL).toBe("https://store.takosumi.com");
+        mkdirSync(join(directory, "dashboard/dist"), { recursive: true });
+        writeFileSync(join(directory, "dashboard/dist/index.html"), "production dashboard");
+      } else if (argv.includes("--dry-run")) {
+        writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
+      } else if (argv[1] === "versions") {
+        uploads.push([...argv]);
+        const config = Bun.TOML.parse(readFileSync(argv[argv.indexOf("--config") + 1]!, "utf8")) as Record<string, any>;
+        // Migrations are never sent, and the assets are the sealed private copy.
+        expect(config.migrations).toBeUndefined();
+        expect(config.vars.RECORDED).toBe("yes");
+        expect(readFileSync(join(config.assets.directory, "index.html"), "utf8")).toBe("production dashboard");
+        expect(new Uint8Array(readFileSync(argv[3]!))).toEqual(CODE_BUNDLE);
+        return { exitCode: 0, stdout: `Worker Version ID: ${STATUS_VERSION_ID}\n`, stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const { target } = productionWebAndExecutionFixture();
+    const packaged = await packageProductionPlatform(target, join(directory, "wrangler.toml"), command, directory);
+    expect(uploads).toEqual([]);
+    // A later rebuild of the checkout cannot change what is uploaded.
+    writeFileSync(join(directory, "dashboard/dist/index.html"), "another dashboard");
+    expect(await packaged.upload(target.replace("[vars]\n", '[vars]\nRECORDED = "yes"\n'), "tag", "message")).toBe(STATUS_VERSION_ID);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toContain("--no-bundle");
+    const custody = resolve(uploads[0]![3]!, "../..");
+    packaged.dispose();
+    expect(existsSync(custody)).toBe(false);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

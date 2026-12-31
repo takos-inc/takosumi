@@ -2089,12 +2089,19 @@ export type PlatformWorkerStatusReport = Readonly<{
   }>;
 }>;
 
+export const PRODUCTION_PLATFORM_LANE_REMOVED =
+  "platform_worker_release_production_uses_apply_open_close: run bun run deploy -- takosumi-platform apply --config <absolute-path> --predecessor <version>";
+
 export async function runPlatformWorkerRelease(
   argv: readonly string[],
   environment: PlatformEnvironment = "staging",
   planRuntime?: PlatformReleasePlanRuntime,
   statusRuntime?: PlatformWorkerStatusRuntime,
 ): Promise<void> {
+  // This lane needs a local runner Container, which production no longer has.
+  if (environment === "production") {
+    throw new Error(PRODUCTION_PLATFORM_LANE_REMOVED);
+  }
   const options = parsePlatformWorkerReleaseArgs(argv);
   if (options.action === "status") {
     const report = await inspectPlatformWorkerStatus(
@@ -2570,8 +2577,7 @@ export async function runPlatformWorkerCodeRelease(
 }
 
 /** Staging may add the private Host once, or rotate only its pinned image.
- * Production may only package local artifact pins. The optional reviewed
- * checkout origin adds the separate Web billing binding to that dry run. */
+ * Production uses scripts/web-production-release.ts. */
 export async function runPlatformExecutionHostActivation(
   argv: readonly string[],
   environment: PlatformEnvironment = "staging",
@@ -2581,11 +2587,9 @@ export async function runPlatformExecutionHostActivation(
   const action = argv[0];
   const rotation = action === "rotate-plan" || action === "rotate-apply";
   const apply = action === "apply" || action === "rotate-apply";
-  const includeBilling = environment === "production" && action === "plan" && argv.includes("--checkout-origin");
-  if ((environment !== "staging" && environment !== "production") ||
+  if (environment !== "staging" ||
     (action !== "plan" && action !== "apply" && action !== "rotate-plan" && action !== "rotate-apply") ||
-    (environment === "production" && action !== "plan") ||
-    argv.length !== (includeBilling ? 13 : rotation ? (apply ? 19 : 13) : (apply ? 17 : 11))) throw invalid();
+    argv.length !== (rotation ? (apply ? 19 : 13) : (apply ? 17 : 11))) throw invalid();
   const options = new Map<string, string>();
   for (let index = 1; index < argv.length; index += 2) {
     const key = argv[index], value = argv[index + 1];
@@ -2594,7 +2598,6 @@ export async function runPlatformExecutionHostActivation(
   }
   const keys = ["--config", "--previous-config", "--predecessor", "--control-version", "--runner-image",
     ...(rotation ? ["--compute-version"] : []),
-    ...(includeBilling ? ["--checkout-origin"] : []),
     ...(apply ? ["--entry-digest", "--dashboard-digest", "--reviewer"] : [])];
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
   if (options.size !== keys.length || [...options.keys()].some(key => !keys.includes(key)) ||
@@ -2602,7 +2605,6 @@ export async function runPlatformExecutionHostActivation(
     options.get("--config") === options.get("--previous-config") ||
     !uuid.test(options.get("--predecessor") ?? "") || !uuid.test(options.get("--control-version") ?? "") ||
     (rotation && !uuid.test(options.get("--compute-version") ?? "")) ||
-    (includeBilling && !validWebBillingCheckoutOrigin(options.get("--checkout-origin"), "production")) ||
     !ghcrRunnerImage.test(options.get("--runner-image") ?? "") ||
     (apply && (!SHA256.test(options.get("--entry-digest") ?? "") ||
       !SHA256.test(options.get("--dashboard-digest") ?? "") ||
@@ -2829,12 +2831,8 @@ async function planPlatformExecutionHostActivation(
   const source = new TextDecoder("utf-8", { fatal: true }).decode(configBytes);
   const prior = new TextDecoder("utf-8", { fatal: true }).decode(
     readStablePhysicalBytes(previous, "platform_worker_execution_host_predecessor_invalid"));
-  if (environment === "staging") {
-    if (rotation) executionHostRotationPredecessorSource(source, prior, options.get("--runner-image")!);
-    else executionHostPredecessorSource(source, prior, options.get("--runner-image")!);
-  }
-  else productionExecutionHostPredecessorSource(source, prior, options.get("--runner-image")!,
-    options.get("--checkout-origin"));
+  if (rotation) executionHostRotationPredecessorSource(source, prior, options.get("--runner-image")!);
+  else executionHostPredecessorSource(source, prior, options.get("--runner-image")!);
   if (!runtime.assertSelectedSource) {
     assertPinnedSourceRoot(readPlatformReleaseSourcePin(config));
     if (!cleanStagingCodeSource(root, config, digest(configBytes))) {
@@ -2864,9 +2862,6 @@ async function planPlatformExecutionHostActivation(
     process.stdout.write(`${JSON.stringify({
       kind: "takosumi.platform-execution-host-artifact-pins@v1", status: "local-artifact-pins",
       environment,
-      ...(options.has("--checkout-origin") ? {
-        checkoutOrigin: options.get("--checkout-origin"), mutation: false, activationAuthorized: false,
-      } : {}),
       predecessorVersionId: options.get("--predecessor"),
       controlVersionId: options.get("--control-version"),
       ...(rotation ? { computeVersionId: options.get("--compute-version") } : {}),
@@ -3134,7 +3129,7 @@ function isExecutionHostBinding(entry: unknown): boolean {
     entry.name === executionHostService.binding || entry.entrypoint === executionHostService.entrypoint);
 }
 
-function executionHostConfigured(config: Record<string, unknown>, environment: PlatformEnvironment): boolean {
+export function executionHostConfigured(config: Record<string, unknown>, environment: PlatformEnvironment): boolean {
   const services = Array.isArray(config.services) ? config.services : [];
   const matches = services.filter(isExecutionHostBinding);
   const vars = record(config.vars) ? config.vars : {};
@@ -3212,57 +3207,6 @@ export function executionHostRotationPredecessorSource(target: string, previous:
     !executionHostConfigured(before, "staging") || !executionHostConfigured(after, "staging")) throw invalid();
   const vars = { ...after.vars, TAKOSUMI_TAKOFORM_RUNNER_IMAGE: before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE };
   if (!platformWorkerCodeEqual(before, { ...after, vars })) throw invalid();
-  return previous;
-}
-
-/** Compare the entire offline proposal with the real production predecessor.
- * Adding Web checkout is opt-in and cannot be folded into a staging upload. */
-export function productionExecutionHostPredecessorSource(
-  target: string, previous: string, reviewedImage: string, reviewedCheckoutOrigin?: string,
-): string {
-  const invalid = () => new Error("platform_worker_production_execution_host_transition_invalid");
-  assertConfigTargetsSource(target, "production");
-  assertConfigTargetsSource(previous, "production");
-  const before = Bun.TOML.parse(previous);
-  const after = Bun.TOML.parse(target);
-  if (!record(before) || !record(after) || !record(before.vars) || !record(after.vars) ||
-    !Array.isArray(before.services) || !Array.isArray(after.services) ||
-    before.containers !== undefined || after.containers !== undefined ||
-    before.workers_dev !== false || after.workers_dev !== false ||
-    before.preview_urls !== false || after.preview_urls !== false ||
-    before.vars.TAKOSUMI_ENVIRONMENT !== "production" ||
-    after.vars.TAKOSUMI_ENVIRONMENT !== "production" ||
-    before.vars.TAKOSUMI_SHARED_AUTH_ISSUER !== AUTH_PRODUCTION_ISSUER ||
-    after.vars.TAKOSUMI_SHARED_AUTH_ISSUER !== AUTH_PRODUCTION_ISSUER ||
-    before.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== TARGETS.production.origin ||
-    after.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== TARGETS.production.origin ||
-    before.vars.TAKOSUMI_TAKOFORM_RUNNER_MODE !== "required" ||
-    before.vars.TAKOSUMI_FORBID_LOCAL_EXEC !== "true" ||
-    ["TAKOSUMI_ALLOWED_PROVIDERS", "TAKOSUMI_PROVIDER_MIRROR_ONLY",
-      "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY", "TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH"].some(name =>
-        Object.hasOwn(before.vars as object, name) || Object.hasOwn(after.vars as object, name)) ||
-    !ghcrRunnerImage.test(reviewedImage) ||
-    after.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== reviewedImage ||
-    (before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== undefined &&
-      (typeof before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== "string" ||
-        !ghcrRunnerImage.test(before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE))) ||
-    executionHostConfigured(before, "production") ||
-    !executionHostConfigured(after, "production")) throw invalid();
-  const vars = { ...after.vars };
-  if (reviewedCheckoutOrigin !== undefined) {
-    if (webBillingConfigured(before, "production") ||
-      before.vars.TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN !== undefined ||
-      !validWebBillingCheckoutOrigin(reviewedCheckoutOrigin, "production") ||
-      !webBillingConfigured(after, "production") ||
-      vars[webBillingCheckoutOriginVar] !== reviewedCheckoutOrigin) throw invalid();
-    delete vars[webBillingCheckoutOriginVar];
-  }
-  const services = after.services.filter((entry) => !isExecutionHostBinding(entry) &&
-    (reviewedCheckoutOrigin === undefined || !isWebBillingBinding(entry)));
-  if (before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE === undefined)
-    delete vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;
-  else vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE = before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;
-  if (!platformWorkerCodeEqual(before, { ...after, services, vars })) throw invalid();
   return previous;
 }
 
@@ -3577,7 +3521,7 @@ function capsuleOwnerPredecessor(source: string): string {
   return before;
 }
 
-function hasCapsuleOwnerHandler(version: unknown, expected: string): boolean {
+export function hasCapsuleOwnerHandler(version: unknown, expected: string): boolean {
   if (!record(version) || version.id !== expected || !record(version.resources) ||
       !record(version.resources.script) || !Array.isArray(version.resources.script.named_handlers)) return false;
   const matches = version.resources.script.named_handlers.filter(entry =>
@@ -3607,10 +3551,17 @@ export function hasWebBillingEntrypoint(version: unknown, expected: string): boo
       platformWorkerCodeEqual([...handler.handlers].sort(codePointCompare), ["fetch", "webBilling"]));
 }
 
-function hasStagingComputeDependency(
+/** Control and Compute must serve the same runner the Web asks them to run. */
+export function hasComputeDependency(
+  environment: PlatformEnvironment,
   control: unknown, controlVersion: string, compute: unknown, computeVersion: string, reviewedImage: string | undefined,
 ): boolean {
   if (!reviewedImage || !ghcrRunnerImage.test(reviewedImage)) return false;
+  const suffix = environment === "staging" ? "-staging" : "";
+  const controlName = `takoserver-control${suffix}`;
+  const computeName = `takoserver-compute${suffix}`;
+  const registryImage = new RegExp(
+    `^registry\\.cloudflare\\.com/[a-f0-9]{32}/takoserver-${environment}-runner@sha256:[a-f0-9]{64}$`, "u");
   const bindings = (value: unknown, id: string): unknown[] | null =>
     record(value) && value.id === id && record(value.resources) && Array.isArray(value.resources.bindings)
       ? value.resources.bindings : null;
@@ -3625,10 +3576,10 @@ function hasStagingComputeDependency(
     record(entry) && entry.name === "ComputeFundedHost");
   const runtimeContainers = compute.resources.script_runtime.containers.filter(entry =>
     record(entry) && entry.class_name === "TakoserverComputeContainerObject" &&
-      entry.name === "takoserver-compute-staging" && record(entry.images) &&
+      entry.name === computeName && record(entry.images) &&
       typeof entry.images.runner === "string" &&
       Object.keys(entry.images).length === 1 &&
-      /^registry\.cloudflare\.com\/[a-f0-9]{32}\/takoserver-staging-runner@sha256:[a-f0-9]{64}$/u.test(entry.images.runner));
+      registryImage.test(entry.images.runner));
   if (controlHost.length !== 1 || !record(controlHost[0]) ||
     !platformWorkerCodeEqual(controlHost[0].handlers, ["fetch"]) || runtimeContainers.length !== 1 ||
     compute.resources.script_runtime.containers.length !== 1) return false;
@@ -3654,17 +3605,17 @@ function hasStagingComputeDependency(
   const mirrorDigest = image.slice(image.lastIndexOf("@") + 1);
   // The two protected Versions select the same runtime shape and mirror.
   // The reviewed GHCR index and its Cloudflare amd64 child have different digests.
-  return exact(controlBindings, "COMPUTE_CONTAINER", "takoserver-compute-staging") &&
-    plain(controlBindings, "DEPLOY_ENVIRONMENT", "staging") &&
-    plain(controlBindings, "WORKER_SURFACE", "takoserver-control-staging") &&
+  return exact(controlBindings, "COMPUTE_CONTAINER", computeName) &&
+    plain(controlBindings, "DEPLOY_ENVIRONMENT", environment) &&
+    plain(controlBindings, "WORKER_SURFACE", controlName) &&
     plain(controlBindings, "COMPUTE_RUNNER_DIGEST", reviewedImage.split("@")[1]!) &&
     plain(controlBindings, "COMPUTE_IMAGE_DIGEST", mirrorDigest) &&
     plain(controlBindings, "COMPUTE_INSTANCE", instance.text) &&
     plain(controlBindings, "COMPUTE_ENABLE_INTERNET", "true") &&
     !controlBindings.some(entry => record(entry) && entry.name === "COMPUTE_ADMISSION_PAUSED") &&
-    exact(computeBindings, "COMPUTE_FUNDED_HOST", executionHostService.service, "ComputeFundedHost") &&
-    plain(computeBindings, "DEPLOY_ENVIRONMENT", "staging") &&
-    plain(computeBindings, "WORKER_SURFACE", "takoserver-compute-staging") &&
+    exact(computeBindings, "COMPUTE_FUNDED_HOST", controlName, "ComputeFundedHost") &&
+    plain(computeBindings, "DEPLOY_ENVIRONMENT", environment) &&
+    plain(computeBindings, "WORKER_SURFACE", computeName) &&
     plain(computeBindings, "COMPUTE_IMAGE_NAME", "runner") &&
     plain(computeBindings, "COMPUTE_IMAGE_DIGEST", mirrorDigest) &&
     plain(computeBindings, "COMPUTE_INSTANCE", instance.text) &&
@@ -4259,7 +4210,7 @@ async function runPlatformWorkerCodePublication(
         if (!computeId || !controlVersion) throw new Error(activationError("compute_invalid"));
         const compute = (await nativeRead(`/workers/scripts/takoserver-compute-staging/versions/${computeId}`)).result;
         const computeLive = (await nativeRead(executionHostComputeDeployments)).result;
-        if (!hasStagingComputeDependency(controlVersion, activation.dependencyVersion, compute, computeId, activation.reviewedImage) ||
+        if (!hasComputeDependency("staging", controlVersion, activation.dependencyVersion, compute, computeId, activation.reviewedImage) ||
           !record(computeLive) || !Array.isArray(computeLive.deployments) ||
           !record(computeLive.deployments[0]) ||
           parseServingVersion(JSON.stringify(computeLive.deployments[0])) !== computeId) {
@@ -4937,6 +4888,80 @@ async function buildPlatformWorkerCodeDryRunSeal(
     root,
   );
   return dashboardAssetTreeSeal(output);
+}
+
+export type ProductionPlatformPackage = Readonly<{
+  entryDigest: string;
+  dashboardDigest: string;
+  /** One upload attempt of exactly the packaged bytes; returns the new Version. */
+  upload: (configSource: string, tag: string, message: string) => Promise<string>;
+  dispose: () => void;
+}>;
+
+/**
+ * Build the production Web once and hold private copies of its entry and
+ * assets. `wrangler versions upload` creates a Version only: routes, cron,
+ * workers.dev and the serving deployment stay as they are. `--strict` is left
+ * out: it aborts after any API write such as a secret change, and the calling
+ * lane already compares every binding and secret name itself.
+ */
+export async function packageProductionPlatform(
+  configSource: string,
+  configPath: string,
+  command: PlatformReleaseCommand = requiredCommand,
+  root: string = ROOT,
+): Promise<ProductionPlatformPackage> {
+  const custody = createGlobalTransientDirectory("takosumi-web-production-");
+  const dispose = () => {
+    makePhysicalTreeDirectoriesWritable(custody);
+    rmSync(custody, { recursive: true, force: true });
+  };
+  try {
+    await runPlatformWorkerCodeGate(command, root);
+    const dashboard = await buildPlatformDashboardOnce("production", command, root);
+    const assets = join(custody, "dashboard");
+    copyExactAssetTree(resolve(root, "dashboard/dist"), assets, dashboard);
+    const project = (source: string) => createPlatformDryRunConfigForPaths(
+      platformWorkerCodeWithoutMigrations(source), configPath,
+      resolve(root, "deploy/platform/entry-worker.ts"), assets);
+    const bundle = join(custody, "bundle");
+    mkdirSync(bundle, { mode: 0o700 });
+    const config = project(configSource);
+    let seal: DashboardAssetSeal;
+    try {
+      seal = await buildPlatformWorkerCodeDryRunSeal(config.path, bundle, command, root);
+    } finally {
+      config.dispose();
+    }
+    const entry = platformWorkerCodeEntrypoint(seal, bundle);
+    const entryDigest = digest(readStablePhysicalBytes(entry, "platform_worker_code_bundle_invalid"));
+    const identity = physicalTreeIdentitySeal(custody);
+    return {
+      entryDigest,
+      dashboardDigest: dashboard.digest,
+      dispose,
+      async upload(source, tag, message) {
+        if (!platformWorkerCodeEqual(identity, physicalTreeIdentitySeal(custody))) {
+          throw new Error("platform_worker_code_bundle_digest_drift");
+        }
+        const selected = project(source);
+        try {
+          const result = await command([
+            WRANGLER, "versions", "upload", entry, "--no-bundle",
+            "--config", selected.path, "--tag", tag, "--message", message,
+          ], undefined, root);
+          return parseUploadedVersion(`${result.stdout}\n${result.stderr}`);
+        } finally {
+          // The uploaded Version is read back in full. A cleanup failure must
+          // not hide its identity from the operator.
+          try { selected.dispose(); } catch { /* reported by the readback */ }
+        }
+      },
+    };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
 
 // Wrangler writes a timestamped README and a source map containing transient
@@ -8265,7 +8290,7 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
   };
 }
 
-function platformWorkerCodeExpectedBindings(
+export function platformWorkerCodeExpectedBindings(
   config: Record<string, unknown>,
 ): Map<string, Record<string, unknown>> {
   const output = new Map<string, Record<string, unknown>>();
@@ -8343,7 +8368,7 @@ function platformWorkerCodeExactKeys(
   }
 }
 
-function platformWorkerCodeEqual(left: unknown, right: unknown): boolean {
+export function platformWorkerCodeEqual(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (Array.isArray(left) && Array.isArray(right)) {
     return left.length === right.length &&
@@ -10808,7 +10833,7 @@ function normalizePlatformCommandBytes(
   return value instanceof Uint8Array ? value : new Uint8Array(value);
 }
 
-function platformFailureDiagnostic(error: unknown): Readonly<{
+export function platformFailureDiagnostic(error: unknown): Readonly<{
   code: string;
   message: string;
   command: string | null;

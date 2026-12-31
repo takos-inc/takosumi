@@ -15,8 +15,7 @@ Publication, local recovery, and platform deployment have separate authorities:
 - `takosumi-runner-image recover-journal` is the only operation that can bind a
   replacement local publication-journal inode. It writes private local metadata
   only and never calls a registry or provider.
-- `takosumi-platform-staging` / `takosumi-platform` plan and execute are the
-  only full Worker and Container configuration mutation. Runner `verify` is a
+- `takosumi-platform-staging` plan and execute are the only full Worker and Container configuration mutation. Runner `verify` is a
   readback-only post-step and never invokes `wrangler deploy`.
 
 `reconcile` changes no image or provider configuration, but it obtains a fresh
@@ -621,7 +620,8 @@ bun run deploy -- takosumi-platform-staging execute \
   --evidence /absolute/non-worktree-release-state/platform-evidence.json
 ```
 
-For production, use `takosumi-platform`. The platform plan fully validates every
+Production Web has no Container and does not use this lane; see
+[Production Web release](./web-production.md). The platform plan fully validates every
 matching published standard v3 or metered v4 runner build record. A valid
 metered v4 is available for inspection but is refused for activation before
 build or provider work; its local-only v2 proof cannot authorize a v6 platform
@@ -699,7 +699,7 @@ evidence retains the exact predecessor Worker Version. Choose either a forward
 repair or a reviewed restore; do not blind-retry an unknown publication or
 platform mutation. The reviewed platform plan also retains the exact predecessor
 Container application/image state and an image-only sealed restore closure. Use
-that same plan with the environment's `takosumi-platform[-staging] restore`
+that same plan with the `takosumi-platform-staging restore`
 action: it restores the predecessor Container image with immediate rollout,
 then the exact predecessor Worker Version at 100 percent, and requires both
 public Version and authoritative Container identity/image/health readback.
