@@ -23,6 +23,7 @@ COPY cli /work/cli
 # The CLI statically imports this REST transport for its optional migrate-d1
 # command. It does not need the Cloudflare Worker distribution or build tools.
 COPY deploy/cloudflare/d1-rest-transport.ts /work/deploy/cloudflare/d1-rest-transport.ts
+COPY deploy/platform/sign_in_issuer_update_hold.ts /work/deploy/platform/sign_in_issuer_update_hold.ts
 COPY deploy/node-postgres/package.json /work/deploy/node-postgres/package.json
 COPY deploy/node-postgres/src /work/deploy/node-postgres/src
 COPY worker/src/state_crypto.ts /work/worker/src/state_crypto.ts
@@ -72,6 +73,7 @@ COPY --from=deps --chown=bun:bun /work/accounts/contract /app/accounts/contract
 COPY --from=deps --chown=bun:bun /work/accounts/service /app/accounts/service
 COPY --from=deps --chown=bun:bun /work/cli /app/cli
 COPY --from=deps --chown=bun:bun /work/deploy/node-postgres /app/deploy/node-postgres
+COPY --from=deps --chown=bun:bun /work/deploy/platform/sign_in_issuer_update_hold.ts /app/deploy/platform/sign_in_issuer_update_hold.ts
 COPY --from=deps --chown=bun:bun /work/worker/src/state_crypto.ts /app/worker/src/state_crypto.ts
 COPY --from=deps --chown=bun:bun /work/deploy/cloudflare/d1-rest-transport.ts /app/deploy/cloudflare/d1-rest-transport.ts
 COPY --from=dashboard --chown=bun:bun \
