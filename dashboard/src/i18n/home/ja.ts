@@ -90,7 +90,7 @@ export const jaHome = {
   "auth.support": "サポート",
   "auth.termsOfService": "利用規約",
   "common.cancel": "キャンセル",
-  "common.executionReadOnly": "この端末では実行料金を承認できません。",
+  "common.executionReadOnly": "この端末では操作できません。ブラウザで開いてください。",
   "common.daysAgo": "{n}日前",
   "common.details": "詳細",
   "common.discoveryUnavailable": "接続先の情報を読み込めませんでした。",

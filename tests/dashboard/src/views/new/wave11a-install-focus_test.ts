@@ -129,7 +129,7 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(exec).not.toContain("disabled={applying() || checkingApply()}");
     expect(exec).toContain("if (discarding() || applying() || restarting() || approving()) return;");
 
-    // Reload costs keeps focus during retry and restores cleanly if the button unmounts on recovery.
+    // The destination retry keeps focus during retry and restores cleanly if the button unmounts on recovery.
     expect(exec).toContain("const [retryingPlanCostFor, setRetryingPlanCostFor] = createSignal<string>();");
     expect(exec).toContain("const reloadPlanCost = async (button?: HTMLButtonElement) => {");
     expect(exec).toContain("busy={planCost.loading || retryingPlanCostFor() === reviewedPlanRunId()}");

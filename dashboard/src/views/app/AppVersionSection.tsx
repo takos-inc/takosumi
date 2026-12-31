@@ -15,7 +15,7 @@ import type {
 import { versionLabel } from "../../lib/app-page.ts";
 import { repositoryLabel } from "../../lib/app-page-details.ts";
 import { isImeComposing } from "../../lib/ime.ts";
-import { revisionCostIssue } from "./revision-offers.ts";
+import { revisionDestinationIssue } from "./revision-offers.ts";
 import { RevisionRecoveryLink } from "./RevisionRecoveryLink.tsx";
 import { t } from "../../i18n/index.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
@@ -165,29 +165,22 @@ export default function AppVersionSection(props: {
     showAllPrevious() ? previous() : previous().slice(0, PREVIOUS_VERSIONS_SHOWN);
   createEffect(() => props.onShownVersions(shownPrevious().map((version) => version.id)));
   const review = props.review;
-  const operatorProblem = () => revisionCostIssue(props.operatorReviewStatus);
-  const updateCost = () => (
+  const operatorProblem = () => revisionDestinationIssue(props.operatorReviewStatus);
+  const updateDestination = () => (
     <>
       <Show when={props.customerRunnerDestination}>
         {(destination) => <p data-testid="app-customer-runner-consent">
-          {t("app.version.runnerDestination")} · <bdi>{destination()}</bdi><br />
-          {t("app.version.runnerCostApproval")}
-          <Show when={billingReadOnly()}><br />{t("app.version.customerReadOnly")}</Show>
+          {t("app.version.runnerDestination")}: <bdi>{destination()}</bdi>
         </p>}
       </Show>
-      <Show when={props.operatorApprovalRequired}>
-        <div data-testid="app-operator-revision-review">
-          <p>{t("app.version.operatorCostApproval")}</p>
-          <details>
-            <summary>{t("app.version.costDetails")}</summary>
-            <p>{t("app.version.operatorCostDetails")}</p>
-          </details>
-          <Show when={operatorProblem()}>{(problem) => <>
-            <p role="alert">{problem()}</p>
-            <RevisionRecoveryLink reason={props.operatorReviewStatus} onReturn={props.onRefreshRunner} />
-          </>}</Show>
-          <Show when={billingReadOnly()}><p role="status">{t("app.version.operatorReadOnly")}</p></Show>
-        </div>
+      <Show when={props.operatorApprovalRequired && operatorProblem()}>
+        {(problem) => <div data-testid="app-operator-revision-review">
+          <p role="alert">{problem()}</p>
+          <RevisionRecoveryLink reason={props.operatorReviewStatus} onReturn={props.onRefreshRunner} />
+        </div>}
+      </Show>
+      <Show when={(props.operatorApprovalRequired || props.customerRunnerDestination) && billingReadOnly()}>
+        <p role="status">{t("app.version.readOnly")}</p>
       </Show>
       <Show when={props.runnerApprovalUnavailable}>
         <p role="alert">{t("app.version.runnerUnavailable")}</p>
@@ -301,7 +294,7 @@ export default function AppVersionSection(props: {
             onClick={props.onRecheckRelease}>{t("app.version.checkAgain")}</Button>
         </Show>
         <Show when={showPreparation()}>
-          {updateCost()}
+          {updateDestination()}
           <Button
             variant={saved() || updateAvailable() ? "primary" : "secondary"}
             type="button"
@@ -315,7 +308,6 @@ export default function AppVersionSection(props: {
           >
             {props.release?.status === "available"
               ? t("app.version.prepareRelease")
-              : props.operatorApprovalRequired || props.customerRunnerDestination ? t("app.version.check")
               : saved() || updateAvailable() ? t("app.version.reviewUpdate")
               : t("app.version.check")}
           </Button>
@@ -390,11 +382,8 @@ export default function AppVersionSection(props: {
         <Show when={pinnedVersionRef()}>
           <p class="ap-muted" data-testid="app-pinned-version-manual-updates">{t("app.version.pinnedManualOnly")}</p>
         </Show>
-        <Show when={props.customerApprovalRequired}>
-          <p class="ap-muted">{t("app.version.customerManualOnly")}</p>
-        </Show>
-        <Show when={props.operatorApprovalRequired}>
-          <p class="ap-muted">{t("app.version.operatorManualOnly")}</p>
+        <Show when={props.customerApprovalRequired || props.operatorApprovalRequired}>
+          <p class="ap-muted">{t("app.version.destinationManualOnly")}</p>
         </Show>
         <Show when={props.autoUpdateError}>
           {(message) => <p class="wa-error" role="alert">{message()}</p>}
@@ -509,7 +498,7 @@ export default function AppVersionSection(props: {
       <Show when={!props.existingChange}>
       <details class="ap-subsection ap-version-disclosure" onToggle={(event) => setManualOpen(event.currentTarget.open)}>
         <summary><strong>{t("app.version.pinTitle")}</strong></summary>
-        <Show when={manualOpen() && !showPreparation()}>{updateCost()}</Show>
+        <Show when={manualOpen() && !showPreparation()}>{updateDestination()}</Show>
         <Show when={manualFeedback() && props.error}>
           {(message) => <p class="wa-error" role="alert">{message()}</p>}
         </Show>

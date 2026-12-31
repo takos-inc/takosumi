@@ -686,12 +686,12 @@ starting a Run. The matching review ID can be sent on one `POST /plan` with the
 same body. A changed owner, destination, registration, connection or app state
 invalidates the review; the ordinary Plan still performs its own authorization.
 
-Before offering a paid retry, the web client requests a quote with
+Before offering a metered retry, the web client requests a review with
 `POST /api/v1/capsules/{capsuleId}/retry-initial-plan-review`. It uses the same
 `compatibilityReportId` and `Idempotency-Key` as the intended retry. This read
 cannot start or resume a Run. It returns the execution offer, a null offer for
-a free destination, or the previously accepted Plan ID. The owner can approve the
-displayed price and destination by sending the matching
+an unmetered destination, or the previously accepted Plan ID. The owner can approve the
+displayed destination by sending the matching
 `X-Takosumi-Execution-Approval` header with the retry. Changed terms require a
 new review.
 
@@ -982,7 +982,7 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | DELETE | `/api/v1/install-plans/{installPlanId}` | Discard an install attempt, or an install plan before it recorded its app |
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
 
-To display the execution destination and cost, use GET on the matching
+To display the execution destination and its status, use GET on the matching
 `runner-preference` path. This read returns the same settings fields as an
 open listing with profiles and an empty `installPlans` array. It does not
 load installation history, quote past attempts or authorize execution.
@@ -1078,11 +1078,20 @@ attempt. The Run owner checks the selected profile
 and provider policy at execution. Selecting a profile does not provide a
 Runner URL, access to credentials or approval to spend.
 
-An operator-backed first install can opt in to one combined execution price
-confirmation. A ready `runnerExecutionReviews[runnerProfileId]` may offer
-`totalInstallMaximumMicros: 200000`. Only after showing that preparation is
-capped at $0.10 and Plan plus Apply at another $0.10 (total at most $0.20,
-excluding app hosting) may the client send the same value inside the existing
+The dashboard names the destination on app actions and does not repeat its price.
+A person accepts Takoserver's unit prices and monthly limit in the Takoserver
+contract. The review fields below still carry the current offer: the client
+echoes them so the server can check that the contract, destination and remaining
+limit have not changed, and the caps stay enforced. Another client must make sure
+the person has accepted the destination's price before it sends an
+acknowledgment. If a review changes, show the current destination and wait for
+the person to act again. Never resubmit automatically.
+
+An operator-backed first install can opt in to one combined execution
+review. A ready `runnerExecutionReviews[runnerProfileId]` may offer
+`totalInstallMaximumMicros: 200000`. Preparation is capped at $0.10 and Plan
+plus Apply at another $0.10 (total at most $0.20, excluding app hosting). When
+the person installs, the client sends the same value inside the existing
 POST `executionReview` acknowledgment. The server verifies the two current
 Host offers and stores their different stage price identities privately. The
 POST response and subsequent exact Plan GET include
@@ -1120,10 +1129,10 @@ cannot add a combined budget to an older attempt.
 A prepared install with no combined budget can qualify for the same checks
 on its remaining work. The input sheet returns `preparedCreateReviewId`,
 `canInstallInBackground: true` and a ready `planExecutionReview`. No payment
-is authorized by reading the sheet. Show the destination, the remaining
-Plan and Apply price (up to $0.10 together), separate hosting charges and
-the conditions for continuing in the background. After the creator clicks
-Install, recheck the same generation, offer, selected connections and price.
+is authorized by reading the sheet. The remaining Plan and Apply are capped at
+$0.10 together, excluding hosting. Show the destination and the conditions for
+continuing in the background. After the creator clicks
+Install, recheck the same generation, offer and selected connections.
 Send `expectedGeneration`, `continue: true`, `installWhenReady: true`,
 `preparedCreateReviewId` and the explicit `planExecutionReview` in one PATCH.
 Include `allowInstallerMcp: true` only for the disclosed offer below.
@@ -1516,8 +1525,8 @@ available.
 
 For an applied app, you can retry an interrupted request using the same `Idempotency-Key` (1–256 bytes). A retry by the same caller for the same app reuses the saved Plan. Use a new key for a new uninstall attempt.
 
-The Web client can combine the danger and execution-cost confirmation into
-one dialog by first calling `POST /api/v1/capsules/{capsuleId}/uninstall-review`
+The Web client can name the execution destination in its one danger
+dialog by first calling `POST /api/v1/capsules/{capsuleId}/uninstall-review`
 with no query and `{action:"uninstall"|"remove-now",expectedStateVersionId,
 expectedStateGeneration,graceDays?}`. The expected state must be applied and
 current. For a scheduled deletion, include the current Host `graceDays`; for
@@ -1526,7 +1535,7 @@ and deletion requests. This preview is owner-session-only and read-only. It
 returns `{executionReview:null}` for verified unmetered execution, a current
 opaque `executionReview` for paid execution, or `{existingPlanRunId}` when the
 exact immediate keyed Plan already exists. It does not resume that Plan.
-Present the deletion effect and the returned execution destination/cost in
+Present the deletion effect and the returned execution destination in
 the same danger dialog. Only after the person confirms, send the matching
 `DELETE /api/v1/capsules/{capsuleId}` or
 `DELETE /api/v1/capsules/{capsuleId}?immediate=true` once, with

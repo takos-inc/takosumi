@@ -3,7 +3,7 @@
 Put an install link in a README or on a website, and readers can open the app install screen with
 the source already filled in. The link only fills in the form. **Opening it creates nothing.**
 Pressing **Review settings** reads the Git version and shows the version and configuration. The person checks
-required connections, inputs and the cost, then chooses **Install** to apply the changes.
+required connections, inputs and planned changes, then chooses **Install** to apply the changes.
 Open **Configuration** for connections, the app name and optional settings; the resource list is under **Resource details**.
 
 Get the repository into the shape described in
@@ -173,16 +173,16 @@ The first screen is the same one shown in the
 ## Installing from the Store
 
 Choose an app to open its details. Browsing the listing starts no installation.
-The app page shows the destination and any execution charges before **Install**.
+The app page shows the destination next to **Install**.
 The execution destination comes from your settings and can differ from the cloud that hosts the app.
 
 For a reviewed release that only creates new resources, one press can cover preparation,
-the plan and installation within the displayed limit. Once Takosumi accepts background
+the plan and installation. Once Takosumi accepts background
 installation, you can leave the page. Return to the same app in the Store to see progress
 or continue setup. When one saved request matches the reviewed version and has no
 existing app, the Store opens its settings directly. Opening or refreshing this
-page does not submit another request or authorize a charge. If several requests
-match, choose the one you want. If the version, destination, permissions or charges
+page does not submit another request. If several requests
+match, choose the one you want. If the version, destination or permissions
 change, or the app needs input, Takosumi pauses. Read the new details before you
 continue.
 
@@ -192,7 +192,7 @@ continue.
    After signing in, they return to the install screen.
 2. The app page shows its name, description and a compact version choice. **About this app** contains the repository and pinned version.
 3. Pressing **Review settings** pins `ref` to a commit and checks the repository. The person checks the
-   version, configuration, required connections and settings, and cost, then chooses
+   version, configuration, required connections and settings, then chooses
    **Install** to apply them. To enter a Git URL manually, choose **Install from Git** in the Store, enter the URL,
    then choose **Continue**. An existing app
    also offers **Open** and **Set up another app**.

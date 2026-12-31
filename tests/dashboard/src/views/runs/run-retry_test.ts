@@ -304,7 +304,7 @@ describe("retryPlanForRun", () => {
     },
   );
 
-  test("a failed initial Plan waits for exact execution consent and preserves its retry key and body", async () => {
+  test("a failed initial Plan echoes the exact operator review once and preserves its retry key and body", async () => {
     const realFetch = globalThis.fetch;
     const prior = run({ type: "plan", baseStateGeneration: 0, sourceSnapshotId: "snap_initial",
       compatibilityReportId: "rep_initial" });
@@ -332,7 +332,7 @@ describe("retryPlanForRun", () => {
         confirm: async () => { confirmations++; return true; },
       });
       expect(result).toBe("run_approved");
-      expect(confirmations).toBe(1);
+      expect(confirmations).toBe(0);
       expect(requests).toEqual([
         { body: '{"compatibilityReportId":"rep_initial"}', key: `install-retry:${prior.id}`, approval: null },
         { body: '{"compatibilityReportId":"rep_initial"}', key: `install-retry:${prior.id}`,

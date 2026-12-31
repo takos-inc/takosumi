@@ -288,10 +288,10 @@ describe("installed app page", () => {
     expect(version).not.toContain("IMMUTABLE_GIT_COMMIT.test(version.current?.commit)");
   });
 
-  test("paid version discovery names the work before it starts and retains the current review", () => {
-    expect(version).toContain('props.operatorApprovalRequired || props.customerRunnerDestination ? t("app.version.check")');
-    expect(version).toContain('t("app.version.operatorCostApproval")');
-    expect(version).toContain('t("app.version.runnerCostApproval")');
+  test("updates name a customer cloud, never a price, and retain the current review", () => {
+    expect(version).toContain('{t("app.version.runnerDestination")}: <bdi>{destination()}</bdi>');
+    expect(version).not.toMatch(/app\.version\.\w*(?:Cost|Price)/u);
+    expect(workspace).toContain("const accepted = operator || await confirm({");
     expect(workspace).toContain("resolvePinnedStableRevisionTarget(version.repository.url, version.current.commit)");
     expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent, inlineOffer)");
     expect(workspace).toMatch(/versionPlanApi\.planRevision\(capsuleId\(\), ref, isCurrent,\s*customerExecutionConsent, operatorRevisionReview\)/u);
@@ -351,7 +351,7 @@ describe("installed app page", () => {
     expect(attention).toContain("appUninstallBanner(app(), props.displayName)");
   });
 
-  test("uninstall shows deletion and any execution costs in the same confirmation", () => {
+  test("uninstall shows deletion and its destination in the same confirmation", () => {
     expect(uninstallActions).toContain("await readRemovalOffer(capsule, intent");
     expect(uninstallActions).not.toContain("withAppExecutionReview(");
     expect(uninstallActions).toContain("await abandonUnappliedCapsule(currentInst");
@@ -391,7 +391,7 @@ describe("installed app page", () => {
     for (const action of [scheduleAction, now]) {
       expect(action).toContain("await removalTerms(");
       expect(action.indexOf("await removalTerms(")).toBeLessThan(action.indexOf("await ctx.confirm("));
-      expect(action).toContain("termsQuote.cost");
+      expect(action).toContain("termsQuote.destination");
       expect(action).toContain("!sameRemoval(ctx, selection, view)");
     }
     expect(now).toContain('action: "remove-now", idempotencyKey');

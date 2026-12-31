@@ -89,6 +89,7 @@ import { createRunnerPreference } from "../../lib/runner-preference.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
 import { currentCustomerRunnerConsent, runnerSelectionMatches } from "./install-destination.ts";
+import { takoserverName } from "../../lib/execution-review-data.ts";
 import { ExecutionRecovery } from "./ExecutionRecovery.tsx";
 import { installExecutionDecision, type InstallExecutionDecision } from "./install-destination.ts";
 import type { InstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
@@ -609,7 +610,7 @@ export default function AppInstallPage(props: {
       preference.current() === "" ? "current" : "all");
   };
   // A Store visit with an existing installation can open that app without
-  // a price review. A new, deliberate setup always obtains a fresh quote.
+  // a destination review. A new, deliberate setup always obtains a fresh one.
   const needsExecutionPreview = createMemo(() => {
     if (showSeparateInstall()) return true;
     if ((standaloneStoreLink() || transferredProjection) && installedApps.state === "pending") return false;
@@ -982,10 +983,10 @@ export default function AppInstallPage(props: {
     window.addEventListener("focus", returned, { signal });
     document.addEventListener("visibilitychange", returned, { signal });
   };
-  // The price lookup never authorizes work. Bind the click to the exact app,
-  // cost and payer even when optional install settings remain closed.
+  // The review lookup never authorizes work. Bind the click to the exact app,
+  // destination and payer even when optional install settings remain closed.
   // The default action names its deployment Host. Choosing a different
-  // connection keeps the execution quote, but does not opt into auto-create.
+  // connection keeps the execution review, but does not opt into auto-create.
   const [chooseDeployment, setChooseDeployment] = createSignal(false);
   const [installSettingsMount, setInstallSettingsMount] = createSignal<HTMLElement>();
   const [outdatedReview, setOutdatedReview] = createSignal<string>();
@@ -1961,23 +1962,20 @@ export default function AppInstallPage(props: {
                     {(mount) => <Portal mount={mount()}>
                       <Show when={!runnerSettingsLoading() && !missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
                         {(profile) => <p class="iv-setup-note" data-testid="runner-settings-restored">
-                          {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
-                          <Show when={profile().compute}>
-                            <br />{t(profile().compute === "operator" ? "installStore.runnerOperatorSummary" : "installStore.runnerCustomerCost")}
-                          </Show>
+                          {t("installStore.runnerProfile")}: <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
                         </p>}
                       </Show>
                       <Show when={!restoredRunner() && customerDestination()}>
                         {(destination) => <p class="iv-setup-note" data-testid="install-customer-execution-consent">
-                          {t("installStore.runnerProfile")} · <bdi>{destination().label}</bdi><br />
-                          {t("installStore.runnerCustomerCost")}
+                          {t("installStore.runnerProfile")}: <bdi>{destination().label}</bdi>
                         </p>}
                       </Show>
                       <Show when={activeExecutionOffer()}>
                         {(offer) => <div class="iv-install-settings-content" data-testid="install-execution-settings">
                           <div class="iv-destination-row">
-                            <h3>{t(offer().createWhenReady ? "installStore.combinedTitle"
-                              : chooseDeployment() ? "installStore.chooseAfterPreparation" : "installStore.executionConsentTitle")}</h3>
+                            <h3>{offer().createWhenReady
+                              ? <>{t("installStore.planTarget")}: <bdi>{takoserverName(offer().label, offer().id)}</bdi></>
+                              : t("installStore.chooseAfterPreparation")}</h3>
                             <Show when={offer().totalInstallMaximumMicros === 200_000 && reviewedStoreInstall()}>
                               <button type="button" class="iv-destination-switch" disabled={verifyingInstalled()}
                                 onClick={() => setChooseDeployment(!chooseDeployment())}>
@@ -1985,55 +1983,29 @@ export default function AppInstallPage(props: {
                               </button>
                             </Show>
                           </div>
-                          <dl class="iv-install-facts">
-                            <div>
-                              <dt>{t("installStore.runnerProfile")}</dt>
-                              <dd><bdi>{offer().label}</bdi>
-                                <Show when={!offer().createWhenReady}>
-                                  <span>{t("installStore.runnerOperatorSummary")}</span>
-                                </Show>
-                              </dd>
-                            </div>
-                            <div>
-                              <dt>{t("installStore.installCharge")}</dt>
-                              <dd>
-                                <span id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
-                                  offer().totalInstallMaximumMicros === 200_000
-                                  ? "installStore.combinedCap" : "installStore.executionConsentCap")}</span>
-                                <Show when={offer().createWhenReady}>
-                                  <span>{t("installStore.installPriceParts")}</span>
-                                </Show>
-                              </dd>
-                            </div>
-                            <div>
-                              <dt>{t("installStore.billing")}</dt>
-                              <dd>
-                                <span>{t("installStore.planSharedBase")}</span>
-                                <Show when={offer().createWhenReady} fallback={
-                                  <span id="iv-install-price">{t(offer().totalInstallMaximumMicros === 200_000
-                                    ? "installStore.combinedHint" : "installStore.executionConsentHint")}</span>
-                                }>
-                                  <span>{t("installStore.hostedUsage")}</span>
-                                </Show>
-                              </dd>
-                            </div>
-                          </dl>
-                          <Show when={offer().createWhenReady}><p>{t("installStore.createIfReady")}</p></Show>
+                          <Show when={offer().createWhenReady}
+                            fallback={<p>{t("installStore.runnerProfile")}: <bdi>{takoserverName(offer().label, offer().id)}</bdi></p>}>
+                            <p>{t("installStore.createIfReady")}</p>
+                          </Show>
                         </div>}
                       </Show>
                     </Portal>}
                   </Show>
                   <Show when={!needsExecutionSetup() && !runnerSettingsLoading() && customerPreparation()}>
                     <p class="iv-setup-note" id="iv-customer-preparation" data-testid="install-customer-approval-required">
-                      {t("installStore.runnerProfile")} · <bdi>{customerDestination()!.label}</bdi><br />
-                      {t("installStore.runnerCustomerApproval")}
+                      {t("installStore.runnerProfile")}: <bdi>{customerDestination()!.label}</bdi><br />
+                      {t("installStore.reviewBeforeInstall")}
                     </p>
                   </Show>
                   <Show when={activeExecutionOffer()}>
                     {(offer) => <section class="iv-execution-consent" data-testid="install-execution-consent">
+                      <p id="iv-install-destination" data-testid="install-destination">
+                        {t(offer().createWhenReady ? "installStore.planTarget" : "installStore.runnerProfile")}:{" "}
+                        <bdi>{takoserverName(offer().label, offer().id)}</bdi>
+                      </p>
                       <Show when={reviewAfterPreparation()}>
-                        <p class="muted" id="iv-preparation-review" data-testid="install-store-paid-preparation-review">
-                          {t("installStore.storePreparationReview")}
+                        <p class="muted" id="iv-preparation-review" data-testid="install-review-before-create">
+                          {t("installStore.reviewBeforeInstall")}
                         </p>
                       </Show>
                       <Show when={offer().createWhenReady && offer().installerMcp}>
@@ -2046,12 +2018,11 @@ export default function AppInstallPage(props: {
                       </Show>
                       <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
                         <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
-                          aria-describedby={offer().createWhenReady && offer().installerMcp
-                            ? "iv-installer-mcp-consent" : reviewAfterPreparation() ? "iv-preparation-review" : undefined}
+                          aria-describedby={["iv-install-destination", offer().createWhenReady && offer().installerMcp
+                            ? "iv-installer-mcp-consent" : reviewAfterPreparation() ? "iv-preparation-review" : undefined]
+                            .filter(Boolean).join(" ")}
                           onClick={() => install(offer().separateFrom, undefined, offer())}>
-                          {t(offer().createWhenReady ? "installStore.installNowButton" :
-                            offer().totalInstallMaximumMicros === 200_000
-                            ? "installStore.combinedButton" : "installStore.executionConsentButton")}
+                          {t("installStore.prepare")}
                         </Button>
                       </Show>
                     </section>}
@@ -2084,9 +2055,7 @@ export default function AppInstallPage(props: {
                               >
                                 {partialInventory() && !needsFreshInstalledBeforeStart()
                                   ? t("installStore.installSeparate")
-                                  : customerPreparation()
-                                    ? t("installStore.executionConsentButton")
-                                    : t("installStore.prepare")}
+                                  : t("installStore.prepare")}
                               </Button>
                             </div>
                             <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>

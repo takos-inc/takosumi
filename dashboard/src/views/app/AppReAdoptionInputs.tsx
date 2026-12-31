@@ -232,7 +232,7 @@ export default function AppReAdoptionInputs(props: {
                 return await props.currentExecutionConsent!(isCurrentSubmit);
               } catch (cause) {
                 // No request has been sent. Keep the answers editable when
-                // the person declines or the reviewed price has changed.
+                // the person declines or the reviewed destination has changed.
                 if (isCurrentSubmit()) setOperation(undefined);
                 throw cause;
               }

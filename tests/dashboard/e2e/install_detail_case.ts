@@ -368,6 +368,13 @@ async function waitForPlan(page: Page): Promise<Locator> {
   return review;
 }
 
+/** App actions name a destination. Only Takoserver's contract screens show a price. */
+const PRICE_TEXT = /\$\s?\d|per started minute|monthly fee|pricing|estimated cost|\bcosts?\b|\bcharges?\b|\bbill(?:s|ed)\b|料金|課金|基本料/iu;
+async function expectNoPrice(scope: Locator): Promise<void> {
+  // textContent also covers closed disclosures.
+  expect(await scope.textContent()).not.toMatch(PRICE_TEXT);
+}
+
 /** Advance one InstallExecution fallback interval and confirm the exact Run GET. */
 async function advanceInstallRunPoll(page: Page, runPath: string): Promise<void> {
   await Promise.all([
@@ -2568,7 +2575,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(JSON.stringify(f.attempts.log.creates)).not.toContain("fixture-secret-value");
       await expectNothingStored(page, "fixture-secret-value");
     });
-    test("default configuration keeps editors and infrastructure folded while cost and install stay visible", async ({ page }) => {
+    test("default configuration keeps editors and infrastructure folded and shows Install without a price", async ({ page }) => {
       const f = await detailFixture(page, base, false, false, "estimated");
       await page.goto(sourceUrl);
       await openInstallSheet(page);
@@ -2581,7 +2588,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByTestId("install-app-name")).not.toBeVisible();
       await expect(page.getByTestId("install-optional-settings").locator("input").first()).not.toBeVisible();
       await expect(installSheet(page).getByTestId("install-plan-resources")).not.toBeVisible();
-      await expect(review.getByTestId("install-plan-cost")).toBeVisible();
+      await expect(review.getByTestId("install-plan-cost")).toHaveCount(0);
+      await expectNoPrice(page.locator("main"));
       await expect(installSheet(page).locator('.iv-change-counts[aria-label="Changes"]')).not.toBeVisible();
       for (const width of [320, 375, 414, 768]) {
         await page.setViewportSize({ width, height: 900 });
@@ -2857,13 +2865,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       } finally {
         pending.resolve();
       }
-      await expect(page.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Install" })).toBeEnabled();
       await expect(page.getByTestId("runner-settings-required")).toHaveCount(0);
       expect(fixture.attempts.log.creates).toHaveLength(0);
       expect(fixture.mutations).toEqual([]);
     });
 
-    test("execution destination read outage recovers by Retry before an explicit priced install", async ({ page }) => {
+    test("execution destination read outage recovers by Retry before an explicit install", async ({ page }) => {
       const fixture = await detailFixture(page, base, false, false, "estimated", {
         runnerComputeProvider: "operator",
         backgroundInstall: () => ({ stage: "preparing" }),
@@ -2884,15 +2892,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(start).toHaveCount(0);
       expect(fixture.attempts.log.creates).toHaveLength(0);
       await notice.getByRole("button", { name: "Retry" }).click();
-      await expect(start).toHaveCount(0);
+      await expect(start).toHaveCount(1);
       expect(fixture.attempts.log.creates).toHaveLength(0);
       const consent = page.getByTestId("install-execution-consent");
       const settings = page.getByTestId("install-source-fields");
       await expect(settings).not.toHaveAttribute("open", "");
-      await expect(settings.locator("#iv-preparation-price")).toBeHidden();
+      await expectNoPrice(page.locator("main"));
       expect(fixture.attempts.log.creates).toHaveLength(0);
       expect(fixture.mutations).not.toContain(applyMutation);
-      await consent.getByRole("button", { name: "Prepare to install" }).click();
+      await consent.getByRole("button", { name: "Install" }).click();
       await expect.poll(() => fixture.attempts.log.creates.length).toBe(1);
       expect(fixture.attempts.log.creates[0]).toMatchObject({ executionReview: {
         runnerProfileId: "paid", runnerPreferenceRevision: 2, payer: "operator",
@@ -2932,7 +2940,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       } finally {
         costReply.resolve();
       }
-      await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");
+      await expect(review.getByTestId("install-plan-cost")).toHaveCount(0);
+      await expectNoPrice(review);
       await page.screenshot({ path: test.info().outputPath("install-review-390.png") });
       await expect(page.getByTestId("background-install-progress")).toHaveCount(0);
       expect(fixture.mutations).toEqual(acceptedWrites);
@@ -2992,7 +3001,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(sourceUrl);
       await openInstallSheet(page);
       const review = planReview(page);
-      await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");
+      await expect(review.getByTestId("install-plan-cost")).toHaveCount(0);
+      await expectNoPrice(review);
       await page.getByRole("button", { name: "User menu", exact: true }).click();
       await page.getByRole("button", { name: "日本語", exact: true }).click();
       await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
@@ -3210,7 +3220,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(menuButton).toHaveAttribute("aria-expanded", "false");
       const install = review.getByRole("button", { name: "インストール", exact: true });
       await expect(install).toBeVisible();
-      await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");
+      await expect(review.getByTestId("install-plan-cost")).toHaveCount(0);
+      await expectNoPrice(review);
       await expect(installSheet(page).getByTestId("install-resource-details").getByRole("definition")).not.toBeVisible();
       await expect(review.getByRole("checkbox")).toHaveCount(0);
       await expectNoHorizontalOverflow(page, "ready install in Japanese at 375px");
@@ -3714,25 +3725,16 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(resources.getByRole("heading", { name: "Planned changes" })).toBeVisible();
         await expect(resources).toContainText("Cloudflare Workers Script");
         await expect(resources).toContainText("Cloudflare D1 Database");
-        const costBlock = review.getByTestId("install-plan-cost");
-        await expect(costBlock).toHaveAccessibleName("Cost estimate");
-        const expectedCost = {
-          estimated: "Estimated cost: ~$12.50",
-          unrated: "This view cannot show the estimate. Charges may apply.",
-          disabled_with_host_data: "This view cannot show the estimate. Charges may apply.",
-          previous_run: "Could not load costs. Check pricing with the connected cloud.",
-          unavailable: "Could not load costs. Check pricing with the connected cloud.",
-        }[cost];
-        await expect(costBlock).toContainText(expectedCost);
-        // An unknown or paid cost is never presented as free.
-        await expect(costBlock).not.toContainText("$0.00");
+        // The Plan still pauses for a review; its price is not an app action.
+        await expect(review.getByTestId("install-plan-cost")).toHaveCount(0);
+        await expectNoPrice(review);
         const allow = review.getByRole("button", { name: "Install", exact: true });
         await expect(allow).toBeEnabled();
         await expect(review.getByRole("checkbox")).toHaveCount(0);
         expect(f.mutations).not.toContain(applyMutation);
         if (!confirmAfterReload) return;
         if (cost === "estimated") await captureInstallState(page, "app-review");
-        else await expect(costBlock).not.toContainText(/¥32|32000000|\$32/u);
+        else await expect(review).not.toContainText(/¥32|32000000/u);
         // A paused Plan waits for consent: no Apply across Run poll intervals.
         await page.clock.runFor(3_500);
         expect(f.mutations).not.toContain(applyMutation);
@@ -3748,30 +3750,30 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         expect(errors).toEqual([]);
       });
     }
-    for (const outcome of ["paid", "blocked"] as const) {
-      test(`install cost retry keeps Apply paused until the current Plan is ${outcome}`, async ({ page }) => {
-        // An older Plan's zero must never arm this one. The retry below
-        // answers for the exact current Run after the user has reviewed it.
-        const f = await detailFixture(page, base, false, false, "previous_run");
+    for (const outcome of ["allowed", "blocked"] as const) {
+      test(`a refused destination keeps Apply paused until the current Plan is ${outcome}`, async ({ page }) => {
+        const f = await detailFixture(page, base, false, false, "estimated");
+        const refused = (blocked: boolean) => ({ json: { cost: {
+          runId: planId, billingMode: "showback", ratingStatus: "rated",
+          estimatedUsdMicros: 12_500_000, blocked, reasons: blocked ? ["monthly_spending_limit"] : [],
+        } } });
+        await page.route((url) => url.pathname === `/api/v1/runs/${planId}/cost`, route => route.fulfill(refused(true)));
         await page.goto(sourceUrl);
         await openInstallSheet(page);
-        const review = await waitForPlan(page);
+        const review = planReview(page);
         const costs = review.getByTestId("install-plan-cost");
-        const reload = costs.getByRole("button", { name: "Reload costs", exact: true });
+        const reload = costs.getByRole("button", { name: "Retry", exact: true });
         const allow = review.getByRole("button", { name: "Install", exact: true });
-        await expect(costs).toContainText("Could not load costs.");
-        await expect(costs).not.toContainText("$0.00");
+        await expect(costs).toContainText("This app can't run this action.", { timeout: 15_000 });
+        await expect(costs).not.toContainText("$");
+        await expect(allow).toHaveCount(0);
         expect(f.mutations).not.toContain(applyMutation);
         let reads = 0;
         const release = Promise.withResolvers<void>();
         await page.route((url) => url.pathname === `/api/v1/runs/${planId}/cost`, async (route) => {
           reads++;
           await release.promise;
-          await route.fulfill({ json: { cost: {
-            runId: planId, billingMode: "showback", ratingStatus: "rated",
-            estimatedUsdMicros: 12_500_000, blocked: outcome === "blocked",
-            reasons: outcome === "blocked" ? ["monthly_spending_limit"] : [],
-          } } });
+          await route.fulfill(refused(outcome === "blocked"));
         });
         try {
           await reload.focus();
@@ -3799,7 +3801,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           await expect(allow).toHaveCount(0);
           expect(f.mutations).not.toContain(applyMutation);
         } else {
-          await expect(costs).toContainText("$12.50");
+          await expectNoPrice(review);
           await expect(allow).toBeEnabled();
           await allow.click();
           await expect(page.getByTestId("install-apply-progress")).toBeVisible();
@@ -3836,14 +3838,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const before = page.url();
       const executionConsent = start.getByTestId("install-execution-consent");
       await expect(page.getByTestId("install-source-fields")).not.toHaveAttribute("open", "");
-      await executionConsent.getByRole("button", { name: "Prepare to install" }).click();
+      await executionConsent.getByRole("button", { name: "Install" }).click();
       await page.getByTestId("runner-settings-required").getByRole("button").click();
       await expect(page.getByTestId("install-source-fields")).not.toHaveAttribute("open", "");
       await expect(executionConsent).toBeVisible();
-      await executionConsent.getByRole("button", { name: "Prepare to install" }).click();
+      await executionConsent.getByRole("button", { name: "Install" }).click();
       await expect(review.getByRole("alert")).toContainText("current subscription does not allow this installation");
       const link = review.getByRole("link", { name: "Review organization subscription" });
-      await expect(link).toHaveAccessibleDescription(/monthly limit and payment status in a new tab/u);
+      await expect(link).toHaveAccessibleDescription(/Check your Takoserver contract in a new tab/u);
       await expect(link).toHaveAttribute("href", "/account/billing");
       await expect(link).toHaveAttribute("rel", "noopener noreferrer");
       const destination = new URL("/account/billing", before).href;
@@ -3863,7 +3865,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(review).toBeVisible();
       expect(requests).toHaveLength(1);
       await expect(executionConsent).toBeVisible();
-      await executionConsent.getByRole("button", { name: "Prepare to install" }).click();
+      await executionConsent.getByRole("button", { name: "Install" }).click();
       await expect(installSheet(page)).toBeVisible();
       expect(requests).toHaveLength(2);
       expect(requests[1]).toEqual(requests[0]);
@@ -3916,10 +3918,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = planReview(page);
       const costs = review.getByTestId("install-plan-cost");
       const denied = review.getByRole("button", { name: "Can't apply", exact: true });
-      const reload = costs.getByRole("button", { name: "Reload costs", exact: true });
+      const reload = costs.getByRole("button", { name: "Retry", exact: true });
       await expect(denied).toBeDisabled({ timeout: 15_000 });
-      await expect(costs).toContainText("$12.50");
-      await expect(costs).toContainText("This link opens a new tab.");
+      await expect(costs).not.toContainText("$");
+      await expect(costs).toContainText("This opens a new tab.");
       const billing = costs.getByRole("link");
       await expect(billing).toHaveAttribute("href", "/account/billing");
       await expect(billing).toHaveAttribute("target", "_blank");
@@ -3946,9 +3948,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const read = page.waitForResponse((snapshot) => new URL(snapshot.url()).pathname === `/api/v1/runs/${planId}/cost`);
         await reload.click();
         await read;
-        await expect(costs).toContainText("Could not load costs.");
-        await expect(costs).not.toContainText("$12.50");
-        await expect(costs).not.toContainText("Payment is required");
+        await expect(costs).not.toContainText("$");
         await expect(denied).toBeDisabled();
         expect(f.mutations).not.toContain(applyMutation);
       }
@@ -3969,7 +3969,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(sourceUrl);
       await openInstallSheet(page);
       await waitForPlan(page);
-      await expect(planReview(page).getByTestId("install-plan-cost")).toContainText("Charges may apply.");
+      await expect(planReview(page).getByTestId("install-plan-cost")).toHaveCount(0);
       expect(f.mutations).not.toContain(applyMutation);
 
       const started = Promise.withResolvers<void>();
@@ -4545,7 +4545,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         configurable: true, value: { mobile: true, platform: "Android" },
       }));
       await personal.getByRole("button", { name: "Register this connection for execution" }).click();
-      await expect(personal).toContainText("This device can’t approve execution charges.");
+      await expect(personal).toContainText("This isn't available on this device.");
       await expect(consent).toHaveCount(0);
       await expect(personal.getByRole("button", { name: "Register this connection for execution" })).toHaveCount(0);
       await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveValue("takoserver");
@@ -4934,30 +4934,26 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(sourceUrl);
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       const consent = page.getByTestId("install-execution-consent");
-      await expect(consent.getByTestId("install-store-paid-preparation-review")).toBeVisible();
-      await expect(consent.getByRole("button")).toHaveAccessibleDescription("Preparation is billed. You can review the changes before installing.");
+      await expect(consent.getByTestId("install-review-before-create")).toBeVisible();
+      await expect(consent.getByRole("button")).toHaveAccessibleDescription(
+        "Execution destination: Takoserver You'll review what will be created before it's installed.");
       await expect(consent).toBeVisible();
       const settings = page.getByTestId("install-source-fields");
       await expect(settings).not.toHaveAttribute("open", "");
       await expect(page.getByTestId("install-app-header")).toContainText("cloudflare-service");
-      await expect(start).toHaveCount(0);
-      await expect(settings.locator("#iv-preparation-price")).toHaveCount(1);
-      await expect(settings.locator("#iv-preparation-price")).toBeHidden();
+      await expect(start).toHaveCount(1);
+      await expectNoPrice(page.locator("main"));
       await expandDetails(page, "install-source-fields");
-      await expect(settings.locator("#iv-preparation-price")).toContainText("$0.01 per started minute");
-      await expect(settings.locator("#iv-install-price")).toContainText("up to another $0.10");
       await expect(consent.getByRole("button")).toHaveCount(1);
-      await expect(consent.getByRole("button")).not.toHaveAccessibleDescription(/Takoserver|\$0\.10|\$2/u);
-      await expect(settings).toContainText("$2 monthly fee is charged once per organization");
       expect(f.attempts.log.creates).toHaveLength(0);
       expect(posted).toHaveLength(0);
       priceReviewId = "price-review-2";
-      await consent.getByRole("button", { name: "Prepare to install" }).click();
-      await expect(page.getByTestId("install-execution-blocked")).toContainText("price review changed");
+      await consent.getByRole("button", { name: "Install" }).click();
+      await expect(page.getByTestId("install-execution-blocked")).toContainText("destination changed");
       expect(f.attempts.log.creates).toHaveLength(0);
       expect(posted).toHaveLength(0);
       await expect(consent).toBeVisible();
-      await consent.getByRole("button", { name: "Prepare to install" }).click();
+      await consent.getByRole("button", { name: "Install" }).click();
       await expect.poll(() => f.attempts.log.creates.length).toBe(1);
       expect(posted).toHaveLength(1);
       expect(posted[0]).toMatchObject({ executionReview: {
@@ -4968,7 +4964,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(reads).toBeGreaterThanOrEqual(3);
     });
 
-    test("paid preparation keeps its capped consent readable at 320px and 200% text in light mode", async ({ page }) => {
+    test("an operator install keeps its action readable at 320px and 200% text in light mode", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_theme", "light"));
       await page.setViewportSize({ width: 320, height: 640 });
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
@@ -4980,7 +4976,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
       const consent = page.getByTestId("install-execution-consent");
       await expect(page.getByTestId("install-source-fields")).not.toHaveAttribute("open", "");
-      const action = consent.getByRole("button", { name: "Prepare to install" });
+      const action = consent.getByRole("button", { name: "Install" });
       await expect(action).toBeVisible();
       const appearance = await action.evaluate((button) => {
         const rect = button.getBoundingClientRect();
@@ -5006,10 +5002,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(appearance.contrast).toBeGreaterThanOrEqual(4.5);
       expect(f.attempts.log.creates).toHaveLength(0);
       expect(f.mutations).not.toContain(applyMutation);
-      await page.screenshot({ path: test.info().outputPath("paid-preparation-light-320-200.png") });
+      await page.screenshot({ path: test.info().outputPath("operator-install-light-320-200.png") });
       await expandDetails(page, "install-source-fields");
-      await expect(page.locator(".iv-install-facts")).toBeVisible();
-      await expectNoHorizontalOverflow(page, "installation terms at 320px and 200% text");
+      await expectNoPrice(page.locator("main"));
+      await expectNoHorizontalOverflow(page, "installation settings at 320px and 200% text");
     });
 
     test("customer execution starts on explicit Install without a paid review or upsell", async ({ page }) => {
@@ -5085,7 +5081,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         release();
         gate = undefined;
       }
-      await expect(notice).toContainText("provider agreement");
+      await expectNoPrice(notice);
       await expect(install).toBeEnabled();
       await expect(page.getByRole("link", { name: "Open execution settings" })).toHaveCount(0);
       restored = false;
@@ -5150,12 +5146,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const consent = page.getByTestId("install-customer-approval-required");
       await expect(consent).toBeVisible();
       await expect(consent).toContainText("My cloud");
-      await expect(consent).toContainText("provider agreement");
+      await expect(consent).toContainText("You'll review what will be created");
+      await expectNoPrice(page.locator("main"));
       await expect(page.getByTestId("install-customer-execution-consent")).toBeHidden();
       expect(posted).toHaveLength(0);
-      const start = page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true });
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       await expect(start).toHaveAttribute("aria-describedby", "iv-customer-preparation");
-      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(1);
       await expect(start).toBeEnabled();
       await start.click();
       await expect.poll(() => posted.length).toBe(1);
@@ -5168,8 +5165,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(posted[0]).not.toHaveProperty("executionReview");
       const planConsent = page.getByTestId("install-customer-plan-consent");
       await expect(planConsent).toContainText("My cloud");
-      await expect(planConsent).toContainText("provider agreement");
-      await expect(page.getByTestId("install-runner-funding")).toHaveCount(0);
+      await expectNoPrice(page.locator("main"));
       await expect(page.getByRole("button", { name: "Install", exact: true })).toHaveAttribute(
         "aria-describedby", /(?:^| )iv-customer-plan-consent(?: |$)/u);
       await expect(page.getByText("Review and installation will start when you approve the charges and spending cap.",
@@ -5203,7 +5199,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(registrationReads).toBe(0);
     });
 
-    test("failed paid preparation offers one retry and rechecks the displayed terms before discarding", async ({ page }) => {
+    test("failed preparation offers one retry and rechecks the displayed destination before discarding", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "operator", resources: [],
         failAt: { phase: "analyzing_compatibility", code: "source_sync_failed" },
@@ -5215,21 +5211,20 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         runnerExecutionReviews: { paid: { status: "ready", priceReviewId } },
       } }));
       await page.goto(sourceUrl);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const problem = page.getByTestId("install-attempt-problem");
       const retry = problem.getByTestId("install-paid-retry");
       const again = retry.getByRole("button", { name: "Try again", exact: true });
       await expect(again).toBeEnabled();
       await expect(problem.getByRole("button", { name: "Start over" })).toHaveCount(0);
-      await expect(retry.locator("details")).not.toHaveAttribute("open", "");
-      await expect(retry).toContainText("execution charges");
-      await expect(retry.locator("details")).toContainText("$0.10");
+      await expect(retry).toContainText("Execution destination: Takoserver");
+      await expectNoPrice(retry);
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.discards).toHaveLength(0);
 
       priceReviewId = "price-updated";
       await again.click();
-      await expect(retry.getByRole("alert")).toContainText("price review changed");
+      await expect(retry.getByRole("alert")).toContainText("destination changed");
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.discards).toHaveLength(0);
       await again.click();
@@ -5259,7 +5254,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         } });
       });
       await page.goto(sourceUrl);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const retry = page.getByTestId("install-paid-retry").getByRole("button", { name: "Try again" });
       await expect(retry).toBeEnabled();
       const attempt = f.attempts.latest()!;
@@ -5281,7 +5276,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         response.request().method() === "GET");
       await retry.click();
       await checked;
-      await expect(page.getByTestId("install-paid-retry")).toContainText("cannot approve execution charges");
+      await expect(page.getByTestId("install-paid-retry")).toContainText("available on this device");
       await expect(retry).toHaveCount(0);
       expect(discardRequests).toBe(1);
       expect(f.attempts.log.creates).toHaveLength(1);
@@ -5309,7 +5304,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
             registrationId: "reg", registrationRevision, connectionId: "conn", connectionRevision } } });
       });
       await page.goto(sourceUrl);
-      await page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true }).click();
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       const problem = page.getByTestId("install-attempt-problem");
       await expect(problem).toHaveAttribute("data-install-stage", "failed");
       await expect(problem).toContainText("The app could not be fetched.");
@@ -5319,7 +5314,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(retry).toContainText("My cloud");
       await expect(retry).not.toContainText("Cloudflare app destination");
       await expect(problem.getByRole("button", { name: "Start over", exact: true })).toHaveCount(0);
-      await expect(retry).toContainText("provider agreement");
+      await expectNoPrice(retry);
       await expect(retry.getByRole("button", { name: "Retry on this destination", exact: true })).toBeEnabled();
       await page.waitForTimeout(250);
       expect(f.attempts.log.creates).toHaveLength(1);
@@ -5452,7 +5447,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
 
       await page.goto(sourceUrl);
-      await page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true }).click();
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       const problem = page.getByTestId("install-attempt-problem");
       await expect(problem).toHaveAttribute("data-install-stage", "failed");
       const retry = problem.getByTestId("install-customer-retry");
@@ -5546,7 +5541,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(sourceUrl);
       await expect(page.getByTestId("install-customer-approval-required")).toBeVisible();
-      const start = page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true });
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       await start.click();
       await expect.poll(() => posted.length).toBe(1);
       expect(registrationReads.length).toBeGreaterThan(0);
@@ -5628,7 +5623,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(page.getByTestId("install-customer-execution-consent")).toBeHidden();
         if (changedGeneration === "registration") registrationRevision = 4;
         else connectionRevision = `sha256:${"d".repeat(64)}`;
-        const start = page.getByTestId("install-start").getByRole("button", { name: "Prepare to install", exact: true });
+        const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
         await start.click();
         const blocked = page.getByTestId("install-execution-blocked");
         await expect(blocked).toContainText("changed");
@@ -5694,9 +5689,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const settings = page.getByTestId("install-source-fields");
         // The only child on phones can be a fixed button, which gives its
         // section no layout box. Check the actual action users can tap.
-        const primary = price.getByRole("button", {
-          name: reviewedBuild ? "Install" : "Prepare to install", exact: true,
-        });
+        const primary = price.getByRole("button", { name: "Install", exact: true });
         await expect(primary).toBeVisible();
         await expect(primary).toBeInViewport();
         await expect(page.getByTestId("install-app-header")).toContainText(title);
@@ -5706,38 +5699,32 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expectNoHorizontalOverflow(page, "first install on a phone");
         const install = price.getByRole("button", { name: "Install", exact: true });
         if (!reviewedBuild) {
-          await expect(install).toHaveCount(0);
-          await expect(price.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
+          await expect(price.getByTestId("install-review-before-create")).toBeAttached();
+          await expect(install).toBeEnabled();
           return;
         }
         await expect(install).toBeEnabled();
-        await expect.poll(() => page.getByTestId("install-start").innerText()).not.toMatch(/Takoserver|\$0\.20|\$2/u);
-        await expect(settings.locator("#iv-preparation-price")).toHaveCount(1);
-        await expect(settings.locator("#iv-preparation-price")).toBeHidden();
-        await expect(install).not.toHaveAccessibleDescription(/Takoserver|\$0\.20|\$2/u);
+        const destination = price.getByTestId("install-destination");
+        await expect(destination).toHaveText("Install to: Takoserver");
+        await expect(install).toHaveAccessibleDescription(/Install to: Takoserver/u);
+        await expect(price.getByTestId("install-review-before-create")).toHaveCount(0);
+        await expectNoPrice(page.locator("main"));
         await expandDetails(page, "install-source-fields");
         await expect(settings).toContainText("A new app will be created");
-        const facts = settings.locator(".iv-install-facts");
-        await expect(facts.getByRole("term")).toHaveCount(3);
-        await expect(facts).toContainText("Hosting usage is billed separately on the same account");
-        await expect(facts).not.toContainText("Runs on Takoserver. Takoserver bills for execution.");
         if (scenario === "candidate") {
           const version = settings.getByRole("group", { name: "Version", exact: true });
           const selected = version.getByRole("button", { name: "Staging version", exact: true });
           await expect(selected).toHaveAttribute("aria-pressed", "true");
-          await captureInstallState(page, "install-cost-settings");
+          await captureInstallState(page, "install-settings");
           await version.getByRole("button", { name: "Development preview", exact: true }).click();
           await expect(selected).toHaveAttribute("aria-pressed", "false");
-          await expect(install).toHaveCount(0);
+          await expect(destination).toHaveText("Execution destination: Takoserver");
+          await expect(price.getByTestId("install-review-before-create")).toBeVisible();
           await selected.click();
           await expect(selected).toHaveAttribute("aria-pressed", "true");
           await expect(install).toBeEnabled();
           expect(f.attempts.log.creates).toHaveLength(0);
         }
-        await expect(settings.locator("#iv-preparation-price")).toBeVisible();
-        await expect(settings).toContainText("Preparation and installation each cost up to $0.10");
-        await expect(settings).toContainText("$2 monthly fee is charged once per organization");
-        expect((await settings.innerText()).match(/\$0\.01/gu)).toHaveLength(1);
         await settings.locator(":scope > summary").click();
         const disclosure = price.getByTestId("install-installer-mcp-consent");
         if (withMcp) {
@@ -5746,14 +5733,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         } else await expect(disclosure).toHaveCount(0);
         await expandDetails(page, "install-source-fields");
         await settings.getByRole("button", { name: "Choose another destination" }).click();
-        await expect(install).toHaveCount(0);
         await expect(disclosure).toHaveCount(0);
         await expect(settings).toContainText("Choose where to install after setup");
-        await expect(price.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
+        await expect(destination).toHaveText("Execution destination: Takoserver");
+        await expect(price.getByTestId("install-review-before-create")).toBeVisible();
+        await expect(install).toBeEnabled();
         expect(f.attempts.log.creates).toHaveLength(0);
         await settings.getByRole("button", { name: "Use Takoserver" }).click();
         await expect(install).toBeEnabled();
-        await expect(install).not.toHaveAccessibleDescription(/Takoserver|\$0\.20|\$2/u);
+        await expect(destination).toHaveText("Install to: Takoserver");
         if (stable) await expect(settings).toContainText(tag);
         const policies = page.locator(".app-shell-footer-links");
         await policies.evaluate(node => node.scrollIntoView({ block: "start", behavior: "instant" }));
@@ -5772,8 +5760,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await install.click();
         if (scenario === "different tag" || retagged) {
           await expect(page.getByText(/The published version changed/)).toBeVisible();
-          await expect(install).toHaveCount(0);
-          await expect(price.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
+          await expect(destination).toHaveText("Execution destination: Takoserver");
+          await expect(install).toBeEnabled();
           expect(lookups).toBe(1);
           expect(f.attempts.log.creates).toHaveLength(0);
           expect(f.attempts.log.answers).toHaveLength(0);
@@ -5856,7 +5844,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           url.pathname.endsWith("/source-ref-resolutions/stable-semver"),
         route => route.fulfill({ json: { tag: "v2.0.0", commit } }));
         await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
-        await expect(page.getByTestId("install-store-paid-preparation-review")).toHaveCount(0);
+        await expect(page.getByTestId("install-review-before-create")).toHaveCount(0);
         await page.getByTestId("install-execution-consent").getByRole("button", {
           name: "Install", exact: true,
         }).click();
@@ -5900,7 +5888,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
     }
 
-    test("an unreviewed Store source discloses paid preparation and later change review before consent", async ({ page }) => {
+    test("an unreviewed Store source says changes are reviewed before anything is created", async ({ page }) => {
       const store = "https://store.example.test";
       const id = "tako/unreviewed-demo";
       const git = "https://github.com/example/unreviewed-demo";
@@ -5919,16 +5907,17 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 } } } }));
       await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
       const consent = page.getByTestId("install-execution-consent");
-      const review = consent.getByTestId("install-store-paid-preparation-review");
+      const review = consent.getByTestId("install-review-before-create");
       await expect(review).toBeVisible();
-      const action = consent.getByRole("button", { name: "Prepare to install", exact: true });
+      const action = consent.getByRole("button", { name: "Install", exact: true });
       await expect(action).toBeEnabled();
-      await expect(action).toHaveAccessibleDescription("Preparation is billed. You can review the changes before installing.");
+      await expect(action).toHaveAccessibleDescription(
+        "Execution destination: Takoserver You'll review what will be created before it's installed.");
       expect(f.attempts.log.creates).toHaveLength(0);
     });
 
     for (const changed of [false, true]) {
-      test(`the quoted install budget ${changed ? "stops when the quote changes" : "covers both steps without a second payment prompt"}`, async ({ page }) => {
+      test(`one install ${changed ? "stops when the server review changes" : "covers both steps without a payment prompt"}`, async ({ page }) => {
         let included = true;
         const f = await detailFixture(page, base, true, false, "estimated", {
           runnerComputeProvider: "operator",
@@ -5943,8 +5932,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
             } } }));
         await page.goto(sourceUrl);
         const budget = page.getByTestId("install-execution-consent");
-        const start = budget.getByRole("button", { name: "Prepare to install" });
-        await expect(start).not.toHaveAccessibleDescription(/Takoserver|\$0\.10|\$2/u);
+        const start = budget.getByRole("button", { name: "Install" });
+        await expectNoPrice(page.locator("main"));
         expect(f.attempts.log.creates).toHaveLength(0);
         await start.click();
         const review = page.getByRole("button", { name: "Review installation", exact: true });
@@ -5956,14 +5945,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         } });
         expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview.createWhenReady");
         expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview.completeInBackground");
-        await expect(page.getByTestId("install-paid-plan-review")).toHaveCount(0);
+        await expectNoPrice(page.locator("main"));
         await expect(page.getByRole("dialog")).toHaveCount(0);
         const submissions = () => f.attempts.log.answers.filter((answer) => (answer as { continue?: boolean }).continue);
         expect(submissions()).toHaveLength(0);
         included = !changed;
         await review.click();
         if (changed) {
-          await expect(page.getByTestId("install-paid-plan-review")).toContainText("$0.10");
+          await expect(installSheet(page).getByRole("alert").filter({ hasText: "destination changed" })).toBeVisible();
+          await expectNoPrice(page.locator("main"));
           expect(submissions()).toHaveLength(0);
         } else {
           await waitForPlan(page);
@@ -5996,25 +5986,18 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
       const query = new URLSearchParams({ tcsBase: store, tcsListing: id });
       await page.goto(`/new?${new URLSearchParams({ git, ref, path })}`);
-      await page.getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByRole("button", { name: "Install" }).click();
       const install = page.getByRole("button", { name: "Install", exact: true });
       await expect(install).toBeEnabled();
-      const price = page.getByTestId("install-paid-plan-review");
       const installSettings = page.getByTestId("install-details");
       await expect(installSettings).not.toHaveAttribute("open", "");
-      await expect(price).toBeHidden();
       await expandDetails(page, "install-details");
-      await expect(price).toContainText("Takoserver bills for execution");
-      await expect(price).toContainText("$0.01 per started minute, up to $0.10 total");
-      await expect(price).toContainText("$2 monthly fee is charged once per organization");
+      await expectNoPrice(page.locator("main"));
       const originalSize = page.viewportSize()!;
       for (const width of [854, 320, 375, 768, 1280]) {
         await page.setViewportSize({ width, height: 720 });
-        await expect(price).toBeVisible();
-        await expectNoHorizontalOverflow(page, `prepared install price at ${width}px`);
-        const card = await documentPosition(price);
-        expect(card.x).toBeGreaterThanOrEqual(-1);
-        expect(card.x + card.width).toBeLessThanOrEqual(width + 1);
+        await expectNoHorizontalOverflow(page, `prepared install settings at ${width}px`);
+        const card = await documentPosition(installSettings);
         const maxWidth = await page.evaluate(() => 46 * parseFloat(getComputedStyle(document.documentElement).fontSize));
         expect(card.width, "the Store list must not override the install column").toBeLessThanOrEqual(maxWidth + 1);
       }
@@ -6023,12 +6006,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "日本語", exact: true }).click();
       await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
       const japanese = page.getByRole("button", { name: "インストール", exact: true });
-      await expect(japanese).not.toHaveAccessibleDescription(/Takoserver|\$0\.10|\$2/u);
-      await expectNoHorizontalOverflow(page, "prepared install price in Japanese");
+      await expect(japanese).toBeEnabled();
+      await expectNoHorizontalOverflow(page, "prepared install in Japanese");
       await page.screenshot({ path: test.info().outputPath("prepared-install-ja-854.png") });
       await installSettings.locator(":scope > summary").click();
-      await expect(price).toBeHidden();
-      expect(await page.locator("body").innerText()).not.toMatch(/Takoserver|\$0\.(10|20)/u);
+      await expectNoPrice(page.locator("main"));
       await page.screenshot({ path: test.info().outputPath("simple-install-ja-854.png") });
       await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
       await page.getByRole("button", { name: "English", exact: true }).click();
@@ -6052,8 +6034,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.getByRole("button", { name: "日本語", exact: true }).click();
         await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
         await expect(japanese).toBeEnabled();
-        await expect(price).toBeHidden();
-        expect(await page.locator("body").innerText()).not.toMatch(/Takoserver|\$0\.(10|20)/u);
+        await expectNoPrice(page.locator("main"));
         await expectNoHorizontalOverflow(page, "Store install after returning on mobile");
         await page.screenshot({ path: test.info().outputPath("store-install-ja-390.png") });
         await page.setViewportSize(originalSize);
@@ -6090,7 +6071,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).toEqual(mutations);
     });
 
-    test("a paid preparation is resumable from its app after closing the page without a new charge", async ({ page }) => {
+    test("a preparation is resumable from its app after closing the page without new work", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "operator",
         connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
@@ -6102,7 +6083,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
       await page.goto(sourceUrl);
       expect(f.attempts.log.creates).toHaveLength(0);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const upcoming = page.getByRole("button", { name: "Install" });
       await expect(upcoming).toBeEnabled();
       const id = new URL(page.url()).searchParams.get("installPlan")!;
@@ -6121,15 +6102,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(upcoming).toBeEnabled();
       await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
-      await expect(page.getByTestId("install-paid-plan-review"))
-        .toContainText("$0.01 per started minute, up to $0.10 total");
+      await expectNoPrice(page.locator("main"));
       expect(new URL(page.url()).searchParams.get("installPlan")).toBe(id);
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.answers.some(answer => (answer as {continue?: boolean}).continue === true)).toBe(false);
       expect(f.mutations).toEqual(mutations);
     });
 
-    test("a fresh paid Install click hands the exact prepared creation review to the server", async ({ page }) => {
+    test("a fresh Install click hands the exact prepared creation review to the server", async ({ page }) => {
       const marker = `pcr_${"a".repeat(64)}`;
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "operator", preparedCreateReviewId: () => marker,
@@ -6142,12 +6122,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
       await page.goto(sourceUrl);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const install = page.getByRole("button", { name: "Install" });
       await expect(install).toBeEnabled();
       await expect(page.getByTestId("install-prepared-installer-mcp-consent")).toHaveCount(0);
       await expect(install).toHaveAccessibleDescription(/continue if you leave/i);
-      await expect(install).not.toHaveAccessibleDescription(/Takoserver|\$0\.10|\$2/i);
+      await expectNoPrice(page.locator("main"));
       expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
       await page.reload();
       await expect(install).toBeEnabled();
@@ -6176,14 +6156,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
       await page.goto(sourceUrl);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const install = page.getByRole("button", { name: "Install" });
       const note = page.getByTestId("install-prepared-installer-mcp-consent");
       await expect(note).toContainText("External tools require separate authorization");
       expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
       allowed = undefined;
       await install.click();
-      await expect(installSheet(page).getByRole("alert").filter({ hasText: "price review changed" })).toBeVisible();
+      await expect(installSheet(page).getByRole("alert").filter({ hasText: "destination changed" })).toBeVisible();
       expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
       allowed = true;
       await page.reload();
@@ -6209,12 +6189,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
       await page.goto(sourceUrl);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const install = page.getByRole("button", { name: "Install" });
       await expect(install).toBeEnabled();
       marker = `pcr_${"b".repeat(64)}`;
       await install.click();
-      await expect(installSheet(page).getByRole("alert").filter({ hasText: "price review changed" })).toBeVisible();
+      await expect(installSheet(page).getByRole("alert").filter({ hasText: "destination changed" })).toBeVisible();
       expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
       await install.click();
       await expect.poll(() => f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue).length).toBe(1);
@@ -6237,7 +6217,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
       await page.goto(sourceUrl);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const row = connectionRows(page);
       await expect(row).toContainText("Not selected");
       await row.getByRole("combobox", { name: /Host \/ account/u }).selectOption("pc_paid_b");
@@ -6251,7 +6231,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         .toMatchObject({ installWhenReady: true, preparedCreateReviewId: marker });
     });
 
-    test("editing a paid Plan keeps drafts and waits for a fresh replacement approval", async ({ page }) => {
+    test("editing a Takoserver Plan keeps drafts and waits for one press before preparing again", async ({ page }) => {
       let planPriceReviewId = "plan-price-fixture";
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "operator",
@@ -6265,17 +6245,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId } } } }));
       await page.goto(sourceUrl);
-      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
-      const paidPlan = page.getByTestId("install-paid-plan-review");
-      await expect(paidPlan).toContainText("$0.10");
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Install" }).click();
       const install = page.getByRole("button", { name: "Install", exact: true });
       await expect(install).toBeEnabled();
       await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
-      await expect(paidPlan).toContainText("$2 monthly fee is charged once per organization");
+      await expectNoPrice(page.locator("main"));
       expect(f.attempts.log.answers.some((answer) => (answer as { continue?: boolean }).continue === true)).toBe(false);
       planPriceReviewId = "plan-price-changed";
       await install.click();
-      await expect(installSheet(page).getByRole("alert").filter({ hasText: "price review changed" })).toBeVisible();
+      await expect(installSheet(page).getByRole("alert").filter({ hasText: "destination changed" })).toBeVisible();
       expect(f.attempts.log.answers.some((answer) => (answer as { continue?: boolean }).continue === true)).toBe(false);
       // Retry against the quote the server is actually offering. A changed
       // quote must not force the user to wait for the old one to return.
@@ -6294,13 +6272,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(replacement).toBeVisible();
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.answers.length).toBeGreaterThan(0);
-      await expect(replacement.getByRole("button", { name: "Review execution charges" })).toHaveCount(0);
-      await expect(replacement.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
-      await expect(replacement.locator("details")).not.toHaveAttribute("open", "");
-      await replacement.locator("summary").click();
-      await expect(replacement).toContainText("$0.10");
+      await expect(replacement.getByRole("button")).toHaveCount(1);
+      await expect(replacement).toContainText("Execution destination: Takoserver");
+      await expectNoPrice(replacement);
       expect(f.attempts.log.creates).toHaveLength(1);
-      await replacement.getByRole("button", { name: "Prepare to install" }).click();
+      await replacement.getByRole("button", { name: "Continue" }).click();
       await expect.poll(() => f.attempts.log.creates.length).toBe(2);
       expect(f.attempts.log.creates[1]).toMatchObject({ executionReview: {
         runnerProfileId: "paid", runnerPreferenceRevision: 2, payer: "operator",
@@ -6325,10 +6301,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       for (const [next, text] of [
         ["unavailable", "destination is unavailable"],
         ["connection_expired", "connection expired"],
-        ["connection_ambiguous", "payer cannot be identified"],
-        ["payment_method_required", "payment method is required"],
-        ["billing_permission_required", "cannot approve execution costs"],
-        ["spending_limit_reached", "spending limit has been reached"],
+        ["connection_ambiguous", "more than one Takoserver connection"],
+        ["payment_required", "A Takoserver contract is required"],
+        ["payment_method_required", "Takoserver account has no payment method"],
+        ["billing_permission_required", "do not have permission to use this organization's Takoserver"],
+        ["spending_limit_reached", "Takoserver monthly limit has been reached"],
       ] as const) {
         status = next;
         await page.goto(sourceUrl);
@@ -6339,7 +6316,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           await expect(link).toHaveCount(0);
         } else {
           const href = next === "payment_method_required" ? "https://billing.example.test/account/payment-method" :
-            next === "spending_limit_reached" ? "https://billing.example.test/account" :
+            next === "spending_limit_reached" || next === "payment_required" ? "https://billing.example.test/account" :
             next.startsWith("connection_") ? "/connections" : "/account#runner-settings";
           await expect(link).toHaveAttribute("href", href);
           await expect(link).toHaveAttribute("target", "_blank");
@@ -6351,11 +6328,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         if (next === "payment_method_required") {
           const original = page.url();
           status = "ready";
-          await blocked.getByRole("button", { name: "Reload approval status" }).click();
+          await blocked.getByRole("button", { name: "Check again" }).click();
           await expect(blocked).toHaveCount(0);
           await expect(page).toHaveURL(original);
           await expect(page.getByTestId("install-execution-consent").getByRole("button")).toBeEnabled();
-          await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
+          await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(1);
           expect(f.attempts.log.creates).toHaveLength(0);
         }
       }
@@ -6378,7 +6355,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(sourceUrl);
       const blocked = page.getByTestId("install-execution-blocked");
-      await expect(blocked).toContainText("接続期限が切れました");
+      await expect(blocked).toContainText("Takoserver への接続の期限が切れました");
       await page.screenshot({ path: test.info().outputPath("connection-return-ja.png") });
       await expect(page.getByTestId("install-start").getByRole("button", { name: "インストール", exact: true })).toHaveCount(0);
       await expectNoHorizontalOverflow(page, "Repair execution connection");
@@ -6443,7 +6420,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "mobile-price" } } } }));
       await page.goto(sourceUrl);
-      await expect(page.getByTestId("install-execution-read-only")).toContainText("cannot approve execution charges");
+      await expect(page.getByTestId("install-execution-read-only")).toContainText("available on this device");
       await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-execution-blocked")).toHaveCount(0);
       await expect(page.locator('a[href*="billing"], a[href*="payment-method"]')).toHaveCount(0);
@@ -6453,7 +6430,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           customerApprovalRequiredProfileIds: ["mine"], runnerConnectionNames: { mine: "My cloud" },
           runnerPreference: { revision: 3, runnerProfileId: "mine" } } }));
       await page.reload();
-      await expect(page.getByTestId("install-execution-read-only")).toContainText("cannot approve execution charges");
+      await expect(page.getByTestId("install-execution-read-only")).toContainText("available on this device");
       await expect(page.getByTestId("install-customer-approval-required")).toHaveCount(0);
       await expect(page.locator("#install-start-form button[type=submit]")).toHaveCount(0);
       await expect(page.locator('a[href*="billing"], a[href*="payment-method"]')).toHaveCount(0);
@@ -6494,7 +6471,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(restored).toBeHidden();
       await expandDetails(page, "install-source-fields");
       await expect(restored).toContainText("My cloud");
-      await expect(restored).toContainText("Cloud costs follow your connection's provider agreement");
+      await expectNoPrice(restored);
       await expectNoHorizontalOverflow(page, "Runner settings recovery");
       expect(f.attempts.log.creates).toHaveLength(0);
       await expect(start).toBeEnabled();
@@ -6503,7 +6480,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.creates[0]).toMatchObject({ options: { runnerProfileId: "home" } });
       expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview");
       await expect.poll(() => f.attempts.latest()?.options.runnerProfileId).toBe("home");
-      await expect(page.getByTestId("install-runner-funding")).toContainText("Cloud costs follow your connection's provider agreement");
+      await expectNoPrice(page.locator("main"));
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.mutations).not.toContain(applyMutation);
     });
@@ -6608,7 +6585,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(restored).toBeHidden();
       await expandDetails(page, "install-source-fields");
       await expect(restored).toContainText("My cloud");
-      await expect(restored).toContainText("Cloud costs follow your connection's provider agreement");
+      await expectNoPrice(restored);
       await expectNoHorizontalOverflow(page, "Runner retry after withdrawal");
       expect(posts).toBe(0);
       await expect(start).toBeEnabled();
@@ -6667,7 +6644,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     });
 
     for (const provider of ["operator", "customer"] as const) {
-      test(`accepted ${provider} compute explains Runner charges without asking for a second destination`, async ({ page }) => {
+      test(`accepted ${provider} compute never adds a price or asks for a second destination`, async ({ page }) => {
         await page.setViewportSize({ width: 320, height: 740 });
         const fixture = await detailFixture(page, base, true, false, "not_applicable", {
           runnerComputeProvider: provider,
@@ -6685,24 +6662,18 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(page.getByTestId("install-selected-target")).toBeHidden();
         await expandDetails(page, "install-details");
         await expect(page.getByTestId("install-selected-target")).toContainText("My Cloudflare");
-        const funding = page.getByTestId(provider === "operator" ? "install-paid-plan-review" : "install-runner-funding");
-        await expect(funding).toContainText(provider === "operator"
-          ? "Takoserver bills for execution" : "Cloud costs follow your connection's provider agreement");
-        if (provider === "operator") {
-          await expect(funding).toContainText("Cloudflare bills your account for app hosting.");
-          await expect(page.getByTestId("install-runner-funding")).toHaveCount(0);
-        }
+        await expectNoPrice(page.locator("main"));
         await expect(page.getByRole("combobox", { name: "Run installations on" })).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await page.reload();
-        await expect(funding).toContainText(provider === "operator"
-          ? "$2 monthly fee is charged once per organization" : "Cloud costs follow your connection's provider agreement");
+        await expect(page.getByRole("button", { name: "Install", exact: true })).toBeVisible();
+        await expectNoPrice(page.locator("main"));
         expect(fixture.attempts.log.creates).toHaveLength(1);
         expect(fixture.mutations).not.toContain(applyMutation);
       });
     }
 
-    test("cloud choices explain billing before a connection is selected", async ({ page }) => {
+    test("cloud choices name where the app runs before a connection is selected", async ({ page }) => {
       const fixture = await detailFixture(page, base, false, false, "not_applicable", {
         modules: [
           { path: "deploy/cloudflare", providers: [cloudflare] },
@@ -6712,13 +6683,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto("/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Fcloudflare-service.git&name=cloudflare-service");
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const chooser = installSheet(page).getByTestId("install-module-chooser");
-      await expect(chooser).toContainText("Cloud costs follow your connection's provider agreement");
-      await expect(chooser).toContainText("Hosting is separate.");
-      await expect(chooser).not.toContainText("No card is required");
-      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills your account for app hosting");
+      await expectNoPrice(chooser);
+      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Runs in your own Cloudflare account.");
       await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).not.toContainText("Takoserver");
-      await expect(chooser.locator('[data-module-path="deploy/takoform"]')).not.toContainText("$2");
-      await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("Check the host URL");
+      await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("Runs on a Takoform host.");
       expect(fixture.attempts.log.answers).toHaveLength(0);
       expect(fixture.mutations).not.toContain(applyMutation);
     });
@@ -6880,7 +6848,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(help.getByRole("link", { name: "View Run failure reason" })).toHaveCount(0);
       await expect(help.getByRole("link", { name: "Check connections" })).toHaveAttribute("href", "/connections");
       await expect(help.getByRole("link", { name: "Open execution settings" })).toHaveAttribute("href", "/account#runner-settings");
-      await expect(help.getByRole("link", { name: "Check usage and limit" })).toHaveCount(0);
+      await expect(help.getByRole("link", { name: "Open Takoserver contract" })).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       expect(await page.locator("body").innerText()).not.toContain("private-fixture-diagnostic-must-not-render");
       expect(f.mutations).not.toContain(applyMutation);
@@ -6942,7 +6910,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).not.toContain(applyMutation);
       expect(await page.locator("body").innerText()).not.toContain("private-runner-fixture");
     });
-    test("failed Takoserver Plan separates Run reason, execution settings and spending review", async ({ page }) => {
+    test("failed Takoserver Plan separates Run reason, execution settings and the contract", async ({ page }) => {
       const f = await detailFixture(page, base, false, false, "estimated", {
         runnerComputeProvider: "operator",
         failAt: { phase: "reviewable", code: "plan_run_failed" },
@@ -6962,20 +6930,16 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(sourceUrl);
       const preparation = page.getByTestId("install-execution-consent");
-      const preparationTerms = page.getByTestId("install-source-fields").locator("#iv-preparation-price");
-      await expect(preparationTerms).toContainText("$0.10");
-      await expect(preparationTerms).toBeHidden();
-      await expect(preparation.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
+      await expect(preparation.getByRole("button", { name: "Install" })).toBeEnabled();
       expect(f.attempts.log.creates).toHaveLength(0);
-      await preparation.getByRole("button", { name: "Prepare to install" }).click();
-      const planReview = page.getByTestId("install-paid-plan-review");
-      await expect(planReview).toContainText("$0.10");
+      await preparation.getByRole("button", { name: "Install" }).click();
+      await expect(page).toHaveURL(url => url.searchParams.has("installPlan"));
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const help = page.getByTestId("install-plan-failure-help");
-      await expect(help).toContainText("Takoserver execution charges and your spending limit");
+      await expect(help).toContainText("Check your Takoserver contract");
       await expect(help.getByRole("link", { name: "View Run failure reason" }))
         .toHaveAttribute("href", `/runs/${planId}`);
-      await expect(help.getByRole("link", { name: "Check usage and limit" }))
+      await expect(help.getByRole("link", { name: "Open Takoserver contract" }))
         .toHaveAttribute("href", "/account/billing");
       await expect(help.getByRole("link", { name: "Open execution settings" }))
         .toHaveAttribute("href", "/account#runner-settings");
@@ -7633,13 +7597,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(partialFailure).not.toContainText("Some resources may already exist");
         await expect(partialFailure).not.toContainText("still running");
       }
-      expect(await card.innerText()).not.toMatch(/Takoserver|Connected Cloud|\$0\./u);
+      await expect(card).toContainText(`Execution destination: ${paid ? "Takoserver" : "Connected Cloud"}`);
+      await expectNoPrice(card);
       const button = card.getByRole("button", { name: "Resume", exact: true });
       await expect(button).toBeVisible();
-      await card.locator("summary").click();
-      expect(await card.innerText()).toContain(paid ? "Takoserver" : "Connected Cloud");
-      if (paid) expect(await card.innerText()).toContain("$0.10");
-      await card.locator("summary").click();
       expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
       expect(quotes).toEqual([expectedKey]);
       expect(approvals).toEqual([]);

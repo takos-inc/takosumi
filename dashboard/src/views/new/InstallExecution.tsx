@@ -47,9 +47,7 @@ import { fetchFailedMessage, friendlyError } from "../../lib/error-copy.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
 import {
-  formatUsdMicros,
   readRunCost,
-  runCostDisplayHasContent,
   runCostDisplayState,
   type RunCostDisplayState,
   type RunCostRead,
@@ -1333,13 +1331,6 @@ export default function InstallExecution(props: Props) {
     return new URLSearchParams({ workspaceId: plan.workspaceId, runnerPlanId: plan.id }).toString();
   });
   const runnerReview = usePlanRunnerReview(pendingPlan, () => false);
-  const costLine = (state: RunCostDisplayState): string | undefined => {
-    if (runCostDisplayHasContent(state)) return undefined;
-    if (state.kind === "rated_zero") {
-      return t("installStore.costRatedZero", { amount: formatUsdMicros(0) });
-    }
-    return isInstall() ? undefined : t("installStore.costNotApplicable");
-  };
   const costIsBlocked = () => {
     const state = costState();
     return state?.kind === "unavailable" ? state.blocked === true : state?.cost.blocked === true;
@@ -1570,24 +1561,14 @@ export default function InstallExecution(props: Props) {
     </details>
   );
 
-  const showInstallCostBlock = () => {
-    if (!reviewedPlanRunId()) return false;
-    if (!isInstall() && !recoveringInstall()) return true;
-    const state = costState();
-    if (recoveringInstall() && state?.kind === "not_applicable" && !costIsBlocked()) return false;
-    if (!state) return !autoApplyingTransition();
-    return Boolean(runCostDisplayHasContent(state) || costLine(state));
-  };
+  // Only a refusal is shown. The contract and usage screens own the prices.
+  const showInstallCostBlock = () => Boolean(reviewedPlanRunId()) &&
+    (costIsBlocked() || retryingPlanCostFor() === reviewedPlanRunId() ||
+      (!costState() && !autoApplyingTransition()));
 
   let reviewTitleRef: HTMLHeadingElement | undefined;
   let costRetryBtnRef: HTMLButtonElement | undefined;
   const [retryingPlanCostFor, setRetryingPlanCostFor] = createSignal<string>();
-  const displayCostState = (): RunCostDisplayState | undefined => {
-    const state = costState();
-    if (state) return state;
-    const planId = reviewedPlanRunId();
-    return planId && retryingPlanCostFor() === planId ? { kind: "unavailable" } : undefined;
-  };
   const reloadPlanCost = async (button?: HTMLButtonElement) => {
     const planId = reviewedPlanRunId();
     if (!planId || planCost.loading || retryingPlanCostFor() === planId) return;
@@ -1830,25 +1811,22 @@ export default function InstallExecution(props: Props) {
                 <Show when={showInstallCostBlock()}>
                   <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
                     <h3 classList={{ "iv-visually-hidden": isInstall() }} id="iv-cost-title">{t("installStore.costTitle")}</h3>
-                    <Show when={displayCostState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
-                      {(state) => (
-                        <>
-                          <CostSummary state={state()} preserveReview={isInstall() || Boolean(props.handoff)} />
-                          <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
-                          <Show when={state().kind === "unavailable" || ((isInstall() || props.handoff) && costIsBlocked())}>
-                            <Button
-                              ref={costRetryBtnRef}
-                              variant="secondary"
-                              size="sm"
-                              type="button"
-                              busy={planCost.loading || retryingPlanCostFor() === reviewedPlanRunId()}
-                              onClick={(event) => void reloadPlanCost(event.currentTarget)}
-                            >
-                              {t("run.cost.retry")}
-                            </Button>
-                          </Show>
-                        </>
-                      )}
+                    <Show when={costState() || retryingPlanCostFor() === reviewedPlanRunId()}
+                      fallback={<p class="iv-muted">{t("installStore.costChecking")}</p>}>
+                      <Show when={costState()}>
+                        {(state) => <CostSummary state={state()} hideEstimate
+                          preserveReview={isInstall() || Boolean(props.handoff)} />}
+                      </Show>
+                      <Button
+                        ref={costRetryBtnRef}
+                        variant="secondary"
+                        size="sm"
+                        type="button"
+                        busy={planCost.loading || retryingPlanCostFor() === reviewedPlanRunId()}
+                        onClick={(event) => void reloadPlanCost(event.currentTarget)}
+                      >
+                        {t("common.retry")}
+                      </Button>
                     </Show>
                   </section>
                 </Show>

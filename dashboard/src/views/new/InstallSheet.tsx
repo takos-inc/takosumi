@@ -387,23 +387,11 @@ function revealWhen(element: HTMLDetailsElement, needed: () => unknown) {
   createEffect(() => { if (needed()) element.open = true; });
 }
 
-/** Presentation only. Unknown and legacy profiles retain the general guidance. */
-function runnerCostHint(attempt: InstallAttempt) {
-  switch (attempt.response()?.installPlan.runnerComputeProvider) {
-    case "operator": return t("installStore.runnerOperatorSummary");
-    case "customer": return t("installStore.runnerCustomerCost");
-    default: return undefined;
-  }
-}
-
-function DestinationHint(props: { readonly providers: readonly string[]; readonly attempt: InstallAttempt }) {
-  const destination = () => installDestination(props.providers);
+function DestinationHint(props: { readonly providers: readonly string[] }) {
   return (
-    <Show when={destination()}>
+    <Show when={installDestination(props.providers)}>
       {(kind) => <span class="iv-module-providers" data-testid="install-destination-hint">
-        {kind() === "cloudflare"
-          ? t(runnerCostHint(props.attempt) ? "installStore.ownCloudRuntime" : "installStore.ownCloudCosts")
-          : t("installStore.hostCosts")}
+        {t(kind() === "cloudflare" ? "installStore.ownCloud" : "installStore.takoformHost")}
       </span>}
     </Show>
   );
@@ -428,9 +416,8 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
   return (
     <section class="iv-sheet-block" data-testid="install-module-chooser" aria-labelledby="iv-module-title">
       <h3 id="iv-module-title">{t("installStore.moduleTitle")}</h3>
-      <fieldset class="iv-module-options" aria-describedby="iv-module-hint" aria-busy={busy() ? "true" : undefined}>
+      <fieldset class="iv-module-options" aria-busy={busy() ? "true" : undefined}>
         <legend class="iv-visually-hidden">{t("installStore.moduleTitle")}</legend>
-        <p id="iv-module-hint" class="iv-muted">{runnerCostHint(props.attempt) ?? t("installStore.moduleHint")}</p>
         <For each={props.action.modules}>
           {(module) => (
             <button type="button" class="iv-module-option" data-module-path={module.path}
@@ -444,7 +431,7 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
                 <Show when={module.recommended}><span class="iv-recommendation">{t("installStore.moduleRecommended")}</span></Show>
                 <Show when={module.providers.length > 0}>
                   <span class="iv-module-providers">{[...new Set(module.providers.map(readableProviderSourceLabel))].join(", ")}</span>
-                  <DestinationHint attempt={props.attempt} providers={module.providers} />
+                  <DestinationHint providers={module.providers} />
                 </Show>
               </span>
             </button>
@@ -458,10 +445,8 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
 /** Keep the next input or install action in view until the Plan is ready. */
 function PlanPreview(props: {
   readonly attempt: InstallAttempt;
-  readonly cloudflareHosting: boolean;
   readonly detailsMount?: HTMLElement;
   readonly composing: boolean;
-  readonly onCustomerConsentVisible: (visible: boolean) => void;
 }) {
   const view = () => props.attempt.view();
   const block = () => view().applyBlock;
@@ -512,7 +497,6 @@ function PlanPreview(props: {
     const result = visibleDestination();
     return result?.state === "ready" ? result : undefined;
   };
-  createEffect(() => props.onCustomerConsentVisible(Boolean(showSubmitInstall() && customerApprovalScope())));
   // A settings visit may repair this exact destination. Only read on return.
   // Never switch the prepared plan or start work on a focus event.
   createEffect(() => {
@@ -534,12 +518,10 @@ function PlanPreview(props: {
       document.removeEventListener("visibilitychange", returned);
     });
   });
-  onCleanup(() => props.onCustomerConsentVisible(false));
   const showInlineHint = () => showSubmitInstall() && !connectionOrLink(block()) &&
     (handoff() || !(props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
       view().readyToConfirm));
   // The action announces only required blockers and extra permissions.
-  // Optional execution and price details stay in Install settings.
   const installDescription = () => {
     const hint = handoff() && view().readyToConfirm
       ? "iv-background-note"
@@ -594,8 +576,7 @@ function PlanPreview(props: {
                     </Show>
                   }>
                     {(approved) => <>
-                      <p><strong>{t("installStore.runnerProfile")} · <bdi>{approved().label}</bdi></strong>{" "}
-                        {t("installStore.runnerCustomerPlanApproval")}</p>
+                      <p>{t("installStore.runnerProfile")}: <bdi>{approved().label}</bdi></p>
                     </>}
                   </Show>
                   <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
@@ -603,17 +584,6 @@ function PlanPreview(props: {
               </Show>
               <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
                 (!included() || billingReadOnly())}>
-                <Show when={props.detailsMount}>
-                  {(mount) => <Portal mount={mount()}>
-                    <div class="iv-price-summary" data-testid="install-paid-plan-review">
-                      <p>{t("installStore.runnerOperatorSummary")}</p>
-                      <p class="iv-muted">{t(props.cloudflareHosting
-                        ? "installStore.ownCloudRuntime" : "installStore.planHostingCost")}</p>
-                      <p>{t("installStore.planExecutionConsentCap")}</p>
-                      <p>{t("installStore.planSharedBase")}</p>
-                    </div>
-                  </Portal>}
-                </Show>
                 <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
                   <ExecutionRecovery operator reason={props.attempt.response()?.planExecutionReview?.status ?? "unavailable"}
                     busy={props.attempt.loading() || Boolean(props.attempt.mutating()) || props.attempt.submitPending()}
@@ -643,10 +613,7 @@ function PlanPreview(props: {
                       if (props.attempt.error() && customerApprovalScope()) void refetchCustomerApproval();
                     })}
                   >
-                    {t(included() && handoff()
-                      ? "installStore.allowInstall" : included() ? "installStore.reviewInputs" :
-                      props.attempt.response()?.installPlan.runnerComputeProvider === "operator"
-                        ? "installStore.planExecutionConsentButton" : "installStore.allowInstall")}
+                    {t(included() && !handoff() ? "installStore.reviewInputs" : "installStore.allowInstall")}
                   </Button>
                 }>
                 <Button variant="primary" size="lg" href="/account#runner-settings" target="_blank" rel="noopener noreferrer"
@@ -667,7 +634,7 @@ function PlanPreview(props: {
 }
 
 /**
- * The Plan is ready: what the app creates, its cost, policy reasons and the
+ * The Plan is ready: what the app creates, policy reasons and the
  * one apply click (or click-armed auto-apply on clean free installs).
  * A reopened review first asks the app where it stands (GET /capsules/:id/app);
  * a fresh attempt started in this session skips that redundant flash.
@@ -961,7 +928,6 @@ export function InstallScreen(props: {
   onCleanup(() => { disposed = true; });
   const [statusMount, setStatusMount] = createSignal<HTMLElement>();
   const [detailsMount, setDetailsMount] = createSignal<HTMLElement>();
-  const [customerConsentVisible, setCustomerConsentVisible] = createSignal(false);
   const [applyActive, setApplyActive] = createSignal(false);
   const [progressOwned, setProgressOwned] = createSignal(false);
   const attempt = () => props.attempt;
@@ -1465,7 +1431,7 @@ export function InstallScreen(props: {
           )}
         </Show>
         <Show when={!selected()}>
-          <DestinationHint attempt={props.attempt} providers={[requirement().provider]} />
+          <DestinationHint providers={[requirement().provider]} />
         </Show>
         <Show when={rowErrors()[connectionKey(requirement())]}>
           {(message) => <p class="iv-error" role="alert">{message()}</p>}
@@ -1937,9 +1903,6 @@ export function InstallScreen(props: {
                 </Show>
               )}
             </For>
-            <Show when={!moduleAction() && !runnerCostHint(props.attempt) && view().applyBlock === "connections"}>
-              <p class="iv-muted">{t("installStore.moduleHint")}</p>
-            </Show>
           </section>
         </Show>
 
@@ -1989,8 +1952,7 @@ export function InstallScreen(props: {
         </Show>
       }>
         <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()}
-          cloudflareHosting={installDestination(rows().map(row => row.provider)) === "cloudflare"}
-          composing={!!activeComposition()} onCustomerConsentVisible={setCustomerConsentVisible} />}>
+          composing={!!activeComposition()} />}>
           {(action) => (
             <PlanReview
               attempt={props.attempt}
@@ -2048,15 +2010,7 @@ export function InstallScreen(props: {
               <dt>{t("installStore.planTarget")}</dt>
               <dd>{installDestinations(selectedTargets()).join(locale() === "ja" ? "、" : ", ")}</dd>
             </dl>
-            <Show when={props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
-              installDestination(selectedTargets().map(row => row.provider)) === "cloudflare"}>
-              <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
-            </Show>
           </div>
-        </Show>
-        <Show when={!locked() && !moduleAction() && !customerConsentVisible() && props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
-          runnerCostHint(props.attempt)}>
-          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
         </Show>
           <Show when={summary()?.interfaces.length}>
             <section class="iv-sheet-block" aria-label={t("installStore.interfaces.title")}>

@@ -16,8 +16,6 @@
 .iv-preparation-retry p[role="alert"], .iv-preparation-retry .iv-action-row { margin-top: var(--tg-s-2); }
 .iv-preparation-retry + .iv-action-row { margin-top: var(--tg-s-2); }
 .iv-preparation-retry summary { flex-wrap: wrap; font-weight: 400; }
-.iv-retry-cost { display: inline-flex; align-items: center; gap: var(--tg-s-1); font-weight: 600; color: var(--tg-fg); }
-.iv-preparation-retry details[open] .iv-retry-cost svg { transform: rotate(180deg); }
 .iv-preparation-retry details[open] { padding-bottom: var(--tg-s-2); }
 .iv-workbench .iv-plan-failure-help { margin-block: var(--tg-s-3); }
 .iv-plan-failure-help { display: grid; gap: var(--tg-s-2); min-width: 0; max-width: 100%; font-size: var(--tg-fs-sm); font-weight: 400; overflow-wrap: anywhere; }
@@ -428,23 +426,6 @@
   gap: 0 var(--tg-s-3);
 }
 .iv-destination-row h3 { margin: 0; }
-.iv-install-facts { margin: 0; }
-.iv-install-facts > div {
-  display: grid;
-  grid-template-columns: minmax(5.5rem, 26%) minmax(0, 1fr);
-  align-items: start;
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-2) 0;
-  border-top: 1px solid var(--tg-line);
-  overflow-wrap: anywhere;
-}
-.iv-install-facts dt { font-weight: 500; }
-.iv-install-facts dd { margin: 0; }
-.iv-install-facts dd span { display: block; text-wrap: pretty; }
-.iv-install-facts dd > :not(:first-child) { font-size: var(--tg-fs-sm); }
-@media (max-width: 420px) {
-  .iv-install-facts > div { grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-1); }
-}
 .iv-destination-switch {
   color: var(--tg-accent-text);
   border: none;

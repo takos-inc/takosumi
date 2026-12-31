@@ -41,7 +41,7 @@ import {
   type RevisionPlanAttemptStore,
 } from "./revision-plan-attempt.ts";
 import { runFailureHint, runApplyRequiresRecovery } from "./run-errors.ts";
-import { withAppExecutionReview, type AppExecutionAction, type AppExecutionReviewRequest } from "./app-execution-review.ts";
+import { withAppExecutionReview, type AppExecutionReviewRequest, type ReviewedAction } from "./app-execution-review.ts";
 import { t } from "../i18n/index.ts";
 import type { GitInstallCustomerExecutionConsent, GitRevisionOperatorReviewAcknowledgment } from "takosumi-contract";
 
@@ -214,7 +214,7 @@ export async function retryPlanForRun(
   inlineOffer?: InitialRetryOffer | { readonly kind: "revision"; readonly ref: string },
 ): Promise<string | undefined> {
   if (needsRecoveryQuote(run, capsule) && (!inlineOffer || inlineOffer.kind === "revision")) {
-    throw new ControlApiError(409, "app_execution_review_changed", "Review the execution destination and cost again.");
+    throw new ControlApiError(409, "app_execution_review_changed", "Review the execution destination again.");
   }
   const change = await previewRetryChange(run, capsule, api, isCurrent,
     inlineOffer?.kind === "revision" ? undefined : inlineOffer);
@@ -247,7 +247,7 @@ export async function retryPlanForRun(
       initialRetryKey: key, isCurrent, approvalHeader,
     }));
   }
-  const reviewed = (action: AppExecutionAction, send: (approvalHeader?: string) => Promise<string | undefined>) =>
+  const reviewed = (action: ReviewedAction, send: (approvalHeader?: string) => Promise<string | undefined>) =>
     executionReview
       ? withAppExecutionReview({ action, capsuleId, isCurrent: isCurrent ?? (() => true),
           confirm: executionReview.confirm, send })

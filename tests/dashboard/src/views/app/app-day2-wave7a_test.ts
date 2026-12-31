@@ -57,7 +57,7 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
       expect(sharing).not.toContain("transfers()");
     });
 
-    test("Item 4: InstallExecution gates apply on planCost for Day-2 changes and offers Reload costs on unavailable cost", () => {
+    test("Item 4: InstallExecution gates apply on planCost for Day-2 changes and offers Retry on an unusable destination", () => {
       expect(installExecution).toContain("if (planCost.loading) return undefined;");
       expect(installExecution).toContain("read.cost.runId !== reviewedPlanRunId()");
       expect(installExecution).toContain("isRemoval() || (costState() !== undefined && !costIsBlocked())");
@@ -67,7 +67,7 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
       expect(installExecution).not.toContain("if (isInstall() && (planCost.loading || costIsBlocked()))");
       expect(installExecution).toContain("readyOrUndefined(planCost)");
       expect(installExecution).toContain("refetchPlanCost");
-      expect(installExecution).toContain('t("run.cost.retry")');
+      expect(installExecution).toContain("onClick={(event) => void reloadPlanCost(event.currentTarget)}");
       expect(installExecution).toContain('t("run.deployBlocked")');
       expect(installExecution).not.toContain("(isInstall() && (planCost.loading || costIsBlocked()))");
     });
