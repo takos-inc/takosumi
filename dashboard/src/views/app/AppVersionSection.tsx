@@ -319,6 +319,11 @@ export default function AppVersionSection(props: {
               : saved() || updateAvailable() ? t("app.version.reviewUpdate")
               : t("app.version.check")}
           </Button>
+          <Show when={updateBusy()}>
+            <p class="ap-muted" role="status" data-testid="app-update-preparing">
+              {t("app.version.preparing")}
+            </p>
+          </Show>
         </Show>
       </div>
       </Show>

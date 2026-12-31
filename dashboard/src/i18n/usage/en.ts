@@ -21,6 +21,7 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.web.capChangeEffect": "This limit applies now and in future months. Existing usage still counts. Changing the limit starts no payment or app activity.",
   "billing.web.stopEditing": "Cancel",
   "billing.web.applyCapChange": "Change limit",
+  "billing.web.nearCap": "At the limit, running apps can no longer save new data and may stop. To raise it, cancel running apps, change the limit, subscribe again, then resume each app. Apps are offline until you resume them.",
   "billing.web.capChanged": "Monthly limit changed.",
   "billing.web.remaining": "{amount} left before the limit",
   "billing.web.remainingAfterHold": "{amount} left after temporary holds",

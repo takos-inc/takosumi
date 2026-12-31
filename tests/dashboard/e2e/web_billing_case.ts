@@ -677,6 +677,33 @@ export function registerWebBillingCase(mode: string): void {
       await expect.poll(() => calls).toEqual(["cap-review", "resume-options"]);
     });
 
+    test("a running app near its monthly limit says how to raise it", async ({ page }) => {
+      await discovery(page);
+      let projected = "9.5";
+      let runtime = true;
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route =>
+        route.request().method() === "GET"
+          ? route.fulfill({ json: { kind: "state", plan: plan({
+            state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+            active: { management: true, runtime }, available: runtime ? [] : ["runtime"],
+            usage: (Number(projected) - 2).toFixed(1), reserved: "0", projected,
+          }) } })
+          : route.fulfill({ json: { kind: "resume-options", handoff: null, items: [] } }));
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      const hint = panel.getByTestId("web-billing-near-cap");
+      await expect(panel).toContainText("上限まであと $2.50");
+      await expect(hint).toHaveCount(0);
+      projected = "11.5";
+      await page.reload();
+      await expect(hint).toContainText("上限を変えて契約し直して");
+      // Without running apps the limit has its own edit button.
+      runtime = false;
+      await page.reload();
+      await expect(panel).toContainText("上限まであと $0.50");
+      await expect(hint).toHaveCount(0);
+    });
+
     test("resuming an app says that it started, and says so when it failed", async ({ page }) => {
       await page.clock.install();
       await discovery(page);
