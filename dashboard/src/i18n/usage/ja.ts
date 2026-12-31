@@ -59,7 +59,7 @@ export const jaUsage = {
   "billing.web.service.runtime": "アプリの稼働",
   "billing.web.cancel": "{name}を解約",
   "billing.web.cancelTitle": "{name}を解約しますか？",
-  "billing.web.cancelRuntime": "この契約で動いているアプリはすべて停止します。再開には、再契約後にアプリを選び直す必要があります。",
+  "billing.web.cancelRuntime": "この契約で動いているアプリはすべて停止します。再開するには、24時間以内に契約し直して、アプリを選んでください。",
   "billing.web.cancelManagement": "新しいインストールや更新には、別の実行先が必要です。稼働中のアプリはそのまま使えます。",
   "billing.web.keep": "戻る",
   "billing.web.confirmCancel": "解約を確定",
