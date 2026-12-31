@@ -1,10 +1,12 @@
 # Dashboard browser E2E
 
-Takosumi's portable gate runs a real Chrome browser against the built dashboard
-and a same-origin, authenticated mock API. It does not deploy, use a provider,
-or require credentials. The fixture covers dashboard bootstrap, Workspace
-switching, `/new`, repository-owned launcher URLs, and ObjectBucket customer-key
-controls.
+Takosumi's portable runner builds the dashboard into a private temporary dist
+for each invocation, serves that exact build to a real Chrome browser, and
+removes it after Playwright exits. Runs do not share or clear `dashboard/dist`.
+The browser uses a same-origin, authenticated mock API. It requires no cloud
+credentials and performs no deployments. The fixture covers dashboard bootstrap,
+Workspace switching, `/new`, repository-owned launcher URLs, and ObjectBucket
+customer-key controls.
 
 The `public-live` profile is a separate unauthenticated, read-only release
 probe. It needs only the official dashboard base URL and the exact lowercase

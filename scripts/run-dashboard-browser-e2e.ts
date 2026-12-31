@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { withPortableDashboardBuild } from "./dashboard-browser-e2e/portable-build.ts";
 import {
   dashboardBrowserSpec,
   resolveExternalStorageState,
@@ -62,14 +62,7 @@ if (mode === "public-live") {
   extraArgs.splice(0, extraArgs.length, ...publicArgs);
 }
 
-if (mode === "portable") {
-  const distIndex = resolve(repoRoot, "dashboard/dist/index.html");
-  if (!existsSync(distIndex)) {
-    throw new Error(
-      "portable dashboard browser E2E requires dashboard/dist/index.html; run `bun run check:dashboard` first",
-    );
-  }
-} else if (mode === "live") {
+if (mode === "live") {
   const required = [
     "TAKOSUMI_E2E_BASE_URL",
     "TAKOSUMI_E2E_STORAGE_STATE",
@@ -119,7 +112,7 @@ if (mode === "portable") {
       process.env.TAKOSUMI_E2E_EXPECTED_ISSUER_VERSION_ID!.trim(),
     );
   }
-} else {
+} else if (mode === "public-live") {
   const required = [
     "TAKOSUMI_E2E_BASE_URL",
     "TAKOSUMI_E2E_EXPECTED_WORKER_VERSION_ID",
@@ -163,35 +156,57 @@ if (mode === "portable") {
   }
 }
 
-const child = Bun.spawn(
-  [
-    "bunx",
-    "playwright",
-    "test",
-    spec,
-    `--config=${config}`,
-    `--project=${mode}`,
-    ...(installReturnProfile || sharedStagingSignedOut
-      ? ["--grep", installReturnProfile
-          ? "a new RP login from existing issuer SSO returns the exact install context"
-          : "shared staging signed-out public OIDC handoff"]
-      : extraArgs),
-  ],
-  {
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      TAKOSUMI_E2E_MODE: mode,
-      TAKOSUMI_E2E_INSTALL_RETURN_PROFILE: installReturnProfile
-        ? "shared-auth-install-return"
-        : "",
-      TAKOSUMI_E2E_SHARED_STAGING_SIGNED_OUT_PROFILE: sharedStagingSignedOut ? "1" : "",
+async function runPlaywright(portableDistRoot?: string): Promise<number> {
+  const child = Bun.spawn(
+    [
+      "bunx",
+      "playwright",
+      "test",
+      spec,
+      `--config=${config}`,
+      `--project=${mode}`,
+      ...(installReturnProfile || sharedStagingSignedOut
+        ? ["--grep", installReturnProfile
+            ? "a new RP login from existing issuer SSO returns the exact install context"
+            : "shared staging signed-out public OIDC handoff"]
+        : extraArgs),
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        ...(portableDistRoot ? { TAKOSUMI_E2E_DIST_ROOT: portableDistRoot } : {}),
+        TAKOSUMI_E2E_MODE: mode,
+        TAKOSUMI_E2E_INSTALL_RETURN_PROFILE: installReturnProfile
+          ? "shared-auth-install-return"
+          : "",
+        TAKOSUMI_E2E_SHARED_STAGING_SIGNED_OUT_PROFILE: sharedStagingSignedOut ? "1" : "",
+      },
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
     },
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  },
-);
+  );
+  return await child.exited;
+}
 
-const exitCode = await child.exited;
-process.exit(exitCode);
+function buildPortableDashboard(distRoot: string): void {
+  const build = Bun.spawnSync(
+    [process.execPath, "run", "build", "--", "--outDir", distRoot],
+    {
+      cwd: resolve(repoRoot, "dashboard"),
+      env: process.env,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  if (build.exitCode !== 0) {
+    process.stdout.write(build.stdout);
+    process.stderr.write(build.stderr);
+    throw new Error(`portable dashboard browser build failed (exit ${build.exitCode})`);
+  }
+}
+
+process.exitCode = mode === "portable"
+  ? await withPortableDashboardBuild({ build: buildPortableDashboard, run: runPlaywright })
+  : await runPlaywright();
