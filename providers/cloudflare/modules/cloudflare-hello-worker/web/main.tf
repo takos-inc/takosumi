@@ -30,8 +30,31 @@ resource "cloudflare_workers_script" "hello" {
   content            = <<-JS
     export default {
       fetch() {
-        return new Response('<!doctype html><meta charset="utf-8"><title>Hello Worker</title><h1>It works</h1>', {
-          headers: { 'content-type': 'text/html; charset=utf-8' },
+        const page = `<!doctype html>
+    <html lang="en">
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Hello Worker</title>
+      <style>
+        :root { color-scheme: light dark; font: 100%/1.6 system-ui, sans-serif; }
+        body { margin: 0; padding: 1.5rem; min-height: 100svh; box-sizing: border-box; display: grid; place-content: center; }
+        main { max-width: 30rem; }
+        h1 { margin: .4rem 0; font-size: clamp(2rem, 7vw, 3.5rem); line-height: 1.15; }
+        p { margin: .5rem 0; }
+        small { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
+        small::before { content: ""; background: #159769; width: .65rem; height: .65rem; border-radius: 50%; }
+      </style>
+      <main>
+        <small>Hello Worker</small>
+        <h1>It works</h1>
+        <p>Your Worker is online. Edit the HTML in <code>main.tf</code> and deploy an update to change this page.</p>
+      </main>
+    </html>`;
+        return new Response(page, {
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'x-content-type-options': 'nosniff',
+          },
         });
       },
     };
