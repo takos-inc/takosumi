@@ -328,7 +328,7 @@ function sameNames(value: unknown, expected: readonly string[]): boolean {
     JSON.stringify([...value].sort()) === JSON.stringify([...expected].sort());
 }
 
-function exactHandlerSurface(script: Record<string, unknown>): boolean {
+export function exactHandlerSurface(script: Record<string, unknown>): boolean {
   const named = script.named_handlers;
   if (!sameNames(script.handlers, AUTH_STAGING_DEFAULT_HANDLERS) || !Array.isArray(named) ||
       named.length !== Object.keys(AUTH_STAGING_NAMED_HANDLERS).length) return false;
