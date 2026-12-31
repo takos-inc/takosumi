@@ -764,7 +764,7 @@ test("ensureD1OpenTofuLedgerSchema is idempotent across reboots", async () => {
   expect(tables.has("capsules")).toBe(true);
 });
 
-test("predeployed verification is strictly read-only", async () => {
+test("predeployed verification reads the ledger, physical schema and financial triggers in one snapshot", async () => {
   const db = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(db);
   const queries: string[] = [];
@@ -782,10 +782,17 @@ test("predeployed verification is strictly read-only", async () => {
   };
 
   await verifyD1OpenTofuLedgerSchemaPredeployed(readOnlyDb);
-  expect(queries.length).toBeGreaterThan(0);
-  expect(queries.every((query) => /^(?:select|pragma)\b/iu.test(query))).toBe(
-    true,
-  );
+  expect(queries).toHaveLength(1);
+  expect(queries[0]).toContain("schema_migrations");
+  expect(queries[0]).toContain("pragma_table_xinfo(master.name)");
+  expect(queries[0]).toContain("triggers_json");
+  expect(queries[0]?.match(/\bfrom sqlite_master\b/giu)).toHaveLength(1);
+
+  // Explicit qualification is live even if this binding has passed before.
+  await db.prepare("drop trigger workspace_financial_events_update_immutable").run();
+  await expect(verifyD1OpenTofuLedgerSchemaPredeployed(readOnlyDb))
+    .rejects.toThrow("trigger qualification failed");
+  expect(queries).toHaveLength(2);
 });
 
 test("complete explicit predeployed proof warms only its exact D1 binding", async () => {

@@ -2961,7 +2961,6 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         // and hooks, including a warmed bootstrap handle. Historical ordinary
         // runtime and Backup floors do not call this source-only verifier.
         await verifyD1PredeployedSchemaEvidence(db, 75);
-        await assertWorkspaceFinancialD1Triggers(db);
         const result=await db.prepare(statement).bind(...parameters).all<Record<string,unknown>>();
         return result.results??[];
       },
@@ -2981,7 +2980,6 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       query:async(statement,parameters=[])=>{
         await (this.#requestMaintenanceScope?.ensure(db) ?? assertControlD1MaintenanceInactive(db));
         await verifyD1PredeployedSchemaEvidence(db, 75);
-        await assertWorkspaceFinancialD1Triggers(db);
         if(!statement.trimStart().startsWith("select "))throw new Error("Financial original read requires SELECT");
         const result=await db.prepare(statement).bind(...parameters).all<Record<string,unknown>>();
         if(result.success!==true||!Array.isArray(result.results))throw new Error("Financial original read result unavailable");
@@ -18855,12 +18853,23 @@ const D1_WORKSPACE_FINANCIAL_SOURCE_STATEMENTS = [
   "create trigger if not exists workspace_financial_sources_update_guard before update on workspace_financial_sources begin\n select case when NEW.workspace_id is not OLD.workspace_id or NEW.source_ref is not OLD.source_ref or NEW.incarnation is not OLD.incarnation\n or NEW.registration_json is not OLD.registration_json or NEW.enrollment_json is not OLD.enrollment_json or NEW.identity_json is not OLD.identity_json or NEW.enrolled_at is not OLD.enrolled_at or OLD.closed=1 and NEW.closed<>1\n then raise(abort,'Immutable financial source identity') end;\n select case when NEW.permission_sequence<>OLD.permission_sequence and (NEW.permission_sequence<>OLD.permission_sequence+1 or NEW.materialized_sequence<>OLD.materialized_sequence or NEW.materialized_digest<>OLD.materialized_digest\n or not exists(select 1 from workspace_financial_events e where e.event_ref=NEW.last_event_ref and e.workspace_id=OLD.workspace_id and e.sequence=NEW.permission_sequence and e.source_ref=OLD.source_ref and e.incarnation=OLD.incarnation and e.previous_event_ref is OLD.last_event_ref and e.closed=NEW.closed))\n then raise(abort,'Noncontiguous financial source event') end;\n select case when NEW.permission_sequence=OLD.permission_sequence and (NEW.last_event_ref is not OLD.last_event_ref or NEW.closed<>OLD.closed or NEW.management_state<>OLD.management_state)\n then raise(abort,'Financial source mutation needs raw event') end;\n select case when NEW.materialized_sequence<>OLD.materialized_sequence and (NEW.materialized_sequence<>OLD.materialized_sequence+1 or NEW.permission_sequence<>OLD.permission_sequence\n or not exists(select 1 from workspace_financial_materializations m join workspace_financial_events e on e.event_ref=m.event_ref where e.workspace_id=OLD.workspace_id and m.sequence=NEW.materialized_sequence and m.digest=NEW.materialized_digest and m.previous_digest=OLD.materialized_digest))\n then raise(abort,'Noncontiguous financial materialization') end;\n select case when NEW.materialized_sequence=OLD.materialized_sequence and NEW.materialized_digest<>OLD.materialized_digest then raise(abort,'Financial digest rewrite refused') end;\n end"
 ] as const;
 
-async function assertWorkspaceFinancialD1Triggers(db:D1Database):Promise<void>{
-  const expected=D1_WORKSPACE_FINANCIAL_SOURCE_STATEMENTS.filter(statement=>statement.startsWith("create trigger "));
-  const names=expected.map(statement=>/^create trigger (?:if not exists )?(\w+)/u.exec(statement)![1]!);
-  const result=await db.prepare(`select name,sql from sqlite_master where type='trigger' and name in (${names.map(()=>"?").join(",")})`).bind(...names).all<{readonly name:string;readonly sql:string}>();
-  if(result.results?.length!==expected.length||expected.some((statement,index)=>normalizedD1IndexSql((result.results!.find(row=>row.name===names[index])?.sql??"").replace(/create trigger if not exists /iu,"create trigger "))!==normalizedD1IndexSql(statement.replace("create trigger if not exists ","create trigger "))))
-    throw new Error("D1 Workspace financial source trigger qualification failed");
+const D1_FINANCIAL_TRIGGERS = D1_WORKSPACE_FINANCIAL_SOURCE_STATEMENTS
+  .filter((statement) => statement.startsWith("create trigger "))
+  .map((statement) => ({
+    name: /^create trigger (?:if not exists )?(\w+)/u.exec(statement)![1]!,
+    sql: statement.replace("create trigger if not exists ", "create trigger "),
+  }));
+
+function assertWorkspaceFinancialD1Triggers(
+  rows: readonly { readonly name: string; readonly sql: string }[],
+): void {
+  if (rows.length !== D1_FINANCIAL_TRIGGERS.length ||
+    D1_FINANCIAL_TRIGGERS.some((expected) => {
+      const actual = rows.find((row) => row.name === expected.name)?.sql;
+      return typeof actual !== "string" || normalizedD1IndexSql(
+        actual.replace(/create trigger if not exists /iu, "create trigger "),
+      ) !== normalizedD1IndexSql(expected.sql);
+    })) throw new Error("D1 Workspace financial source trigger qualification failed");
 }
 
 const D1_OPEN_TOFU_SCHEMA_MIGRATIONS = [
@@ -22183,26 +22192,59 @@ const D1_BACKUP_OWNER_INDEX_PROJECTION = `(select json_group_array(${d1RuntimeIn
 )})
   from pragma_index_list('backups') indexes where indexes.name in ('backups_created_by_run_id_idx', 'backups_legacy_created_by_run_text_idx'))`;
 
-// Cold readiness reads the index catalog once per statement. A correlated
-// sqlite_master lookup for each index would repeatedly scan the same catalog.
-// Warm Workspace reads still skip this projection entirely.
-const D1_RUNTIME_INDEX_PROJECTION = d1RuntimeIndexProjection("definition.sql");
-const D1_RUNTIME_STRUCTURE_PROJECTION = `(
-  with index_definitions as materialized (select name, sql from sqlite_master where type = 'index')
-  select json_group_array(json_object('name', master.name, 'sql', master.sql,
-    'columns', (select json_group_array(json_object('name', name, 'type', type, 'notnull', "notnull", 'pk', pk, 'defaultValue', dflt_value)) from pragma_table_xinfo(master.name)),
-    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes
-      left join index_definitions definition on definition.name = indexes.name),
-    'foreignKeys', (select count(*) from pragma_foreign_key_list(master.name))))
-  from sqlite_master master where master.type = 'table' and master.name in (
+// One sqlite_master scan per cold proof. Restrict the materialized catalog
+// to the tables already checked here and their indexes. Explicit financial
+// checks also verify their trigger definitions in this same snapshot.
+function d1RuntimeCatalog(financial: boolean): string {
+  const triggers = financial
+    ? `or (type = 'trigger' and name in (${D1_FINANCIAL_TRIGGERS.map(() => "?").join(",")}))`
+    : "";
+  return `with runtime_catalog as materialized (
+    select type, name, sql from sqlite_master
+    where (type in ('table', 'index') and tbl_name in (
     'workspaces', 'workspace_members', 'interface_bindings', 'interface_links', 'scheduled_sweep_cursors',
     'capsules', 'capsule_members', 'capsule_ownership_transfers', 'app_credential_mint_leases', 'connections', 'usage_events', 'credential_mint_events', 'account_billing_bindings',
     'workspace_billing_intents', 'workspace_billing_bindings',
     'identity_reconciliation_operations', 'identity_reconciliation_events', 'backups',
     'workspace_financial_sources','workspace_financial_events','workspace_financial_materializations','workspace_financial_receipts',
     'install_runner_preferences', 'runner_request_observations', 'connection_runner_launches',
-    'customer_runner_registrations', 'customer_runner_task_approvals')
+    'customer_runner_registrations', 'customer_runner_task_approvals'))
+    ${triggers}
+  )`;
+}
+
+const D1_RUNTIME_INDEX_PROJECTION = d1RuntimeIndexProjection("definition.sql");
+const D1_RUNTIME_STRUCTURE_SELECT = `
+  select json_group_array(json_object('name', master.name, 'sql', master.sql,
+    'columns', (select json_group_array(json_object('name', name, 'type', type, 'notnull', "notnull", 'pk', pk, 'defaultValue', dflt_value)) from pragma_table_xinfo(master.name)),
+    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes
+      left join runtime_catalog definition on definition.type = 'index' and definition.name = indexes.name),
+    'foreignKeys', (select count(*) from pragma_foreign_key_list(master.name))))
+  from runtime_catalog master where master.type = 'table'`;
+const D1_RUNTIME_STRUCTURE_PROJECTION = `(
+  ${d1RuntimeCatalog(false)}
+  ${D1_RUNTIME_STRUCTURE_SELECT}
 )`;
+
+function d1SchemaEvidenceSql(financial: boolean): string {
+  const triggers = financial
+    ? `(select json_group_array(json_object('name', name, 'sql', sql))
+         from runtime_catalog where type = 'trigger')`
+    : "NULL";
+  // Read one additional row so any unsupported schema tail still fails.
+  return `select * from (
+    ${d1RuntimeCatalog(financial)}
+    select (select json_group_array(json_object(
+        'name', name, 'type', type, 'notnull', "notnull", 'pk', pk
+      )) from pragma_table_xinfo('schema_migrations')) as columns_json,
+      (select json_group_array(json_object(
+        'version', version, 'name', name, 'checksum', checksum, 'applied_at', applied_at
+      )) from (select version, name, checksum, applied_at from schema_migrations
+               order by version limit ${D1_OPEN_TOFU_SCHEMA_MIGRATIONS.length + 1})) as migrations_json,
+      (${D1_RUNTIME_STRUCTURE_SELECT}) as structures_json,
+      ${triggers} as triggers_json
+  )`;
+}
 
 type D1RuntimeIndex = {
   readonly name: string;
@@ -22533,7 +22575,6 @@ export async function verifyD1OpenTofuLedgerSchemaPredeployed(
   db: D1Database,
 ): Promise<void> {
   await verifyD1PredeployedSchemaEvidence(db, 75);
-  await assertWorkspaceFinancialD1Triggers(db);
   // The explicit complete proof also satisfies this binding's immutable
   // readiness. Request-local maintenance and schema-head checks remain live.
   verifiedPredeployedD1Bindings.add(db);
@@ -22541,30 +22582,28 @@ export async function verifyD1OpenTofuLedgerSchemaPredeployed(
 
 /** Runtime floors never weaken complete catalog and physical qualification. */
 async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85): Promise<void> {
-  let columns: readonly D1TableInfoRow[];
-  let rows: readonly D1SchemaMigrationRow[];
-  let structures: string | null;
+  const financial = minimumVersion >= 75;
+  let evidence: Pick<D1PredeployedWorkspaceRow, "columns_json" | "migrations_json" | "structures_json"> & {
+    readonly triggers_json: string | null;
+  };
   try {
-    const [columnRows, result, structureRow] = await Promise.all([
-      d1ColumnInfo(db, "schema_migrations"),
-      db
-        .prepare(
-          `select version, name, checksum, applied_at
-           from schema_migrations
-           order by version`,
-        )
-        .all<D1SchemaMigrationRow>(),
-      db.prepare(`select ${D1_RUNTIME_STRUCTURE_PROJECTION} as structures_json`).first<{ readonly structures_json: string }>(),
-    ]);
-    columns = columnRows;
-    rows = result.results ?? [];
-    structures = structureRow?.structures_json ?? null;
+    const statement = db.prepare(d1SchemaEvidenceSql(financial));
+    const row = await (financial
+      ? statement.bind(...D1_FINANCIAL_TRIGGERS.map(({ name }) => name))
+      : statement).first<typeof evidence>();
+    if (!row) throw new Error("Missing D1 schema evidence");
+    evidence = row;
   } catch {
     throw new Error("D1 OpenTofu predeployed schema verification failed");
   }
 
+  const columns = parseD1JsonArray<D1TableInfoRow>(evidence.columns_json, "schema columns");
+  const rows = parseD1JsonArray<D1SchemaMigrationRow>(evidence.migrations_json, "migration ledger");
   await validateD1OpenTofuLedgerSchemaPredeployed(columns, rows, minimumVersion);
-  validateD1RuntimeStructures(structures, rows.at(-1)!.version);
+  validateD1RuntimeStructures(evidence.structures_json, rows.at(-1)!.version);
+  if (financial) {
+    assertWorkspaceFinancialD1Triggers(parseD1JsonArray(evidence.triggers_json, "financial triggers"));
+  }
 }
 
 async function validateD1OpenTofuLedgerSchemaPredeployed(
