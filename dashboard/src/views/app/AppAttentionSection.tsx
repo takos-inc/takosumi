@@ -658,7 +658,7 @@ export default function AppAttentionSection(props: {
         </Match>
         <Match when={problem().code === "policy_blocked"}>
           <strong>{t("app.problem.policyBlocked")}</strong>
-          <Show when={problem().dismissible}>
+          <Show when={problem().dismissible && app().screens.length > 0}>
             <p class="ap-notice" data-testid="healthy-app-reassurance">
               {t("app.problem.healthyStillRunning")}
             </p>
@@ -673,7 +673,7 @@ export default function AppAttentionSection(props: {
             <strong>{t(isSavedPartialInstallFailure(problem())
               ? "app.problem.initialInstallPartial" : failedRunTitle(problem()))}</strong>
           </Show>
-          <Show when={!checkingApply(problem()) && problem().dismissible && !isSavedPartialInstallFailure(problem())}>
+          <Show when={!checkingApply(problem()) && problem().dismissible && app().screens.length > 0 && !isSavedPartialInstallFailure(problem())}>
             <p class="ap-notice" data-testid="healthy-app-reassurance">
               {t("app.problem.healthyStillRunning")}
             </p>
@@ -938,8 +938,10 @@ export default function AppAttentionSection(props: {
                 class="ap-problem ap-problem-info"
                 data-problem="review-waiting"
               >
-                <strong>{t("app.progress.reviewWaiting")}</strong>
-                <p>{t("app.progress.reviewWaitingHint")}</p>
+                <strong>{t(isAppRemovalRun(review().runType)
+                  ? "app.progress.uninstallWaiting" : "app.progress.reviewWaiting")}</strong>
+                <p>{t(isAppRemovalRun(review().runType)
+                  ? "app.progress.uninstallWaitingHint" : "app.progress.reviewWaitingHint")}</p>
                 <div class="ap-row-actions">
                   <Button
                     variant="secondary"

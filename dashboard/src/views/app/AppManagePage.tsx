@@ -52,6 +52,7 @@ import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
 import {
   appInstalledRef,
   appPrimaryActionLabel,
+  appOperationFailed,
   appStateSentence,
   appVersionChangeBusy,
   appViewIncomplete,
@@ -1038,8 +1039,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
     !appViewIncomplete(view, "screens") && view.primaryAction === "view_resources" && view.screens.length === 0;
 
   const appStatusPill = (view: CapsuleAppView): { readonly label: MessageKey; readonly tone: Tone } | undefined => {
+    // The app may be installed while its newest change is not. Name that change
+    // first, so the header never reads as if the operation had succeeded.
+    if ((view.state === "installed" || view.state === "uninstalling") && view.progress.review && !view.progress.run) {
+      return { label: "app.status.reviewWaiting", tone: "warn" };
+    }
     switch (view.state) {
       case "installed":
+        if (appOperationFailed(view)) return { label: "apps.state.needsAttention", tone: "warn" };
         return updateAvailable(view)
           ? { label: "apps.state.updateAvailable", tone: "info" }
           : { label: "app.status.ready", tone: installedWithoutScreens(view) ? "muted" : "ok" };
@@ -1170,6 +1177,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                   </Show>
                   <Show when={(view().state !== "installed" || view().primaryAction !== "open") &&
                     statusPill()?.label !== "apps.state.needsAttention" &&
+                    !(view().state === "installed" && view().progress.review) &&
                     appStateSentence(view()) !== "app.state.sentence.ready"}>
                     <p class="ap-state" data-testid="app-state-sentence">{t(appStateSentence(view()))}</p>
                   </Show>

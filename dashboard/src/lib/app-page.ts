@@ -107,6 +107,12 @@ export function versionLabel(
 
 // --- the server-computed app view ---------------------------------------------
 
+/** The newest change did not finish, even though the app itself is installed. */
+export function appOperationFailed(app: Pick<CapsuleAppView, "problems">): boolean {
+  return app.problems.some((problem) =>
+    problem.code === "run_failed" || problem.code === "policy_blocked" || problem.code === "uninstall_failed");
+}
+
 /**
  * The sentence under the app's name, from the control plane's state for the
  * app and what is in progress. The server owns the state; this only chooses
@@ -117,7 +123,9 @@ export function appStateSentence(app: CapsuleAppView): MessageKey {
     case "uninstalled":
       return "app.state.sentence.uninstalled";
     case "uninstalling":
-      return "app.state.sentence.uninstallingNow";
+      return app.progress.review && !app.progress.run
+        ? "app.state.sentence.uninstallReview"
+        : "app.state.sentence.uninstallingNow";
     case "uninstall_scheduled":
       return "app.state.sentence.uninstalling";
     case "stopped":
@@ -135,7 +143,12 @@ export function appStateSentence(app: CapsuleAppView): MessageKey {
         ? "app.state.sentence.updating"
         : "app.state.sentence.updatePreparing";
     case "installed":
-      if (app.progress.review) return "app.state.sentence.changeWaiting";
+      if (app.progress.review) {
+        return app.progress.review.runType === "destroy_plan"
+          ? "app.state.sentence.uninstallReview"
+          : "app.state.sentence.changeWaiting";
+      }
+      if (appOperationFailed(app)) return "app.state.sentence.operationFailed";
       return app.version.updateAvailable || app.version.stale
         ? "app.state.sentence.updateAvailable"
         : "app.state.sentence.ready";

@@ -7493,6 +7493,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       scene = "review_pending";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(problems.locator('[data-problem="review-waiting"]')).toBeVisible();
+      await expect(problems.locator('[data-problem="review-waiting"]')).toContainText("This change hasn't been applied yet.");
+      // The header names the waiting change instead of claiming a finished install.
+      await expect(page.getByTestId("app-status-pill")).toHaveText("Needs review");
+      await expect(header).not.toContainText("Installed");
       await expect(header.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
       await openAppPane(page, "version");
       await expect(app.getByTestId("app-version")).toBeVisible();
