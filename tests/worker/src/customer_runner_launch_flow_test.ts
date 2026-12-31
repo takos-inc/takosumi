@@ -5,7 +5,7 @@ import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { createCustomerRunnerHost, type CustomerRunnerHostContext,
   type CustomerRunnerHostEnv } from "../../../deploy/cloudflare/customer-runner-host.ts";
 import { connectionContainerRunner } from "../../../worker/src/connection_container_runner.ts";
-import { remoteConnectionLauncher } from "../../../worker/src/remote_connection_runner.ts";
+import { remoteConnectionLauncher, remoteContainerDriver } from "../../../worker/src/remote_connection_runner.ts";
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
 import type { ContainerHostContext } from "../../../worker/src/connection_run_relay.ts";
 import { FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../helpers/deploy-control/model_fixture.ts";
@@ -195,4 +195,40 @@ test("private Cloudflare task relays SourceSync archive and restores it for comp
   expect(guestCalls).toContain("GET /runs/sync_1/artifacts/source-archive");
   expect(guestCalls).toContain("PUT /runs/compat_1/source-archive/restore");
   expect(guestCalls).toContain("POST /runs/compat_1");
+});
+
+test("only a failure before the one job is sent proves an app change never started", async () => {
+  const invocation = { connectionId: "conn_1", ownerAccountId: "owner", workspaceId: "spc_1",
+    executorId: "executor_1", imageDigest, capsuleId: "cap_1", planRunId: "plan_1",
+    requestedBy: "owner", runId: "apply_1", phase: "destroy" as const, profileId,
+    connectionRevision: "revision_1" };
+  const run = async (input: { phase?: "destroy" | "plan"; open?: number; send?: boolean; aborted?: boolean }) => {
+    const task = { ...invocation, phase: input.phase ?? "destroy" };
+    const digest = await stableJsonDigest(task);
+    const abort = new AbortController();
+    const driver = remoteContainerDriver({ origin: "https://customer-runner.internal", profileId,
+      contextForRun: async () => ({}) as ContainerHostContext,
+      client: { async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/open")) {
+          if (input.aborted) abort.abort(new Error("cancelled"));
+          return new Response(JSON.stringify({ runId: task.runId, profileId, imageDigest, isolation: "single-run",
+            invocationDigest: digest }), { status: input.open ?? 201, headers: { "content-type": "application/json" } });
+        }
+        if (path.endsWith("/retire")) return new Response(null, { status: 204 });
+        throw new Error("lost reply");
+      } } });
+    const expiresAt = Date.now() + 60_000;
+    return driver.withTask(task, { runLease: { runId: task.runId, leaseToken: "lease" }, signal: abort.signal,
+      approvalExpiresAt: expiresAt, checkClaim: async () => {} },
+    { executionApproved: true, spendingApproved: true, approvalId: "approval", expiresAt }, async (_receipt, transport) => {
+      if (input.send) await transport.fetch(new Request("https://guest/runs/plan_1", { method: "POST", body: "{}" }));
+      throw new Error("stopped");
+    }).then(() => undefined, (error: unknown) => (error as { reason?: string }).reason ?? "undecided");
+  };
+  expect(await run({ open: 403 })).toBe("runner_mutation_not_dispatched");
+  expect(await run({})).toBe("runner_mutation_not_dispatched");
+  expect(await run({ send: true })).toBe("undecided");
+  expect(await run({ open: 403, phase: "plan" })).toBe("undecided");
+  expect(await run({ open: 403, aborted: true })).toBe("undecided");
 });
