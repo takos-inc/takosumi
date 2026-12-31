@@ -99,8 +99,8 @@ const STR = {
   },
   none: { ja: "該当するアプリがありません", en: "No matching apps" },
   nonePartial: {
-    ja: "取得できたストアには該当するアプリがありません。取得できなかったストアは未確認です。",
-    en: "No matches in the available stores. Apps from the unavailable store have not been checked.",
+    ja: "取得できたストアには該当するアプリがありません。",
+    en: "No matches in the stores that loaded.",
   },
   noneUnfetched: {
     ja: "読み込み済みの範囲には該当がありません。続きを読み込むと検索対象が増えます。",
@@ -801,12 +801,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     const state = agg();
     if (state.loading || nextSearchPage()) return s("loadingAnnounce", props.locale);
     if (waitingInitialInventory()) return s("loadingAnnounce", props.locale);
-    if (failedPage()) return s("pageFailed", props.locale);
-    if (loadFailed()) return s("loadFailed", props.locale);
+    // Each of these failures announces its own visible notice.
+    if (failedPage() || loadFailed()) return "";
     const count = displayed().length;
     if (count > 0) return s("resultsAnnounce", props.locale).replace("{n}", String(count));
     if (state.status.length === 0) return s("noStore", props.locale);
-    // The separate outage announcement explains that results are incomplete.
+    // The outage notice explains that results are incomplete.
     if (partialOutage()) return "";
     return s(health().complete ? "none" : "noneUnfetched", props.locale);
   };
@@ -1587,19 +1587,18 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         </Show>
       </div>
 
-      {/* Persistent polite region: the visible partial-outage notice below is
-          conditionally mounted, and a role=status inserted together with its
-          text can go unannounced — mount this empty and fill it instead. */}
-      <p class="sr-only" role="status" aria-live="polite">
-        <Show when={partialOutage()}>{outageMessage()}</Show>
-      </p>
-
       {/* Keep partial results and the affected store visible without turning
-          a working catalog into a full-size error panel. The persistent
-          region above handles the announcement, so this carries no role. */}
-      <Show when={partialOutage()}>
-        <p class="tcs-partial tcs-source-outage" data-testid="store-partial-results">
-          <span>{outageMessage()}</span>
+          a working catalog into a full-size error panel. The text's status
+          region stays mounted, so the one visible notice is also the one
+          announced: a role=status inserted with its text can go unannounced. */}
+      <div
+        class={partialOutage() ? "tcs-partial tcs-source-outage" : undefined}
+        data-testid={partialOutage() ? "store-partial-results" : undefined}
+      >
+        <span role="status" aria-live="polite">
+          <Show when={partialOutage()}>{outageMessage()}</Show>
+        </span>
+        <Show when={partialOutage()}>
           <Show when={showSourceControls() && health().failed.some(item => !item.isDefault)}>
             <button
               type="button"
@@ -1625,8 +1624,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           >
             {s("retry", props.locale)}
           </button>
-        </p>
-      </Show>
+        </Show>
+      </div>
 
       <Show
         when={(displayed().length > 0 && inventoryGraceDone()) || failedPage()}
@@ -1692,7 +1691,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             }
           >
             <div class="tcs-empty">
-              <p class="tcs-err">{s("loadFailed", props.locale)}</p>
+              <p class="tcs-err" role="alert">{s("loadFailed", props.locale)}</p>
               <button
                 type="button"
                 ref={catalogRetry}
@@ -1863,7 +1862,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
       <Show when={failedPage()}>
         <div class="tcs-page-retry">
-          <span id={pageFailureId}>{s("pageFailed", props.locale)}</span>
+          {/* Emptied while retrying, so a repeated failure is announced again. */}
+          <span id={pageFailureId} role="alert">
+            <Show when={!agg().loading}>{s("pageFailed", props.locale)}</Show>
+          </span>
           <button
             type="button"
             ref={pageRetry}

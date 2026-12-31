@@ -2577,7 +2577,9 @@ test.describe("Takosumi dashboard browser surface", () => {
       releaseCatalog.resolve();
     }
     await expect(catalog.locator(".tcs-empty")).toContainText("The store could not be reached.");
-    await expect(catalogStatus.filter({ hasText: "The store could not be reached." })).toHaveCount(1);
+    // One failure is one notice, for reading and for announcing.
+    await expect(catalog.getByText("The store could not be reached.")).toHaveCount(1);
+    await expect(catalog.getByRole("alert")).toHaveText("The store could not be reached.");
     await expect(catalogStatus.filter({ hasText: "No matching apps" })).toHaveCount(0);
     await expect(directGit).toBeVisible();
     catalogReadable = true;

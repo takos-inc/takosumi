@@ -1642,6 +1642,9 @@ export function registerStoreReturnCases(mode: string): void {
       const notice = page.getByTestId("store-partial-results");
       await expect(notice).toBeVisible();
       await expect(notice).toContainText("Additional store unavailable");
+      // The visible notice is itself the announced status, never a second copy.
+      await expect(page.getByText("Additional store unavailable")).toHaveCount(1);
+      await expect(notice.getByRole("status")).toContainText("Additional store unavailable");
       await expect(notice).toContainText(new URL(origin).host);
       await expect(notice).not.toContainText("/tcs-fixture/");
       await page.setViewportSize({ width: 390, height: 844 });
