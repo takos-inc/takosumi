@@ -36,8 +36,11 @@ export async function resolvePinnedStableRevisionTarget(
   return pinnedStableRevisionTarget(currentCommit, await readTags(repositoryUrl, currentCommit, false));
 }
 
+export type PublishedTag = { readonly tag: string; readonly commit: string };
+
 export type StableReleaseCheck =
-  | { readonly status: "checking" | "manual" | "failed" }
+  | { readonly status: "checking" | "failed" }
+  | { readonly status: "manual"; readonly published?: PublishedTag }
   | { readonly status: "current"; readonly currentTag: string }
   | { readonly status: "available"; readonly currentTag: string; readonly tag: string; readonly commit: string };
 
@@ -51,7 +54,15 @@ export async function checkPinnedStableRelease(
     const tags = await readTags(repositoryUrl, currentCommit, true);
     if (!stableVersion(tags.tag) || typeof tags.commit !== "string" ||
       !/^[0-9a-f]{40}$/iu.test(tags.commit)) return { status: "failed" };
-    if (tags.currentTag === undefined && tags.newerThanCurrent === undefined) return { status: "manual" };
+    if (tags.currentTag === undefined && tags.newerThanCurrent === undefined) {
+      // A tag on a different commit has no proven ordering relative to this
+      // installation. Offer it only as an explicit choice for a pinned SHA.
+      const commit = tags.commit.toLowerCase();
+      if (ref === currentCommit.toLowerCase() && commit !== currentCommit.toLowerCase()) {
+        return { status: "manual", published: { tag: tags.tag, commit } };
+      }
+      return { status: "manual" };
+    }
     if (!tags.currentTag) return { status: "failed" };
     // A tag that moved, disappeared or no longer identifies this exact
     // installation must never transfer the user's approval to another commit.

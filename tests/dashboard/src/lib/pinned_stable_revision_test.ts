@@ -58,6 +58,8 @@ test("free discovery never falls back to a job after refusal or an unverified ta
     const responses = [
       Response.json({ error: "metadata_only_unavailable" }, { status: 409 }),
       Response.json(tag),
+      Response.json(tag),
+      Response.json({ ...tag, commit: installed }),
       Response.json({}),
       Response.json({ ...tag, ...current, newerThanCurrent: false }),
       Response.json({ ...tag, ...current, commit: installed }),
@@ -73,8 +75,12 @@ test("free discovery never falls back to a job after refusal or an unverified ta
       expect(JSON.parse(String(init?.body))).toEqual({ url: repository, currentCommit: installed, metadataOnly: true });
       return responses[calls++]!;
     }) as typeof fetch;
-    for (const status of ["failed", "manual", "failed", "failed", "failed"]) {
-      expect(await checkPinnedStableRelease(repository, installed)).toEqual({ status });
+    expect(await checkPinnedStableRelease(repository, installed)).toEqual({ status: "failed" });
+    expect(await checkPinnedStableRelease(repository, installed)).toEqual({ status: "manual", published: tag });
+    expect(await checkPinnedStableRelease(repository, installed, "v1.0.0")).toEqual({ status: "manual" });
+    expect(await checkPinnedStableRelease(repository, installed)).toEqual({ status: "manual" });
+    for (let invalid = 0; invalid < 3; invalid++) {
+      expect(await checkPinnedStableRelease(repository, installed)).toEqual({ status: "failed" });
     }
     expect(await checkPinnedStableRelease(repository, installed))
       .toEqual({ status: "available", currentTag: current.currentTag, ...tag });

@@ -711,6 +711,130 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(errors).toEqual([]);
     });
 
+    for (const switchToViewer of [false, true]) {
+      test(`a published tag without ordering needs a visible choice and a fresh SHA review (${switchToViewer ? "viewer" : "web"})`, async ({ page }) => {
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const repositoryUrl = "https://github.com/example/repository-office.git";
+        const retargetedCommit = "2".repeat(40);
+        const checks: unknown[] = [];
+        const posts: unknown[] = [];
+        const unexpectedWrites: string[] = [];
+        let lookupCount = 0;
+        let changedDevice = false;
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (url.pathname === "/api/v1/source-ref-resolutions") {
+            expect(request.method()).toBe("POST");
+            expect(url.search).toBe("");
+            const body = request.postDataJSON();
+            expect(body).toEqual({ url: repositoryUrl, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
+            checks.push(body);
+            lookupCount++;
+            return route.fulfill({ json: {
+              tag: "v2.0.0",
+              commit: lookupCount === 1 ? NEW_COMMIT : retargetedCommit,
+            } });
+          }
+          if (request.method() !== "GET" && !(url.pathname === `${base}/revision-plans` && request.method() === "POST")) {
+            unexpectedWrites.push(`${request.method()} ${url.pathname}`);
+            return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+          }
+          if (url.pathname === base) return route.fulfill({ json: {
+            capsule: PORTABLE_CAPSULES.ws_alpha[0], installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: true, customerApprovalRequired: false,
+          } });
+          if (url.pathname === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", version: { repository: { url: repositoryUrl, defaultRef: PORTABLE_SOURCE_COMMIT,
+                publicStableLookup: true },
+              current: { sourceSnapshotId: "snap_pinned_manual", ref: PORTABLE_SOURCE_COMMIT,
+                path: ".", commit: PORTABLE_SOURCE_COMMIT },
+              updateAvailable: false, stale: false, autoUpdate: false },
+          }) } });
+          if (url.pathname === `${base}/revision-plans` && request.method() === "GET") {
+            if (switchToViewer && lookupCount === 3) {
+              await page.evaluate(() => Object.defineProperty(navigator, "userAgentData", {
+                configurable: true, value: { mobile: true, platform: "Android" },
+              }));
+              changedDevice = true;
+            }
+            return route.fulfill({ json: {
+              runnerProfileId: "takoserver", customerApprovalRequired: false,
+              operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+                capsuleId: CAPSULE_ID, priceReviewId: "fresh-manual-tag-price" },
+            } });
+          }
+          if (url.pathname === `${base}/revision-plans` && request.method() === "POST") {
+            posts.push(request.postDataJSON());
+            return route.fulfill({ status: 201, json: { revisionPlan: {
+              id: "grp_pinned_manual_release", operation: "revision", phase: "review_ready", generation: 1,
+              capsuleId: CAPSULE_ID, planRunId: UPDATE_PLAN,
+            }, nextAction: "review_run", links: { self: "/api/v1/revision-plans/grp_pinned_manual_release",
+              run: `/api/v1/runs/${UPDATE_PLAN}` } } });
+          }
+          return route.fallback();
+        });
+
+        await page.goto(`/apps/${CAPSULE_ID}#version`);
+        const version = page.getByTestId("app-version");
+        const update = version.getByTestId("app-update");
+        const status = version.getByTestId("app-release-status");
+        await expect(status).toContainText("バージョンを指定");
+        await expect(version.getByTestId("app-new-version")).toHaveCount(0);
+        await expect(version.getByTestId("app-review-published-tag")).toHaveCount(0);
+        await expect(update.getByRole("button", { name: "更新を準備", exact: true })).toHaveCount(0);
+        expect(checks).toHaveLength(1);
+        expect(posts).toHaveLength(0);
+
+        await version.getByText("バージョンを指定", { exact: true }).click();
+        const publishedTag = version.getByTestId("app-review-published-tag");
+        await expect(publishedTag).toContainText("v2.0.0");
+        await expect(version.getByTestId("app-published-tag-note")).toContainText("古い");
+        const manualInput = version.locator('input[name="versionRef"]');
+        await expect(manualInput).toHaveValue("");
+        const manualReview = version.getByRole("button", { name: "内容を確認", exact: true });
+        await expect(manualReview).toHaveCount(0);
+        await manualInput.fill("v1.5.0");
+        await expect(manualReview).toBeEnabled();
+        await manualInput.clear();
+        await expect(manualReview).toHaveCount(0);
+        expect(posts).toHaveLength(0);
+        const priceDetails = version.getByTestId("app-operator-revision-review").locator("details");
+        await priceDetails.locator("summary").click();
+        await expect(version.getByTestId("app-operator-revision-review")).toContainText("$0.10");
+        await expectNoHorizontalOverflow(page, "Japanese published tag choice at mobile width");
+
+        await publishedTag.click();
+        await expect.poll(() => checks.length).toBe(2);
+        await expect(status).toContainText("更新先が変わった");
+        await expect(status).toBeInViewport();
+        await expect(publishedTag).toBeInViewport();
+        await expect(version.getByTestId("app-published-tag-note")).toContainText(retargetedCommit.slice(0, 10));
+        expect(posts).toHaveLength(0);
+
+        await version.getByTestId("app-review-published-tag").click();
+        if (switchToViewer) {
+          await expect.poll(() => changedDevice).toBe(true);
+          await expect(version.getByRole("alert")).toContainText("この端末では");
+          await expect(version).not.toContainText("Web 版");
+          expect(posts).toHaveLength(0);
+          expect(unexpectedWrites).toEqual([]);
+          return;
+        }
+        await expect.poll(() => posts.length).toBe(1);
+        expect(checks).toHaveLength(3);
+        expect(posts[0]).toEqual({ ref: retargetedCommit, prepareInBackground: true, operatorRevisionReview: {
+          capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "fresh-manual-tag-price",
+          payer: "operator", acknowledged: true,
+        } });
+        expect(unexpectedWrites).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
     for (const kind of ["operator", "customer"] as const) {
       test(`an update shortcut opens the ${kind} quote without accepting a cached offer`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

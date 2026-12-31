@@ -64,7 +64,7 @@ import { createAppPaneLoading, type PaneLoaders } from "./app-pane-loading.tsx";
 import { chunkLoadErrorMessage, isChunkLoadError } from "../../lib/chunk-error.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { type AppManagementReads, type AppReadTrigger, isAppReadRefusal } from "./app-management-reads.ts";
-import { checkPinnedStableRelease, resolvePinnedStableRevisionTarget, type StableReleaseCheck } from "./pinned-stable-revision.ts";
+import { checkPinnedStableRelease, resolvePinnedStableRevisionTarget, type PublishedTag, type StableReleaseCheck } from "./pinned-stable-revision.ts";
 import type {
   RevisionPlanAttemptScope,
   RevisionPlanAttemptStore,
@@ -1813,6 +1813,12 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       (operatorAdmission !== true || (revisionRunnerApproval.state === "ready" &&
         review?.operatorExecutionReview?.status === "ready" && !billingReadOnly()));
   };
+  const requireRevisionApprovalSurface = (customer: boolean, operator: boolean) => {
+    if ((customer || operator) && (billingReadOnly() || isTakosEmbeddedRuntime())) {
+      throw new ControlApiError(409, "execution_read_only", t(customer
+        ? "app.version.customerReadOnly" : "app.version.operatorReadOnly"));
+    }
+  };
   const currentRevisionExecutionConsent = async (
     isCurrent?: () => boolean,
     inlineOffer?: RevisionRunnerDestination,
@@ -1823,10 +1829,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     const reviewCurrent = () => (!isCurrent || isCurrent()) && forCapsule === capsuleId() &&
       registered === (capsule()?.customerApprovalRequired === true) &&
       operator === (capsule()?.operatorApprovalRequired === true);
-    if ((registered || operator) && (billingReadOnly() || isTakosEmbeddedRuntime())) {
-      throw new ControlApiError(409, "execution_read_only", t(registered
-        ? "app.version.customerReadOnly" : "app.version.operatorReadOnly"));
-    }
+    requireRevisionApprovalSurface(registered, operator);
     const displayed = registered || operator
       ? inlineOffer ?? await readRevisionRunnerDestination(forCapsule, { isCurrent: reviewCurrent })
       : undefined;
@@ -1917,32 +1920,47 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     const { customerExecutionConsent, operatorRevisionReview } =
       await currentRevisionExecutionConsent(isCurrent, inlineOffer);
     const versionPlanApi = await loadVersionPlanApi(isCurrent);
+    // A quote refresh or lazy import can outlive the surface that accepted it.
+    // Only requests carrying a cost acknowledgement need the purchase check.
+    requireRevisionApprovalSurface(Boolean(customerExecutionConsent), Boolean(operatorRevisionReview));
     return (await versionPlanApi.planRevision(capsuleId(), ref, isCurrent,
       customerExecutionConsent, operatorRevisionReview))!;
   };
-  const startUpdate = (ref?: string) => {
+  const startUpdate = (ref?: string, choice?: PublishedTag) => {
     const source = ref === undefined ? releaseLookup() : undefined;
     const shown = source ? seenRelease() : undefined;
-    if (source && shown?.status !== "available") return;
+    // Generic update shortcuts cannot opt into an unordered, possibly older tag.
+    if (choice) {
+      if (!source || shown?.status !== "manual" || shown.published !== choice) return;
+    } else if (source && shown?.status !== "available") return;
     let offer = revisionRunnerApproval();
     void startReview("version", "update", async (isCurrent) => {
       const reviewed = offer;
       offer = undefined;
-      if (!source || shown?.status !== "available") return createRevisionRun(ref, isCurrent, reviewed);
+      if (!source) return createRevisionRun(ref, isCurrent, reviewed);
       // Never advance to another release under an old click, even if its
       // version label is unchanged. The Plan only receives the verified SHA.
       const sameSource = () => isCurrent() && releaseLookup()?.key === source.key;
       if (!sameSource()) return null;
       const fresh = await checkPinnedStableRelease(source.url, source.commit, source.ref);
       if (!sameSource()) return null;
-      if (fresh.status !== "available" || fresh.commit !== shown.commit ||
-        fresh.tag !== shown.tag || fresh.currentTag !== shown.currentTag) {
+      let verified: PublishedTag | undefined;
+      if (choice) {
+        if (fresh.status === "manual" && fresh.published?.commit === choice.commit &&
+          fresh.published.tag === choice.tag) verified = fresh.published;
+      } else if (fresh.status === "available" && shown?.status === "available" &&
+        fresh.commit === shown.commit && fresh.tag === shown.tag &&
+        fresh.currentTag === shown.currentTag) {
+        verified = fresh;
+      }
+      if (!verified) {
         showRelease(fresh);
-        setChangedRelease(fresh.status === "available" ? source.key : undefined);
+        setChangedRelease(fresh.status === "available" ||
+          (fresh.status === "manual" && fresh.published) ? source.key : undefined);
         return null;
       }
       setChangedRelease(undefined);
-      return createRevisionRun(fresh.commit, sameSource, reviewed);
+      return createRevisionRun(verified.commit, sameSource, reviewed);
     }, { target: "update" });
   };
   const startRollback = (stateVersionId: string) =>
@@ -3174,6 +3192,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   error={errorFor("version")}
                   notice={noticeFor("version")}
                   onUpdate={(ref) => startUpdate(ref)}
+                  onReviewPublishedTag={(choice) => startUpdate(undefined, choice)}
                   onRollback={startRollback}
                   autoUpdateBusy={autoUpdateBusy()}
                   autoUpdateError={autoUpdateError()}

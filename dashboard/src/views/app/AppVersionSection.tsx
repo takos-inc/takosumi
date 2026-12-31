@@ -20,7 +20,7 @@ import { RevisionRecoveryLink } from "./RevisionRecoveryLink.tsx";
 import { t } from "../../i18n/index.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
-import type { StableReleaseCheck } from "./pinned-stable-revision.ts";
+import type { PublishedTag, StableReleaseCheck } from "./pinned-stable-revision.ts";
 
 const PREVIOUS_VERSIONS_SHOWN = 5;
 const IMMUTABLE_GIT_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
@@ -74,6 +74,7 @@ export default function AppVersionSection(props: {
   readonly error?: string;
   readonly notice?: string;
   readonly onUpdate: (ref?: string) => void;
+  readonly onReviewPublishedTag: (choice: PublishedTag) => void;
   readonly onRollback: (stateVersionId: string) => void;
   readonly autoUpdateBusy: boolean;
   readonly autoUpdateError?: string;
@@ -123,11 +124,14 @@ export default function AppVersionSection(props: {
       : versionLabel(props.version.current?.ref, props.version.current?.commit);
   };
   const showPreparation = () => !props.release || props.release.status === "available";
+  const manualTag = () => props.release?.status === "manual" ? props.release.published : undefined;
   const releaseMessage = () => {
     switch (props.release?.status) {
       case "checking": return t("app.version.checkingRelease");
       case "current": return t("app.version.upToDate");
-      case "manual": return t("app.version.manualRelease");
+      case "manual":
+        if (props.releaseChanged && manualTag()) return manualOpen() ? undefined : t("app.version.releaseChanged");
+        return t("app.version.manualRelease");
       case "failed": return t("app.version.releaseFailed");
       case "available": return props.releaseChanged ? t("app.version.releaseChanged") : undefined;
     }
@@ -498,7 +502,34 @@ export default function AppVersionSection(props: {
       <details class="ap-subsection ap-version-disclosure" onToggle={(event) => setManualOpen(event.currentTarget.open)}>
         <summary><strong>{t("app.version.pinTitle")}</strong></summary>
         <Show when={manualOpen() && !showPreparation()}>{updateCost()}</Show>
-        <p class="ap-muted" data-testid="app-manual-version-guidance">{t("app.version.manualSourceHint")}</p>
+        <Show when={manualOpen() && manualTag()}>{(choice) => (
+          <div class="ap-published-tag">
+            <Show when={props.releaseChanged}>
+              <p role="status" data-testid="app-release-status">{t("app.version.releaseChanged")}</p>
+            </Show>
+            <p id="app-published-tag-note" class="ap-muted" data-testid="app-published-tag-note">
+              {t("app.version.publishedTagNote")} <code>{choice().commit.slice(0, 10)}</code>
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              data-testid="app-review-published-tag"
+              aria-describedby="app-published-tag-note"
+              disabled={(props.reviewBusy && !updateBusy()) || !props.revisionReady}
+              busy={updateBusy()}
+              onClick={() => {
+                if (props.reviewBusy || !props.revisionReady) return;
+                setRequestedAction("update");
+                props.onReviewPublishedTag(choice());
+              }}
+            >
+              {t("app.version.reviewPublishedTag", { tag: choice().tag })}
+            </Button>
+          </div>
+        )}</Show>
+        <Show when={!manualTag()}>
+          <p class="ap-muted" data-testid="app-manual-version-guidance">{t("app.version.manualSourceHint")}</p>
+        </Show>
         <form
           class="ap-version-form"
           onKeyDown={(event) => {
@@ -512,26 +543,29 @@ export default function AppVersionSection(props: {
             if (ref) props.onUpdate(ref);
           }}
         >
-          <FormField label={t("app.version.pinLabel")} hint={t("app.version.pinHint")}>
+          <FormField label={manualTag() ? t("app.version.otherVersion") : t("app.version.pinLabel")}
+            hint={manualTag() ? undefined : t("app.version.pinHint")}>
             <Input
               name="versionRef"
               value={requestedRef()}
-              placeholder={props.version.current?.ref ?? props.version.repository?.defaultRef}
+              placeholder={manualTag() ? t("app.version.pinLabel") : props.version.current?.ref ?? props.version.repository?.defaultRef}
               spellcheck={false}
               autocomplete="off"
               onInput={(event) => setRequestedRef(event.currentTarget.value)}
             />
           </FormField>
-          <div class="ap-row-actions">
-            <Button
-              variant="secondary"
-              type="submit"
-              busy={pinBusy()}
-              disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
-            >
-              {t("app.version.pinReview")}
-            </Button>
-          </div>
+          <Show when={!manualTag() || requestedRef().trim()}>
+            <div class="ap-row-actions">
+              <Button
+                variant="secondary"
+                type="submit"
+                busy={pinBusy()}
+                disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
+              >
+                {t("app.version.pinReview")}
+              </Button>
+            </div>
+          </Show>
         </form>
       </details>
       </Show>
