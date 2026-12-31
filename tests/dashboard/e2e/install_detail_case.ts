@@ -4510,6 +4510,16 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(personal.getByRole("checkbox", { name: /I understand that I cover/u })).not.toBeChecked();
       await expect.poll(() => requests).toEqual(["personal", "ws_alpha", "personal"]);
       expect(writes).toEqual([]);
+      await consent.check();
+      await page.evaluate(() => Object.defineProperty(navigator, "userAgentData", {
+        configurable: true, value: { mobile: true, platform: "Android" },
+      }));
+      await personal.getByRole("button", { name: "Register this connection for execution" }).click();
+      await expect(personal).toContainText("This device can’t approve execution charges.");
+      await expect(consent).toHaveCount(0);
+      await expect(personal.getByRole("button", { name: "Register this connection for execution" })).toHaveCount(0);
+      await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveValue("takoserver");
+      expect(writes).toEqual([]);
     });
 
     test("Runner settings distinguish same-name connections and keep a lost read out of the write path", async ({ page }) => {

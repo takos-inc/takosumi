@@ -425,7 +425,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
     expect(version).toContain('role="status"');
     expect(version).toContain("busy={props.autoUpdateBusy}\n            onClick={props.onCheckAutoUpdate}");
     expect(version).toContain("busy={rollbackBusy(version.id)}\n                          disabled={props.reviewBusy && !rollbackBusy(version.id)}");
-    expect(version).toContain("busy={pinBusy()}\n              disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}");
+    expect(version.replace(/\s+/gu, " ")).toContain(
+      "busy={pinBusy()} disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}",
+    );
     expect(version).toContain("when={!props.stateVersionsLoading || props.stateVersions.length > 0 || props.stateVersionsFailed}");
     expect(version).toContain("busy={props.stateVersionsLoading}");
   });

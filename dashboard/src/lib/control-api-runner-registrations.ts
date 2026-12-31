@@ -61,7 +61,7 @@ export async function readRunnerRegistrations(workspaceId?: string, scope: Scope
 export async function registerRunnerDestination(request: RegisterRunnerDestinationRequest,
   scope: Scope = {}): Promise<RunnerRegistration> {
   const result = await controlFetch<RegisterRunnerDestinationResponse>(
-    `${BASE}/runner-registrations`, { ...scope, method: "POST", body: request },
+    `${BASE}/runner-registrations`, { ...scope, method: "POST", body: request, carriesExecutionApproval: true },
   );
   const registration = checkedRegistration(result.registration);
   if (registration.hostOptionId !== request.hostOptionId || registration.connectionId !== request.connectionId ||

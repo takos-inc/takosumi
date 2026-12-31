@@ -1,8 +1,11 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import {
+  answerGitInstallAttempt,
   connectionSetupCatalog,
   controlFetch,
   createApplyRun,
+  createGitInstallAttempt,
+  createGitRevisionPlan,
   getCapsuleApp,
   getCapsuleConfigurationContext,
   getCapsuleProviderBindingSet,
@@ -38,6 +41,8 @@ import {
   SharedAuthSessionPreflightError,
 } from "../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
 
+import { registerRunnerDestination, removeRunnerDestination } from "../../../../dashboard/src/lib/control-api-runner-registrations.ts";
+
 const realFetch = globalThis.fetch;
 const healthPath = "/auth/oidc/session";
 const bootstrapPath =
@@ -54,6 +59,69 @@ afterEach(() => {
   clearDashboardBootstrapCache();
   clearWorkspaceListCache();
   globalThis.fetch = realFetch;
+});
+
+test("execution approvals cannot outlive the billing surface during session preflight", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const device = (userAgent: string) => Object.defineProperty(globalThis, "navigator", {
+    configurable: true, value: { userAgent },
+  });
+  const desktop = "Mozilla/5.0 (X11; Linux x86_64) Chrome/127.0.0.0 Safari/537.36";
+  const viewer = "Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36";
+  const attempted: string[] = [];
+  let dispatched = 0;
+  let change = false;
+  const beforeDispatch = () => { dispatched++; };
+  const review = { runnerProfileId: "runtime", runnerPreferenceRevision: 1, payer: "operator" as const,
+    priceReviewId: "review", acknowledged: true as const };
+  const planExecutionReview = { ...review, capsuleId: "case", planRunId: "plan" };
+  const customerExecutionConsent = { runnerProfileId: "registered", registrationId: "registered",
+    registrationRevision: 1, connectionId: "connection", connectionRevision: "sha256:1" as const,
+    acceptedCustomerComputeCost: true as const };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path === healthPath) {
+      if (change) device(viewer);
+      return Response.json({ authenticated: true });
+    }
+    if (init?.method === "GET" && path === "/api/v1/apps?projection=home")
+      return Response.json({ projection: "home", apps: [] }, { headers: { "x-takosumi-shared-auth-read": "1" } });
+    attempted.push(path);
+    return Response.json({});
+  }) as typeof fetch;
+  try {
+    device(desktop);
+    await probeInitialSharedAuthSession();
+    change = true;
+    const paid = [
+      () => registerRunnerDestination({ connectionId: "conn", hostOptionId: "host",
+        expectedConnectionRevision: "sha256:1", acceptedCustomerComputeCost: true }),
+      () => createGitInstallAttempt(undefined, { mode: "attempt", source: { url: "https://example.com/a.git" },
+        executionReview: review }, "key", { beforeDispatch }),
+      () => answerGitInstallAttempt("attempt", { expectedGeneration: 1, continue: true, planExecutionReview }, { beforeDispatch }),
+      () => answerGitInstallAttempt("attempt", { expectedGeneration: 1, retryInspection: true, customerExecutionConsent }, { beforeDispatch }),
+      () => createGitRevisionPlan("case", { ref: "v1.0.0", operatorRevisionReview: { ...review, capsuleId: "case" } }),
+      () => createGitRevisionPlan("case", { ref: "v1.0.0", customerExecutionConsent }),
+      () => controlFetch("/api/v1/capsules/case/plan", { method: "POST", headers: {
+        "X-Takosumi-Execution-Approval": "confirm:fixture",
+      }, beforeDispatch }),
+    ];
+    for (const send of paid) {
+      device(desktop);
+      await expect(send()).rejects.toMatchObject({ code: "execution_read_only", status: 409 });
+      expect(navigator.userAgent).toBe(viewer);
+    }
+    expect(attempted).toEqual([]);
+    expect(dispatched).toBe(0);
+    // Unpaid manual changes and observation are independent of purchase capability.
+    await answerGitInstallAttempt("attempt", { expectedGeneration: 1, variables: { executionReview: true } }, { beforeDispatch });
+    await removeRunnerDestination("retired", 1);
+    expect(attempted).toEqual(["/api/v1/install-plans/attempt", "/api/v1/runner-registrations/retired"]);
+    expect(dispatched).toBe(1);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  }
 });
 
 test("known-route unknown health blocks workspace fallback, billing, Interface, and native inventory", async () => {

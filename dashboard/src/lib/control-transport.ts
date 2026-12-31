@@ -1,4 +1,6 @@
 import { ControlApiError } from "./control-api-error.ts";
+import { billingReadOnly } from "../views/account/lib/billing-display.ts";
+import { t } from "../i18n/index.ts";
 import {
   registerControlSessionReset,
   runControlSessionResets,
@@ -20,6 +22,8 @@ export interface RequestOpts {
   readonly reuseRecentSharedAuthProbe?: boolean;
   readonly isCurrent?: () => boolean;
   readonly beforeDispatch?: () => void;
+  /** This write depends on an execution cost acknowledgement in the payload. */
+  readonly carriesExecutionApproval?: boolean;
   /** An already authorized install request may outlive its originating document. */
   readonly keepalive?: true;
   readonly onResponseStatus?: (status: number) => void;
@@ -100,6 +104,13 @@ export function createControlTransport(resetAppOwnershipCache: () => void) {
     }
     throwIfSharedAuthCallerAborted(opts.signal);
     throwIfReadRetired(opts);
+    // A session probe may outlive the Web surface that accepted the terms.
+    // Check before recording a dispatch or sending either form of approval.
+    if ((opts.carriesExecutionApproval || (opts.headers && Object.keys(headers).some(
+      (name) => name.toLowerCase() === "x-takosumi-execution-approval",
+    ))) && billingReadOnly()) {
+      throw new ControlApiError(409, "execution_read_only", t("common.executionReadOnly"));
+    }
     opts.beforeDispatch?.();
     const response = fetch(path, {
       method,

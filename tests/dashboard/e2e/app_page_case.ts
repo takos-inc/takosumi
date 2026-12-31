@@ -819,7 +819,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         if (switchToViewer) {
           await expect.poll(() => changedDevice).toBe(true);
           await expect(version.getByRole("alert")).toContainText("この端末では");
+          await expect(version.getByRole("alert")).toBeInViewport();
+          await expect(version.getByRole("button", { name: "実行先と料金を再確認" })).toHaveCount(0);
           await expect(version).not.toContainText("Web 版");
+          expect(errors).toEqual([]);
           expect(posts).toHaveLength(0);
           expect(unexpectedWrites).toEqual([]);
           return;

@@ -176,7 +176,7 @@ export async function createCapsuleInstallConfigReAdoption(
   capsuleId: string,
   request: CreateCapsuleInstallConfigReAdoptionRequest,
   idempotencyKey: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "carriesExecutionApproval"> = {},
 ): Promise<CapsuleInstallConfigReAdoptionResponse> {
   return await submitBoundedControlWrite<CapsuleInstallConfigReAdoptionResponse>(
     "Install configuration re-adoption",

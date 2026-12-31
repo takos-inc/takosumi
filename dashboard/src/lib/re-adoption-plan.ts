@@ -47,7 +47,10 @@ export function createReAdoptionPlanSubmission(
     if (!executionConsent) executionConsent = currentExecutionConsent ? await currentExecutionConsent() : {};
     assertCurrent();
     if (!acknowledged) {
-      const response = await createCapsuleInstallConfigReAdoption(capsuleId, request, adoptionKey, { isCurrent });
+      const response = await createCapsuleInstallConfigReAdoption(capsuleId, request, adoptionKey, {
+        isCurrent,
+        carriesExecutionApproval: Boolean(executionConsent.customerExecutionConsent || executionConsent.operatorRevisionReview),
+      });
       const receipt = response?.installConfigReAdoption;
       if (response?.capsule?.id !== capsuleId || receipt?.sourceSnapshotId !== request.sourceSnapshotId ||
         !receipt.targetInstallConfigId || response.capsule.installConfigId !== receipt.targetInstallConfigId ||

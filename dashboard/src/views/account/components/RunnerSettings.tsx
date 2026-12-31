@@ -11,6 +11,8 @@ import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { workspaceName } from "../../../lib/workspace-labels.ts";
 import { readRunnerRegistrations, registerRunnerDestination, removeRunnerDestination } from "../../../lib/control-api-runner-registrations.ts";
 import { currentSessionCheck, type SessionRecord } from "../lib/session.ts";
+import { billingReadOnly } from "../lib/billing-display.ts";
+import { ControlApiError } from "../../../lib/control-api-error.ts";
 import { runnerSettingsWorkspaceId } from "./runner-workspace-selection.ts";
 import { registrationMatchesScope, registrationsForScope } from "./runner-registration-scope.ts";
 import { runnerRegistrationDisplayLabel, runnerSettingsReadMatchesScope, shortRunnerReference } from "./runner-settings-helpers.ts";
@@ -190,6 +192,8 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   // A choice is valid only for the reviewed object in this exact read. A
   // change of account, scope, dialog state or catalog discards cost consent.
   const [acceptedOption, setAcceptedOption] = createSignal<RunnerHostOption | null>(null);
+  const [consentBlocked, setConsentBlocked] = createSignal(false);
+  const canRegister = () => !consentBlocked() && !billingReadOnly();
   createEffect(on(enrollmentCatalog, () => setAcceptedOption(null)));
   createEffect(() => { if (runners.error) setAcceptedOption(null); });
   createEffect(on(registrationTarget, () => setUncertainChange(undefined)));
@@ -250,6 +254,11 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const { workspaceId: workspace } = target;
     if ("add" in item) {
       if (acceptedOption() !== item.add || !availableOptions().includes(item.add)) return;
+      if (!canRegister()) {
+        setAcceptedOption(null);
+        setConsentBlocked(true);
+        return;
+      }
     } else if (!registrations().includes(item.remove) || !registrationMatchesScope(item.remove, workspace)) return;
     const sameSession = currentSessionCheck();
     const isCurrent = () => sameSession() && registrationTarget() === target;
@@ -271,8 +280,12 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       } else {
         await removeRunnerDestination(item.remove.id, item.remove.revision, { isCurrent });
       }
-    } catch {
-      if (isCurrent()) setUncertainChange(item);
+    } catch (cause) {
+      if (isCurrent()) {
+        if ("add" in item && cause instanceof ControlApiError && cause.code === "execution_read_only")
+          setConsentBlocked(true);
+        else setUncertainChange(item);
+      }
     } finally {
       try {
         // Even a lost response may follow a committed change. Never replay
@@ -500,7 +513,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
             <Show when={registrationTarget()}>
               <section class="runner-registration-list" aria-label={t(personal()
                 ? "account.runner.personalTitle" : "account.runner.workspaceOnlyTitle")}>
-                <Show when={!personal() || availableOptions().length > 0 || registrations().length > 0}>
+                <Show when={!personal() || (canRegister() && availableOptions().length > 0) || registrations().length > 0}>
                   <p class="tg-settings-note">{t(personal()
                     ? "account.runner.personalHint" : "account.runner.workspaceOnlyHint")}</p>
                 </Show>
@@ -532,7 +545,10 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                     <p class="tg-settings-note" role="status">{t("account.runner.inactiveConnection")}</p>
                     <a class="runner-inline-action" href="/connections">{t("account.runner.checkConnections")}</a>
                   </Show>
-                  <For each={availableOptions()}>{(option) => (
+                  <Show when={availableOptions().length > 0 && !canRegister()}>
+                    <p class="tg-settings-note" role="status">{t("common.executionReadOnly")}</p>
+                  </Show>
+                  <For each={canRegister() ? availableOptions() : []}>{(option) => (
                     <div class="runner-offer" role="group" aria-label={optionLabel(option)}>
                       <strong>{optionLabel(option)}</strong>
                       <label>

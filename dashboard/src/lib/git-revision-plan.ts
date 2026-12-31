@@ -111,6 +111,7 @@ export function createGitRevisionPlanClient({
         method: "POST",
         headers: { "idempotency-key": idempotencyKey },
         body: request,
+        carriesExecutionApproval: Boolean(request.operatorRevisionReview || request.customerExecutionConsent),
         signal: options.signal, isCurrent: options.isCurrent,
       },
     );

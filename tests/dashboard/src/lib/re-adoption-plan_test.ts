@@ -85,6 +85,39 @@ test("re-adoption checks current execution consent before changing configuration
   expect(bodies).toEqual([]);
 });
 
+test("a paid update stays blocked in a viewer after the configuration receipt, including retries", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const device = (userAgent: string) => Object.defineProperty(globalThis, "navigator", {
+    configurable: true, value: { userAgent },
+  });
+  const calls: string[] = [];
+  const paid = async () => ({ operatorRevisionReview: { runnerProfileId: "takoserver", capsuleId: "capsule_a",
+    priceReviewId: "review-current", payer: "operator" as const, acknowledged: true as const } });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input);
+    calls.push(path);
+    if (path.endsWith("/install-config-re-adoptions")) {
+      device("Android WebView");
+      return json(receipt());
+    }
+    return json(planned());
+  }) as typeof fetch;
+  try {
+    device("Mozilla/5.0 (X11; Linux x86_64)");
+    const pending = createReAdoptionPlanSubmission(selection(), () => true, paid);
+    await expect(pending.submit()).rejects.toMatchObject({ code: "execution_read_only" });
+    expect(pending.adoptionAcknowledged()).toBe(true);
+    await expect(pending.submit()).rejects.toMatchObject({ code: "execution_read_only" });
+    const fresh = createReAdoptionPlanSubmission(selection(), () => true, paid);
+    await expect(fresh.submit()).rejects.toMatchObject({ code: "execution_read_only" });
+    expect(fresh.adoptionAcknowledged()).toBe(false);
+    expect(calls).toEqual(["/api/v1/capsules/capsule_a/install-config-re-adoptions"]);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  }
+});
+
 test("a changed person or selection retires the adoption response before dispatching a Plan", async () => {
   let current = true, calls = 0;
   globalThis.fetch = (async () => { calls += 1; current = false; return json(receipt()); }) as typeof fetch;

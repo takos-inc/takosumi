@@ -1843,6 +1843,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     // The version and retry actions pass their visible terms. A hidden
     // quote cannot authorize work from another screen.
     if (!inlineOffer && displayed) {
+      requireRevisionApprovalSurface(registered, operator);
       if (operator && displayed.operatorExecutionReview?.status !== "ready") {
         throw new ControlApiError(409, "operator_revision_review_required", t("app.version.operatorUnavailable"));
       }

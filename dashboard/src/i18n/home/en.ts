@@ -90,6 +90,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "auth.support": "Support",
   "auth.termsOfService": "Terms of Service",
   "common.cancel": "Cancel",
+  "common.executionReadOnly": "This device can’t approve execution charges.",
   "common.daysAgo": "{n}d ago",
   "common.details": "Details",
   "common.discoveryUnavailable": "Could not load this server’s settings.",

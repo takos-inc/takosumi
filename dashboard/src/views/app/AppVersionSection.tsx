@@ -88,12 +88,15 @@ export default function AppVersionSection(props: {
   const [manualOpen, setManualOpen] = createSignal(false);
   const [showAllPrevious, setShowAllPrevious] = createSignal(false);
   const [autoUpdateOpen, setAutoUpdateOpen] = createSignal(Boolean(props.autoUpdateError));
-  const [requestedAction, setRequestedAction] = createSignal<"update" | "pin">();
+  const [requestedAction, setRequestedAction] = createSignal<"update" | "pin" | "published">();
+  const manualFeedback = () => manualOpen() && !props.existingChange &&
+    (requestedAction() === "pin" || requestedAction() === "published");
   let previousListRef: HTMLUListElement | undefined;
   let previousDetailsRef: HTMLDetailsElement | undefined;
   let retryPreviousPending = false;
   createEffect(() => {
-    if (!props.starting) setRequestedAction(undefined);
+    if ((!props.starting && !props.error) || (props.starting &&
+      props.startingTarget !== "update" && props.startingTarget !== "pin")) setRequestedAction(undefined);
   });
   const rollbackBusy = (versionId: string) =>
     props.starting && props.startingTarget === `rollback:${versionId}`;
@@ -191,7 +194,7 @@ export default function AppVersionSection(props: {
       </Show>
       <Show when={(props.customerApprovalRequired || props.operatorApprovalRequired) &&
         (props.checkingRunner || props.runnerApprovalUnavailable || props.error ||
-          (props.operatorApprovalRequired && props.operatorReviewStatus !== "ready"))}>
+          (props.operatorApprovalRequired && props.operatorReviewStatus !== "ready")) && !billingReadOnly()}>
         <Button type="button" variant="secondary" size="sm"
           busy={props.checkingRunner} disabled={props.reviewBusy && !props.checkingRunner}
           onClick={props.onRefreshRunner}>{t("app.version.recheckDestination")}</Button>
@@ -336,7 +339,7 @@ export default function AppVersionSection(props: {
         )}
       </Show>
 
-      <Show when={props.error}>
+      <Show when={!manualFeedback() && props.error}>
         {(message) => <p class="wa-error" role="alert">{message()}</p>}
       </Show>
       <Show when={props.notice}>
@@ -502,6 +505,9 @@ export default function AppVersionSection(props: {
       <details class="ap-subsection ap-version-disclosure" onToggle={(event) => setManualOpen(event.currentTarget.open)}>
         <summary><strong>{t("app.version.pinTitle")}</strong></summary>
         <Show when={manualOpen() && !showPreparation()}>{updateCost()}</Show>
+        <Show when={manualFeedback() && props.error}>
+          {(message) => <p class="wa-error" role="alert">{message()}</p>}
+        </Show>
         <Show when={manualOpen() && manualTag()}>{(choice) => (
           <div class="ap-published-tag">
             <Show when={props.releaseChanged}>
@@ -519,7 +525,7 @@ export default function AppVersionSection(props: {
               busy={updateBusy()}
               onClick={() => {
                 if (props.reviewBusy || !props.revisionReady) return;
-                setRequestedAction("update");
+                setRequestedAction("published");
                 props.onReviewPublishedTag(choice());
               }}
             >

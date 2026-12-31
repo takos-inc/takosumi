@@ -156,6 +156,7 @@ export async function createGitInstallAttempt(
   const options = {
     ...scope,
     ...(beforeDispatch ? { beforeDispatch } : {}),
+    carriesExecutionApproval: Boolean(request.executionReview || request.customerExecutionConsent),
     method: "POST",
     headers: { "idempotency-key": idempotencyKey },
     body: request,
@@ -182,6 +183,7 @@ export async function answerGitInstallAttempt(
     `${BASE}/install-plans/${encodeURIComponent(installPlanId)}`,
     {
       ...options, method: "PATCH", body: answer,
+      carriesExecutionApproval: Boolean(answer.planExecutionReview || answer.customerExecutionConsent),
       ...(answer.continue && answer.installWhenReady ? { keepalive: true } : {}),
     },
   );
