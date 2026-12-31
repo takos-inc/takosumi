@@ -61,7 +61,7 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.web.service.runtime": "App hosting",
   "billing.web.cancel": "Cancel {name}",
   "billing.web.cancelTitle": "Cancel {name}?",
-  "billing.web.cancelRuntime": "All apps hosted under this subscription will stop. To restart them, subscribe again and select each app to resume.",
+  "billing.web.cancelRuntime": "All apps hosted under this subscription will stop. To restart them, subscribe again within 24 hours and select each app to resume.",
   "billing.web.cancelManagement": "Choose another execution destination for future installs and updates. Your hosted apps will keep running.",
   "billing.web.keep": "Back",
   "billing.web.confirmCancel": "Confirm cancellation",
