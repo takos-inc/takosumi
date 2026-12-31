@@ -73,10 +73,10 @@ const stableReviews = [
 // Releases whose resources, path or declarations are their own.
 const stableApps = [
   { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu",
-    path: "deploy/takoform-edge-v2", tag: "v2.5.6", commit: "2f82d1cc218198ecba5c205c24d8997d8bc3ed59",
+    path: "deploy/takoform-edge-v2", tag: "v2.5.7", commit: "cc8e3c310c54f98af313eaee075460ab6204d5c2",
     maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/yurumeet", git: "https://github.com/takos-inc/yurumeet",
-    path: "deploy/takoform-edge-v2", tag: "v0.2.3", commit: "3754d9a152420ef997f1d38374acb4ab52b2542d",
+    path: "deploy/takoform-edge-v2", tag: "v0.2.4", commit: "20f65d1f2bd11b4f179e21050cccc932ef49c32f",
     maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos", git: "https://github.com/takos-inc/takos",
     path: "deploy/takoform-edge-v2", tag: "v0.12.11", commit: "0bf2da8a4102217219f0bb62b790a9cbc493098d",
@@ -86,10 +86,10 @@ const stableApps = [
     installerMcp: { definitionDigest: "sha256:ef0ad3579e6bfb4f71d0933a1d799472f87185825368e3659415eb1b31e69c57" },
     maxAdditions: 3, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/takos-office", git: "https://github.com/takos-inc/takos-office",
-    path: "deploy/takoform-edge-v2", tag: "v0.3.7", commit: "c301c3205b36984e0d8f07f461ea85a77ad9212b",
+    path: "deploy/takoform-edge-v2", tag: "v0.3.8", commit: "c528127c39b99775d4a312dbdd8aa6dbd0abe017",
     maxAdditions: 4, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/takos-git", git: "https://github.com/takos-inc/takos-git",
-    path: "deploy/takoform-edge-v2", tag: "v0.6.4", commit: "9147bfa70abf421b639f64609425e066a44f2ba8",
+    path: "deploy/takoform-edge-v2", tag: "v0.6.5", commit: "76ff9f45fbd88ca58369dd995420773ead7fbe62",
     installerMcp: { definitionDigest: "sha256:3d7c4699b11d2059db74d5a045cac5cd5ceb4b099afbd12cb5256fcf51c31a77" },
     // Actions and the custom domain default to disabled. Compatibility counts
     // their declarations, but only the default six additions can be created.
