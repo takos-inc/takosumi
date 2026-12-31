@@ -383,10 +383,16 @@ async function persistedProviderPartialDestroyRecoveryMatches(
     recoveryPlan.appliedApplyRunId !== undefined ||
     recoveryPlan.origin?.kind === "scheduled_uninstall" ||
     recoveryPlan.createdBy === "system:scheduled-uninstall" ||
-    !recovery || recovery.appliedPlanRunId !== appliedPlan.id ||
-    recovery.appliedProviderBindingsDigest !==
-      appliedPlan.resolvedProviderBindingsDigest ||
-    recovery.replacements.length === 0 ||
+    (recovery === undefined
+      // An ordinary retry replaces nothing: it must use exactly the
+      // connections of the failed Destroy, itself without a replacement.
+      ? appliedPlan.destroyConnectionRecovery !== undefined ||
+        recoveryPlan.resolvedProviderBindingsDigest !==
+          appliedPlan.resolvedProviderBindingsDigest
+      : recovery.appliedPlanRunId !== appliedPlan.id ||
+        recovery.appliedProviderBindingsDigest !==
+          appliedPlan.resolvedProviderBindingsDigest ||
+        recovery.replacements.length === 0) ||
     destroyApply.expected.resolvedProviderBindingsDigest !==
       recoveryPlan.resolvedProviderBindingsDigest ||
     destroyApply.expected.capsuleExecutionAuthorityEpoch !==

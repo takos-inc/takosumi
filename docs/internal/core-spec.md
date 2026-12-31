@@ -486,6 +486,10 @@ the account and configuration match for every affected binding. Missing or
 legacy evidence, changed metadata and ambiguous selections
 are refused. This option is not available to
 create/update, source-less legacy teardown, or automatic scheduled retries.
+When an ordinary Destroy failed after saving a partial state, a newly reviewed and
+approved ordinary Destroy can finish it without naming a replacement. Core requires
+the exact failed Destroy receipt, the current StateVersion and an identical provider
+binding digest; an unknown result or a changed connection is still refused.
 After a previous manual recovery saved a partial Destroy, the app owner can start the
 ordinary immediate removal review with the original bindings, including when the
 previously selected replacement is no longer usable.

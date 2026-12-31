@@ -14351,6 +14351,95 @@ test.each([
   expect(retiredBindings).toEqual([[replacement.id]]);
 });
 
+test("an ordinary destroy finishes after earlier ones persisted partial state, only with the same connections", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const seeded = await seedRunnableCapsuleModel(store, { environment: "preview" });
+  const runner = recordingRunner();
+  const destroy = runner.destroy;
+  let failuresRemaining = 2;
+  runner.destroy = async job => {
+    const result = await destroy(job);
+    if (failuresRemaining-- <= 0) return result;
+    return {
+      ...result,
+      providerExecutionFailure: {
+        kind: "provider_execution_failed",
+        statePersistence: "persisted",
+        errorCode: "apply_failed",
+      },
+      executionEvidence: fixtureExecutionEvidence(job, "destroy", { outcome: "provider_failed_state_persisted" }),
+      diagnostics: [{ severity: "error", code: "apply_failed", message: "provider destroy partially failed" }],
+    };
+  };
+  const controller = controllerWith(store, runner);
+  const initial = await controller.createCapsulePlan(seeded.capsule.id);
+  expect((await controller.createApplyRun({
+    planRunId: initial.planRun.id,
+    expected: applyExpectedGuardFromPlanRun(initial.planRun),
+  })).applyRun.status).toBe("succeeded");
+
+  const uninstall = async () => {
+    const { planRun } = await controller.createCapsuleDestroyPlan(seeded.capsule.id);
+    expect(planRun.destroyConnectionRecovery).toBeUndefined();
+    await controller.approveRun(planRun.id);
+    return (await controller.createApplyRun({
+      planRunId: planRun.id,
+      expected: applyExpectedGuardFromPlanRun(planRun),
+    })).applyRun;
+  };
+  const first = await uninstall();
+  expect(first.status).toBe("failed");
+  expect(first.stateVersionId).toBeDefined();
+  const second = await uninstall();
+  expect(second.status).toBe("failed");
+  expect(second.diagnostics?.every(({ code }) => code === "apply_failed")).toBe(true);
+  expect(runner.destroyJobs).toHaveLength(2);
+
+  // The same review is refused once the failed Destroy used other connections.
+  const { planRun } = await controller.createCapsuleDestroyPlan(seeded.capsule.id);
+  await controller.approveRun(planRun.id);
+  const failedPlan = (await store.getPlanRun(second.planRunId))!;
+  const probe: ApplyRun = {
+    ...second,
+    id: "apply_ordinary_destroy_probe",
+    planRunId: planRun.id,
+    status: "running",
+    expected: applyExpectedGuardFromPlanRun(planRun),
+    stateVersionId: undefined,
+    executionEvidence: undefined,
+  };
+  const allowed = async (changed: Partial<PlanRun> = {}) => await capsuleRunRuntimeSafetyMatches({
+    getCapsuleRuntimeSafety: async (_id: string, options?: { readonly excludeRunId?: string }) =>
+      options?.excludeRunId === probe.id
+        ? { phase: "unknown" as const, runId: second.id, runType: "destroy_apply" as const }
+        : { phase: "terminating" as const, runId: probe.id, runType: "destroy_apply" as const },
+    getApplyRun: async (id: string) => id === probe.id ? probe : await store.getApplyRun(id),
+    getPlanRun: async (id: string) => id === failedPlan.id ? { ...failedPlan, ...changed } : await store.getPlanRun(id),
+    getStateVersion: store.getStateVersion.bind(store),
+  } as unknown as CapsuleRunCredentialLedger, {
+    capsule: (await store.getCapsule(seeded.capsule.id))!,
+    runId: probe.id,
+    phase: "destroy",
+    planOperation: "destroy",
+    plannedCapsuleStateVersionId: second.stateVersionId!,
+  });
+  expect(await allowed()).toBe(true);
+  expect(await allowed({ resolvedProviderBindingsDigest: `sha256:${"0".repeat(64)}` })).toBe(false);
+  expect(await allowed({ destroyConnectionRecovery: {
+    appliedPlanRunId: initial.planRun.id,
+    appliedProviderBindingsDigest: failedPlan.resolvedProviderBindingsDigest!,
+    replacements: [{ connectionId: "conn_a", replacementConnectionId: "conn_b" }],
+  } })).toBe(false);
+
+  const last = await controller.createApplyRun({
+    planRunId: planRun.id,
+    expected: applyExpectedGuardFromPlanRun(planRun),
+  });
+  expect(last.applyRun.status).toBe("succeeded");
+  expect(runner.destroyJobs).toHaveLength(3);
+  expect((await store.getCapsule(seeded.capsule.id))?.status).toBe("destroyed");
+});
+
 test.each(["1", "2", "2-selective", "2-conflict", "2-restore-original", "1-original", "1-original-repeat", "1-revoked-effective", "1-revoked-effective-oauth"] as const)("destroy recovery resolves %s bindings again after a failed apply persists partial state", async (variant) => {
   const selective = variant === "2-selective";
   const conflictingAlias = variant === "2-conflict";
