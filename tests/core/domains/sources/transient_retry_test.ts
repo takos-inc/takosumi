@@ -7,6 +7,7 @@ import {
 import { SourceLifecycleService } from "../../../../core/domains/deploy-control/source_lifecycle.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import {
+  OpenTofuControllerError,
   OpenTofuRunnerExecutionError,
   OpenTofuRunnerInfrastructureError,
 } from "../../../../core/domains/deploy-control/errors.ts";
@@ -255,6 +256,32 @@ test("SourceLifecycleService retries transient runner failures in-place without 
   const failed = await permLifecycle.runQueuedSourceSync(syncResp2.run.id);
   expect(failed?.status).toBe("failed");
   expect(permCalls).toBe(1);
+
+  // A paid Host refuses the same task twice; the first failure is the answer.
+  const syncResp3 = await sources.createSync(created.source.id, { intent: "observe" });
+  let paidCalls = 0;
+  const paidLifecycle = new SourceLifecycleService({
+    store,
+    now: () => 4_000,
+    newId: (p) => `${p}_paid`,
+    runRenewalIntervalMs: 0,
+    sourcesService: sources,
+    requireVault: () => ({}) as ConnectionVault,
+    shouldProcessRun: (status) => status === "queued",
+    sleep: async () => {},
+    runner: {
+      plan: () => Promise.resolve({}),
+      apply: () => Promise.resolve({}),
+      sourceSync: async () => {
+        paidCalls += 1;
+        if (paidCalls === 1) throw new Error("runner failed with status 500: clone failed");
+        throw new OpenTofuControllerError("failed_precondition", "refused", { reason: "runner_host_unavailable" });
+      },
+    },
+  });
+  const paid = await paidLifecycle.runQueuedSourceSync(syncResp3.run.id);
+  expect(paid?.errorCode).toBe("source_sync_failed");
+  expect(paidCalls).toBe(2);
 });
 
 test("SourcesService compatibility_check retries transient source reads in-place without extra Run rows", async () => {

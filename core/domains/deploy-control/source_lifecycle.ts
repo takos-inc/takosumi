@@ -750,6 +750,10 @@ export class SourceLifecycleService {
       try {
         return await work();
       } catch (error) {
+        // A Host may refuse to run the same paid task twice. That refusal says
+        // nothing about why the first try failed, so keep the first reason.
+        if (lastError !== undefined && error instanceof OpenTofuControllerError &&
+          structuredErrorReason(error) === "runner_host_unavailable") throw lastError;
         lastError = error;
         if (
           attempt >= SOURCE_SYNC_MAX_TRANSIENT_RETRIES ||
@@ -816,7 +820,7 @@ function isTransientSourceSyncDispatchError(error: unknown): boolean {
     return false;
   }
   if (
-    /\b(?:401|403|404)\b|authentication failed|repository not found|permission denied|source_ref_not_found/iu.test(
+    /\b(?:401|403|404)\b|authentication failed|repository not found|repository '[^']*' not found|permission denied|source_ref_not_found/iu.test(
       error.message,
     )
   ) {
