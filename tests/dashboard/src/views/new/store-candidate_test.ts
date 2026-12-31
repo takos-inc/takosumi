@@ -68,10 +68,10 @@ test("installer MCP consent is offered only by one exact trusted candidate or re
 test("published releases with their own resources, repository or path are offered as stable", () => {
   const releases = platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_RELEASES;
   for (const [listingId, repository, root, tag, commit, installerMcp] of [
-    ["tako/takos", "takos", path, "v0.12.10", "968ea69272afadca4fc36b4a3e3800b3bfa03f1b", false],
+    ["tako/takos", "takos", path, "v0.12.11", "0bf2da8a4102217219f0bb62b790a9cbc493098d", false],
     ["tako/takos-storage", "takos-storage", path, "v0.3.5", "a3c2155feb8c0acf888acc6f2ce45fc2f64faf6a", true],
-    ["tako/takos-office", "takos-office", path, "v0.3.5", "32a262dca715aa5a56b36bc3cb05df7e6b86d5ec", false],
-    ["tako/takos-git", "takos-git", path, "v0.6.2", "926a9ed4cf832b3f55e3376596589d165be75bad", true],
+    ["tako/takos-office", "takos-office", path, "v0.3.6", "29db79266497c0d285daa86d308e8bbd2f782694", false],
+    ["tako/takos-git", "takos-git", path, "v0.6.3", "431277ede646fde500f69f71cbd218322397da84", true],
     ["tako/takos-drop", "takos-drop", path, "v0.3.1", "b431e3a86fe650e8e8c75f22b6c703b70343f63e", true],
     ["tako/takos-notes", "takos-notes", path, "v0.3.1", "f82d3686dc0fc952dbc197f01a9436d1b01f520c", true],
     ["tako/vyline", "vyline", path, "v2.2.1", "87affd48b6df6c11332e2bbb97803877b0494138", false],
