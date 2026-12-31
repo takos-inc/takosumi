@@ -67,7 +67,7 @@ test("published releases with their own resources, repository or path are offere
   const { VITE_TAKOSUMI_STORE_RELEASES: releases, VITE_TAKOSUMI_STORE_CANDIDATES: rehearsals } =
     platformDashboardBuildEnvironment("staging");
   for (const [listingId, repository, root, tag, commit, installerMcp] of [
-    ["tako/yurucommu", "yurucommu", path, "v2.5.6", "03b3a849ee2a9c9795e1874b9586e7e0f8bbff2f", false],
+    ["tako/yurucommu", "yurucommu", path, "v2.5.6", "2f82d1cc218198ecba5c205c24d8997d8bc3ed59", false],
     ["tako/yurumeet", "yurumeet", path, "v0.2.3", "3754d9a152420ef997f1d38374acb4ab52b2542d", false],
     ["tako/takos", "takos", path, "v0.12.11", "0bf2da8a4102217219f0bb62b790a9cbc493098d", false],
     ["tako/takos-storage", "takos-storage", path, "v0.3.5", "a3c2155feb8c0acf888acc6f2ce45fc2f64faf6a", true],
