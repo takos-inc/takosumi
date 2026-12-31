@@ -1,5 +1,5 @@
 import type { InstallConfig } from "takosumi-contract/install-configs";
-import { repositoryExampleTitle } from "takosumi-contract";
+import { declaredStoreTitle, repositoryExampleTitle } from "takosumi-contract";
 import { containsSecretLikeString } from "takosumi-contract/redaction";
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 
@@ -58,6 +58,14 @@ export function uniqueVerifiedLauncherDisplayName(
   return title ? { en: title, ja: title } : undefined;
 }
 
+/** A generated or repository-derived name with no declared title: only the
+ * app's own launcher can name it better than its repository. */
+export function installNameNeedsLauncherTitle(name: string, config: InstallConfig | undefined): boolean {
+  if (declaredStoreTitle(config?.store)) return false;
+  const url = config?.sourceSelector?.url;
+  return GENERATED_NAME.test(name) || (url !== undefined && name.trim() === repositorySourceName(url));
+}
+
 /** Display metadata is independent from the technical name and its uniqueness. */
 export function installDisplayName(
   name: string,
@@ -65,7 +73,8 @@ export function installDisplayName(
   sourceUrl = config?.sourceSelector?.url,
   verifiedLauncherTitles?: readonly (string | undefined)[],
 ): { readonly en: string; readonly ja: string } | undefined {
-  if (config?.store) return config.store.name;
+  const declared = declaredStoreTitle(config?.store);
+  if (declared) return declared;
   const sourceName = sourceUrl ? repositorySourceName(sourceUrl) : undefined;
   const explicitName = name.trim();
   if (explicitName && !GENERATED_NAME.test(explicitName) && explicitName !== sourceName) {

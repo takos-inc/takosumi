@@ -26,7 +26,7 @@ import {
   ChevronDown,
   ExternalLink,
 } from "lucide-solid";
-import { matchingInstalledApps, normalizeInstallConfigSourceUrl, repositoryExampleTitle } from "takosumi-contract";
+import { matchingInstalledApps, normalizeInstallConfigSourceUrl, repositoryExampleTitle, type InstalledAppSummary } from "takosumi-contract";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
@@ -542,16 +542,20 @@ export default function AppInstallPage(props: {
   // Use the same names as Home when they distinguish all installations.
   // Listings often supply one shared display name; keep the distinct app
   // names in that case, including in the accessible action labels.
-  const distinctLabels = createMemo(() => {
-    const apps = existingApps();
-    return apps.length < 2 ||
-      new Set(apps.map(app => app.displayName?.[locale()]?.trim() || app.name)).size === apps.length;
-  });
-  const { openRoutes, appUrls } = useInstalledAppTargets(
+  const { openRoutes, appUrls, appTitles } = useInstalledAppTargets(
     existingApps,
     () => props.principalId,
     () => props.accountId,
   );
+  const installedTitle = (app: InstalledAppSummary) => {
+    const title = appTitles().get(app.capsuleId) ?? app.displayName;
+    return (typeof title === "string" ? title : title?.[locale()])?.trim();
+  };
+  const distinctLabels = createMemo(() => {
+    const apps = existingApps();
+    return apps.length < 2 ||
+      new Set(apps.map(app => installedTitle(app) || app.name)).size === apps.length;
+  });
 
   // Private repositories may use a verified Git connection from the current
   // account list, or the existing legacy Workspace list on older servers.
@@ -791,15 +795,31 @@ export default function AppInstallPage(props: {
 
   const visit = useActivityVisit(location);
   const presentation = createMemo(() => activityPresentation(visit(), attempt.response(), props.principalId));
+  // A tile's label was read before this visit. A name saved since then wins.
+  const visitName = createMemo<{ readonly visit: object; readonly name: string } | undefined>((previous) => {
+    const current = presentation();
+    const name = plan()?.capsule.name;
+    if (!current || !name) return undefined;
+    return previous?.visit === current ? previous : { visit: current, name };
+  });
+  const renamedInVisit = () => {
+    const first = visitName();
+    return first !== undefined && plan()?.capsule.name !== first.name;
+  };
   const localizedListingText = (text: { readonly ja?: string; readonly en?: string } | undefined) =>
     text?.[locale()]?.trim() || text?.en?.trim() || text?.ja?.trim();
   const title = () => {
     const selected = listed();
     const text = localizedListingText(selected?.name) || selected?.suggestedName;
-    const label = text || presentation()?.label || prefill()?.name;
-    if (label) return label;
     const repo = gitUrl() ? capsuleNameFromUrl(gitUrl()) : "";
     const current = sourceMismatch() ? undefined : plan();
+    // The saved app name is the person's choice unless it was generated or is
+    // the old default taken from the repository.
+    const saved = current && readableAppTitle(current.capsule.name, current.id);
+    const chosen = saved && saved !== repo.toLowerCase() ? saved : undefined;
+    const label = text || (renamedInVisit() ? chosen : undefined) || presentation()?.label ||
+      chosen || prefill()?.name;
+    if (label) return label;
     const example = repositoryExampleTitle(repo, current?.source.path ?? candidateSourcePath(),
       current?.installModulePath ?? current?.options.modulePath ?? candidateModulePath());
     return localizedListingText(example) || repo;
@@ -1200,7 +1220,7 @@ export default function AppInstallPage(props: {
       <For each={existingApps()}>{(app, index) => {
         const multiple = () => existingApps().length > 1 || submitted();
         const label = () => {
-          const display = readableAppTitle(app.displayName?.[locale()], app.capsuleId);
+          const display = readableAppTitle(installedTitle(app), app.capsuleId);
           if (distinctLabels() && display) return display;
           const specific = multiple() && readableAppTitle(app.name, app.capsuleId);
           if (specific) return specific;

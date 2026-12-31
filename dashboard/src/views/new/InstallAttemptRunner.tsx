@@ -42,7 +42,7 @@ import {
   isLikelyStaleAssetError,
   reloadDashboard,
 } from "../../lib/chunk-reload.ts";
-import { capsuleNameFromUrl } from "../../lib/install-link.ts";
+import { readableAppTitle } from "../../lib/workspace-labels.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { billingSetupUrlForRunFailure, executionProblem, isBillingOrPaymentFailure } from "../../lib/run-errors.ts";
@@ -171,12 +171,15 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   const leaveSearch = (plan: GitInstallPlan): string => {
     const remaining = withInstallAttempt(location.search, undefined);
     if (props.hasStoreOrPrefill()) return remaining;
+    // Keep only a name the person chose. A repository name here would be sent
+    // as their explicit choice when they install again.
+    const name = readableAppTitle(plan.capsule.name, plan.id);
     const path = installReturnPathFromPrefill({
       git: plan.source.url,
       ref: plan.source.ref === "HEAD" ? "" : plan.source.ref,
       sourcePath: plan.source.path,
       path: plan.options.modulePath ?? "",
-      name: capsuleNameFromUrl(plan.source.url),
+      ...(name ? { name } : {}),
     });
     return path ? (appendAppHandoff(path, props.handoff()) ?? path).replace(/^\/new/u, "") : "";
   };

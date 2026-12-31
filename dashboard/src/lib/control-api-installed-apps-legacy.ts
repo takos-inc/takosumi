@@ -9,6 +9,7 @@
  */
 
 import {
+  declaredStoreTitle,
   installedAppSourceIsMatchable,
   installedAppSourceUrl,
   normalizeInstallConfigSourcePath,
@@ -238,11 +239,12 @@ export async function listLegacyInstalledApps(
           ? storeName
           : undefined;
       if (storeName && !displayName) complete = false;
+      const title = displayName && declaredStoreTitle(config.store);
       const iconUrl = safeInstalledAppIcon(config.store?.iconUrl);
       rows[index] = {
         capsuleId: capsule.id,
         name: capsule.name,
-        ...(displayName ? { displayName } : {}),
+        ...(title ? { displayName: title } : {}),
         ...(iconUrl ? { iconUrl } : {}),
         state: app.state,
         ...(app.updateAvailable ? { updateAvailable: true } : {}),

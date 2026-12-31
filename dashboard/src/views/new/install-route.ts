@@ -153,6 +153,8 @@ export function useInstalledAppTargets(
   readonly checkingRoute: (capsuleId: string) => boolean;
   readonly openRoutes: () => ReadonlyMap<string, OpenRoute>;
   readonly appUrls: () => ReadonlyMap<string, string>;
+  /** Titles from the authorized launcher read, as Home shows them. */
+  readonly appTitles: () => ReadonlyMap<string, AccessibleApp["displayName"]>;
 } {
   // Retire the reader when the selection clears as well as on unmount. A
   // request for an earlier account must never follow cursors in a new one.
@@ -187,12 +189,14 @@ export function useInstalledAppTargets(
     readonly sessionIsCurrent?: () => boolean;
     readonly routes: ReadonlyMap<string, OpenRoute>;
     readonly urls: ReadonlyMap<string, string>;
+    readonly titles: ReadonlyMap<string, AccessibleApp["displayName"]>;
     readonly checkedIds: ReadonlySet<string>;
   }
   const resolved = createMemo<ResolvedTargets>((previous) => {
     const empty: ResolvedTargets = {
       routes: new Map<string, OpenRoute>(),
       urls: new Map<string, string>(),
+      titles: new Map(),
       checkedIds: new Set<string>(),
     };
     // Disabling a Solid resource retains its last value. Only the current
@@ -203,8 +207,10 @@ export function useInstalledAppTargets(
     if (result?.signal === selection.signal) {
       const routes = new Map<string, OpenRoute>();
       const urls = new Map<string, string>();
+      const titles = new Map<string, AccessibleApp["displayName"]>();
       for (const app of result.apps) {
         if (NON_LAUNCHABLE_STATES.has(app.state)) continue;
+        if (app.displayName) titles.set(app.capsuleId, app.displayName);
         const first = openableScreens(app.screens ?? [])[0];
         if (!first) continue;
         routes.set(app.capsuleId, screenOpenRoute(app.capsuleId, first));
@@ -217,6 +223,7 @@ export function useInstalledAppTargets(
         sessionIsCurrent: result.sessionIsCurrent,
         routes,
         urls,
+        titles,
         checkedIds: new Set(selection.rows.map((row) => row.capsuleId)),
       };
     }
@@ -232,6 +239,7 @@ export function useInstalledAppTargets(
       const activeIds = new Set(selection.rows.map((row) => row.capsuleId));
       const routes = new Map<string, OpenRoute>();
       const urls = new Map<string, string>();
+      const titles = new Map<string, AccessibleApp["displayName"]>();
       const checkedIds = new Set<string>();
       for (const id of activeIds) {
         if (previous.checkedIds.has(id)) checkedIds.add(id);
@@ -239,6 +247,8 @@ export function useInstalledAppTargets(
         if (route) routes.set(id, route);
         const url = previous.urls.get(id);
         if (url) urls.set(id, url);
+        const title = previous.titles.get(id);
+        if (title) titles.set(id, title);
       }
       return {
         principalId: previous.principalId,
@@ -247,6 +257,7 @@ export function useInstalledAppTargets(
         sessionIsCurrent: previous.sessionIsCurrent,
         routes,
         urls,
+        titles,
         checkedIds,
       };
     }
@@ -265,6 +276,7 @@ export function useInstalledAppTargets(
     },
     openRoutes: () => resolved().routes,
     appUrls: () => resolved().urls,
+    appTitles: () => resolved().titles,
   };
 }
 

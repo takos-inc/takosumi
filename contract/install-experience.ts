@@ -1,4 +1,4 @@
-import type { InstallConfigInstallProjection } from "./install-configs.ts";
+import type { InstallConfig, InstallConfigInstallProjection } from "./install-configs.ts";
 import { isCanonicalRepositoryDirectoryPath } from "./sources.ts";
 
 /** A repository may contain examples of a different app. For fallback
@@ -10,6 +10,19 @@ export function repositoryExampleTitle(
   const path = [sourcePath, modulePath].filter(part => part && part !== ".").join("/");
   if (!repository || !/^(?:examples|samples)\//u.test(path) || !isCanonicalRepositoryDirectoryPath(path)) return;
   return { en: `${repository} example`, ja: `${repository} のサンプル` };
+}
+
+/** The app title a Store entry or the repository declared. An install from a
+ * Git URL needs a complete Store record even when the repository only declares
+ * an icon or a description. That record then carries the repository's own name
+ * in every name field, which is a label of the source and not an app title. */
+export function declaredStoreTitle(
+  store: Pick<NonNullable<InstallConfig["store"]>, "provider" | "name" | "suggestedName"> | undefined,
+): { readonly en: string; readonly ja: string } | undefined {
+  if (!store) return undefined;
+  const repositoryNameOnly = store.provider === "Repository" &&
+    store.name.en === store.suggestedName && store.name.ja === store.suggestedName;
+  return repositoryNameOnly ? undefined : store.name;
 }
 
 export interface InstallExperienceLike {

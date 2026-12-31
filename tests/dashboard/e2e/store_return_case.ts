@@ -731,7 +731,7 @@ export function registerStoreReturnCases(mode: string): void {
             await expect(main.getByTestId("install-starting-progress")).toBeVisible();
           } else {
             await expect(main.getByTestId("background-install-progress")).toBeVisible();
-            await expect(main.locator("h1")).toHaveText(scenario === "other app" ? "app-01" : title);
+            await expect(main.locator("h1")).toHaveText(scenario === "other app" ? "Other" : title);
             if (scenario === "other app") await expect(main.locator("h1")).not.toContainText(title);
             await expect(main.locator(".iv-app-icon img")).toHaveCount(scenario === "other app" ? 0 : 1);
             if (scenario !== "other app") await expect(main.locator(".iv-app-icon img")).toHaveAttribute("src", iconUrl);

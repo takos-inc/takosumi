@@ -1595,6 +1595,16 @@ test("app display name uses one verified launcher title and stays ambiguous when
   };
   await addLauncher("hello-worker", "Hello Worker");
   expect((await h.app()).displayName).toEqual({ en: "Hello Worker", ja: "Hello Worker" });
+  // The run page reads the app itself; it must not name it by its repository.
+  await h.ledger.putInstallConfig({
+    ...await getConfig(capsule.installConfigId), sourceSelector: { url: sourceUrl, path: "." },
+  });
+  const named = async () => (await (await h.request("")).json()).capsule.displayName;
+  expect(await named()).toEqual({ en: "Hello Worker", ja: "Hello Worker" });
+  await h.ledger.putCapsule({ ...capsule, name: "cost-probe", slug: "cost-probe" });
+  expect(await named()).toBeUndefined();
+  expect((await h.app()).displayName).toBeUndefined();
+  await h.ledger.putCapsule({ ...capsule, name: "hello-worker", slug: "hello-worker" });
 
   await addLauncher("settings", "Settings");
   const ambiguous = await h.app();

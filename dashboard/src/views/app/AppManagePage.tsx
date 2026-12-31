@@ -49,6 +49,7 @@ import type { AppManagementReads } from "./app-management-reads.ts";
 import type { PaneLoaders } from "./app-pane-loading.tsx";
 import { removalPending } from "../../lib/app-screens.ts";
 import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
+import { readableAppTitle } from "../../lib/workspace-labels.ts";
 import {
   appInstalledRef,
   appPrimaryActionLabel,
@@ -551,10 +552,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
         view.state !== "uninstall_scheduled",
     );
   const installConfigValue = () => workspace()?.installConfigValue();
-  const displayName = () =>
-    app()?.displayName?.[locale()] ??
-    capsuleDisplayName(installConfigValue(), locale()) ??
-    capsule()?.name ?? "";
+  const displayName = () => {
+    const view = app();
+    return view?.displayName?.[locale()] ??
+      // A complete view without a title means the app goes by its own name.
+      (view && !appViewIncomplete(view, "display") ? view.name : undefined) ??
+      capsuleDisplayName(installConfigValue(), locale()) ??
+      capsule()?.name ?? "";
+  };
 
   createEffect(() => {
     const inst = capsule();
@@ -897,7 +902,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const reinstallLink = (view: CapsuleAppView) => {
     const source = view.version.reinstall;
     if (!source) return "/new";
-    const name = view.displayName?.[locale()];
+    const name = view.displayName?.[locale()] ?? readableAppTitle(view.name, view.capsuleId);
     return reinstallHref({
       repositoryUrl: source.url,
       ref: source.commit,

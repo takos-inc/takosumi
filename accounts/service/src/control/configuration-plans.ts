@@ -67,7 +67,8 @@ import {
   type ReAdoptionReceipt,
   sealInstallConfigSuccessor,
 } from "./install-config-re-adoptions.ts";
-import { installDisplayName } from "./install-names.ts";
+import { installDisplayName, installNameNeedsLauncherTitle } from "./install-names.ts";
+import { readLauncherTitles } from "./capsule-app.ts";
 import {
   type ControlDispatchContext,
   publicCapsule,
@@ -133,7 +134,9 @@ export async function readCapsuleConfigurationPlanContext(
   const displayName = sameInstallConfig && authority.capsule.id === capsule.id &&
       authority.capsule.installConfigId === capsule.installConfigId &&
       (config.workspaceId === undefined || config.workspaceId === capsule.workspaceId)
-    ? installDisplayName(capsule.name, config)
+    ? installDisplayName(capsule.name, config, undefined,
+        installNameNeedsLauncherTitle(capsule.name, config)
+          ? await readLauncherTitles(ctx, capsule) : undefined)
     : undefined;
   return {
     installConfigReAdoption: {

@@ -1437,6 +1437,14 @@ async function readScreenFailure(
 
 // --- screens --------------------------------------------------------------------
 
+/** Titles of the launchers this viewer may open; none when the read fails. */
+export async function readLauncherTitles(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+): Promise<readonly (string | undefined)[] | undefined> {
+  return (await optional(() => readScreens(ctx, capsule))).value?.map((screen) => screen.title);
+}
+
 async function readScreens(
   ctx: ControlDispatchContext,
   capsule: Capsule,

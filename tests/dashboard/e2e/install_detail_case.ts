@@ -4186,9 +4186,38 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await waitForPlan(page);
       expect(f.attempts.log.creates[1]).toMatchObject({ capsule: { name: "renamed-app" } });
       expect(f.attempts.latest()?.capsule.name).toBe("renamed-app");
+      // The page goes by the name the person gave, not by the repository.
+      await expect(page.locator("#iv-app-title")).toHaveText("renamed-app");
       expect(f.mutations.filter((m) => m.startsWith("DELETE /api/v1/install-plans/"))).toHaveLength(1);
       expect(f.mutations).not.toContain(applyMutation);
       await expectNothingStored(page, "renamed-app");
+    });
+    test("a resumed Git install keeps the given name in its heading and after stopping", async ({ page }) => {
+      const f = await detailFixture(page, base);
+      const path = "/api/v1/install-plans";
+      const created = (key: string, name?: string) => {
+        expect(f.attempts.handle({
+          method: "POST", path, idempotencyKey: key,
+          body: { mode: "attempt", source: { url: "https://github.com/example/subject.git", ref: sourceCommit },
+            ...(name ? { capsule: { name } } : {}) },
+        })?.status).toBe(201);
+        const id = f.attempts.latest()!.id;
+        for (let i = 0; i < 2; ++i) {
+          expect(f.attempts.handle({ method: "POST", path: `${path}/${id}/reconcile` })?.status).toBe(200);
+        }
+        return id;
+      };
+      await page.goto(`/new?installPlan=${created("named-install", "cost-probe")}`);
+      const title = page.locator("#iv-app-title");
+      await expect(title).toHaveText("cost-probe");
+      await installSheet(page).getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(page).toHaveURL((url) => url.searchParams.get("name") === "cost-probe" && !url.searchParams.has("installPlan"));
+      await expect(title).toHaveText("cost-probe");
+      // Without a given name, stopping never turns the repository into one.
+      await page.goto(`/new?installPlan=${created("unnamed-install")}`);
+      await expect(title).toHaveText("subject");
+      await installSheet(page).getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(page).toHaveURL((url) => url.searchParams.has("git") && !url.searchParams.has("name"));
     });
     test("Install takes the visible IME result when composition ends before blur without another input", async ({ page }) => {
       const f = await detailFixture(page, base, false, false, "rated_zero", {
