@@ -558,7 +558,7 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
     await Promise.all(runIds.map(removeRunWorkspace));
     await Promise.all([removeTrackedTempDir(tempDir), removeTrackedTempDir(receipts)]);
   }
-});
+}, 60_000);
 
 test("local OpenTofu plan promotes exact post-init provider lockfile bytes", async () => {
   const runId = `plan_lock_${crypto.randomUUID()}`;

@@ -107,6 +107,8 @@ export const jaUsage = {
   "billing.web.resumeTitle": "再開できるアプリ",
   "billing.web.resources": "資源 {count} 件",
   "billing.web.resume": "選んだ対象を再開",
+  "billing.web.resumeAccepted": "{app} を再開しています。1分ほどで開けるようになります。",
+  "billing.web.resumeFailed": "{app} を再開できませんでした。変更はありません。もう一度お試しください。",
   "billing.web.refresh": "最新の状態を確認",
   "billing.web.returnToInstall": "インストールに戻る",
   "billing.web.returnToSpace": "元のスペースでインストールに戻る",

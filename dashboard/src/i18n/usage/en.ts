@@ -109,6 +109,8 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.web.resumeTitle": "Apps available to resume",
   "billing.web.resources": "{count} resources",
   "billing.web.resume": "Resume selected app",
+  "billing.web.resumeAccepted": "Resuming {app}. You can open it in about a minute.",
+  "billing.web.resumeFailed": "{app} could not be resumed. Nothing changed. Please try again.",
   "billing.web.refresh": "Check latest state",
   "billing.web.returnToInstall": "Return to installation",
   "billing.web.returnToSpace": "Resume installation in the original workspace",

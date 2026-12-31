@@ -677,6 +677,53 @@ export function registerWebBillingCase(mode: string): void {
       await expect.poll(() => calls).toEqual(["cap-review", "resume-options"]);
     });
 
+    test("resuming an app says that it started, and says so when it failed", async ({ page }) => {
+      await page.clock.install();
+      await discovery(page);
+      const hostname = "w-0123456789abcdef.apps.example.test";
+      const item = { name: "Example notes", hostname, resources: 4, review: "resume_once" };
+      let listed = true;
+      let resumes = 0;
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        if (route.request().method() === "GET") return route.fulfill({ json: { kind: "state", plan: plan({
+          state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+          active: { management: true, runtime: true }, available: [],
+          usage: "0.1", reserved: "0", projected: "2.1",
+        }) } });
+        const command = route.request().postDataJSON();
+        if (command.kind === "resume") {
+          resumes++;
+          listed = false;
+          return route.fulfill({ json: { kind: "accepted", action: "resume" } });
+        }
+        return route.fulfill({ json: listed
+          ? { kind: "resume-options", handoff: "handoff_once", items: [item] }
+          : { kind: "resume-options", handoff: null, items: [] } });
+      });
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      const start = async () => {
+        await panel.getByRole("radio", { name: "Example notes" }).check();
+        await panel.getByRole("button", { name: "選んだ対象を再開" }).click();
+      };
+      const started = panel.getByRole("status").filter({ hasText: `${hostname} を再開しています。` });
+      const failed = panel.getByRole("alert").filter({ hasText: `${hostname} を再開できませんでした。` });
+      await start();
+      await expect(started).toBeVisible();
+      // The Host puts an app back in the list only after its start failed.
+      listed = true;
+      await page.clock.runFor(8_500);
+      await expect(failed).toBeVisible();
+      await expect(started).toHaveCount(0);
+      await start();
+      await expect(failed).toHaveCount(0);
+      await expect(started).toBeVisible();
+      await page.clock.runFor(60_000);
+      await expect(started).toBeVisible();
+      await expect(failed).toHaveCount(0);
+      expect(resumes).toBe(2);
+    });
+
     test("iPhone Safari shows the quoted renewal, all rates and the shared base fee before accepting", async ({ page }) => {
       await phone(page, iphoneBrowser);
       await discovery(page);

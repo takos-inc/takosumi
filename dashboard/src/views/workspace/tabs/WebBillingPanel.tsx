@@ -246,6 +246,9 @@ export default function WebBillingPanel(props: {
     handoff: string; items: { name: string; hostname: string; resources: number; review: string }[];
   }>();
   const [resumeChoice, setResumeChoice] = createSignal<number>();
+  /** The app last asked to resume. An accepted app leaves the list, and comes
+   * back only when its start failed without a change. */
+  const [resumed, setResumed] = createSignal<{ hostname: string; checks: number; failed: boolean }>();
   const [paymentPendingId, setPaymentPendingId] = createSignal<string>();
   const [changingCard, setChangingCard] = createSignal(false);
   const [paymentReview, setPaymentReview] = createSignal<WebPaymentReview & { setupRequestId: string | null }>();
@@ -274,6 +277,18 @@ export default function WebBillingPanel(props: {
       if (!alive || !stillCurrent() || !mayPoll()) return;
       settlementReads++;
       void readState(false);
+    }, delay);
+    onCleanup(() => clearTimeout(timer));
+  });
+  createEffect(() => {
+    const current = resumed();
+    const delay = current && !current.failed ? [8_000, 15_000, 30_000][current.checks] : undefined;
+    if (delay === undefined) return;
+    const timer = setTimeout(() => {
+      if (!alive || !stillCurrent()) return;
+      setResumed({ ...current!, checks: current!.checks + 1 });
+      // Never clear a choice that the customer is making for another app.
+      if (!busy() && resumeChoice() === undefined) void readResumeOptions();
     }, delay);
     onCleanup(() => clearTimeout(timer));
   });
@@ -589,8 +604,10 @@ export default function WebBillingPanel(props: {
     | { kind: "approve"; orderId: string; review: string }
     | { kind: "cancel"; requestId: string; service: WebBillingService; review: string }
     | { kind: "resume"; review: string; handoff: string },
+    resumedHostname?: string,
   ) {
     if (busy() || !alive || !stillCurrent()) return;
+    setResumed(undefined);
     const changingOnly = command.kind === "payment-apply" && paymentReview()?.charge === null;
     // Keep the reviewed information in place until the authoritative read
     // returns. Otherwise a slow approval briefly shows the old purchase form.
@@ -606,6 +623,8 @@ export default function WebBillingPanel(props: {
         if (command.setupRequestId !== null) discardSetup();
         if (changingOnly) setCardUpdated(true);
       }
+      if (resumedHostname && alive && stillCurrent())
+        setResumed({ hostname: resumedHostname, checks: 0, failed: false });
     } catch (reason) {
       if (alive && stillCurrent()) setError(errorKey(reason));
     } finally {
@@ -662,6 +681,9 @@ export default function WebBillingPanel(props: {
       if (alive && stillCurrent() && readId === resumeReadId) {
         setResumeOptions(reply.handoff && reply.items.length > 0
           ? { handoff: reply.handoff, items: reply.items } : undefined);
+        const last = resumed();
+        if (last && !last.failed && reply.items.some((item) => item.hostname === last.hostname))
+          setResumed({ ...last, failed: true });
         setResumeChoice(undefined);
       }
     } catch { if (alive && stillCurrent() && readId === resumeReadId) setResumeOptions(undefined); }
@@ -843,6 +865,11 @@ export default function WebBillingPanel(props: {
             <Show when={cardUpdated()}>
               <p class="web-billing-muted" role="status">{t("billing.web.changedCard")}</p>
             </Show>
+            <Show when={resumed()}>{app => (
+              <p class={app().failed ? "web-billing-error" : "web-billing-muted"} role={app().failed ? "alert" : "status"}>
+                {t(app().failed ? "billing.web.resumeFailed" : "billing.web.resumeAccepted", { app: app().hostname })}
+              </p>
+            )}</Show>
             <Show when={paymentReview()}>{decision => (
               <div class="web-billing-decision" role="group"
                 aria-label={t(decision().charge ? "billing.web.retryTitle" : "billing.web.replaceTitle")}>
@@ -1062,7 +1089,7 @@ export default function WebBillingPanel(props: {
                     <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || resumeChoice() === undefined}
                       onClick={() => {
                         const item = options().items[resumeChoice()!];
-                        if (item) void mutate({ kind: "resume", handoff: options().handoff, review: item.review });
+                        if (item) void mutate({ kind: "resume", handoff: options().handoff, review: item.review }, item.hostname);
                       }}>{t("billing.web.resume")}</button>
                   </div>
               </div>
