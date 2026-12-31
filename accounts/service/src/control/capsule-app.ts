@@ -790,7 +790,12 @@ async function readAppOverview(
     : undefined;
   const display = installConfig.value?.store;
   const iconUrl = safeImageUrl(display?.iconUrl);
-  const displayName = installDisplayName(capsule.name, installConfig.value);
+  const displayName = installDisplayName(
+    capsule.name,
+    installConfig.value,
+    undefined,
+    screenList.map((screen) => screen.title),
+  );
 
   const view: Omit<CapsuleAppView, "version"> = {
     kind: CAPSULE_APP_VIEW_KIND,

@@ -1528,6 +1528,50 @@ test("every authorized screen is listed in display order with only display data 
   expect((await h.request("/app", h.stranger)).status).toBe(403);
 });
 
+test("app display name uses one verified launcher title and stays ambiguous when launchers disagree", async () => {
+  const sourceUrl = "https://github.com/example/hello-worker.git";
+  const h = await fixture({ sourceUrl });
+  const capsule = await h.core.capsules.getCapsule(CAPSULE);
+  await h.ledger.putCapsule({ ...capsule, name: "hello-worker", slug: "hello-worker" });
+  const getConfig = h.operations.capsules.getInstallConfig.bind(h.operations.capsules);
+  h.operations.capsules.getInstallConfig = async (id) => ({
+    ...await getConfig(id),
+    sourceSelector: { url: sourceUrl, path: "." },
+  });
+  const interfaces = (h.core as unknown as {
+    interfaces: {
+      create(input: unknown): Promise<{ metadata: { id: string } }>;
+      createBinding(id: string, input: unknown): Promise<unknown>;
+    };
+  }).interfaces;
+  const addLauncher = async (name: string, title: string) => {
+    const created = await interfaces.create({
+      workspaceId: WORKSPACE,
+      name,
+      ownerRef: { kind: "Capsule", id: CAPSULE },
+      spec: {
+        type: "interface.ui.surface",
+        version: "1",
+        document: { launcher: true, display: { title } },
+        inputs: { url: { source: "literal", value: `https://${name}.example.test/` } },
+        access: { visibility: "workspace" },
+      },
+    });
+    await interfaces.createBinding(created.metadata.id, {
+      subjectRef: { kind: "Principal", id: OWNER },
+      permissions: ["ui.open"],
+      delivery: { type: "none" },
+    });
+  };
+  await addLauncher("hello-worker", "Hello Worker");
+  expect((await h.app()).displayName).toEqual({ en: "Hello Worker", ja: "Hello Worker" });
+
+  await addLauncher("settings", "Settings");
+  const ambiguous = await h.app();
+  expect(ambiguous.displayName).toBeUndefined();
+  expect(ambiguous.name).toBe("hello-worker");
+});
+
 async function createScreens(
   h: Awaited<ReturnType<typeof fixture>>,
   screens: readonly { readonly name: string; readonly url: string; readonly document: Record<string, unknown> }[],
