@@ -20,6 +20,7 @@ import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { isTakosEmbeddedRuntime } from "../../lib/runtime-capabilities.ts";
 import type { reservedUninstallReview } from "../../lib/uninstall-review-hold.ts";
 import type { AppPageSection } from "../../lib/app-url.ts";
+import { takoserverName } from "../../lib/execution-review-data.ts";
 import { locale, t } from "../../i18n/index.ts";
 import type { AppManagementReads } from "./app-management-reads.ts";
 import type { ActiveReview, ReviewSection } from "./AppReviewPanel.tsx";
@@ -195,12 +196,10 @@ export async function executeRetryUninstallRead(ctx: UninstallActionContext): Pr
 
 interface RemovalTerms {
   readonly approvalHeader?: string;
-  readonly cost?: string;
-  readonly details?: { readonly label: string; readonly text: string };
-  readonly confirmText?: string;
+  readonly destination?: string;
 }
 
-function canAcceptCost(terms: RemovalTerms) {
+function canApproveRemoval(terms: RemovalTerms) {
   return !terms.approvalHeader || (!billingReadOnly() && !isTakosEmbeddedRuntime());
 }
 
@@ -232,7 +231,7 @@ function sameRemoval(ctx: UninstallActionContext, request: UninstallAttempt, sho
 }
 
 /** Obtain the same terms the server will recheck on DELETE. Never probe a
- * destructive endpoint to find out whether the work costs money. */
+ * destructive endpoint to find out whether the work needs a review. */
 async function removalTerms(
   ctx: UninstallActionContext, request: UninstallAttempt, shown: CapsuleAppView,
   confirmation: AbortController, intent: RemovalIntent | undefined,
@@ -245,11 +244,11 @@ async function removalTerms(
   const isCurrent = () => !confirmation.signal.aborted && ctx.refs.confirmation === confirmation &&
     sameRemoval(ctx, request, shown);
   if (operator === "unavailable" || customer === "unavailable" || (operator && customer)) {
-    ctx.setUninstallError(t("app.uninstall.costUnavailable"));
+    ctx.setUninstallError(t("app.uninstall.destinationUnavailable"));
     return;
   }
   if (billingReadOnly() || isTakosEmbeddedRuntime()) {
-    ctx.setUninstallError(t("app.uninstall.costReadOnly"));
+    ctx.setUninstallError(t("app.uninstall.readOnly"));
     return;
   }
   ctx.setUninstallBusy(true);
@@ -265,30 +264,24 @@ async function removalTerms(
     }
     const review = result.review;
     if (billingReadOnly() || isTakosEmbeddedRuntime()) {
-      ctx.setUninstallError(t("app.uninstall.costReadOnly"));
+      ctx.setUninstallError(t("app.uninstall.readOnly"));
       return;
     }
     if (!review || review.computeProvider !== (operator ? "operator" : "customer")) {
-      ctx.setUninstallError(t("app.uninstall.costUnavailable"));
+      ctx.setUninstallError(t("app.uninstall.destinationUnavailable"));
       return;
     }
     const destination = review.destinationLabel.trim();
     return {
       approvalHeader: `confirm:${review.reviewId}`,
-      cost: operator ? t("app.uninstall.operatorCost", {
-        destination: destination === "Takoserver" ? destination : `Takoserver (${destination})`,
-      }) : t("app.uninstall.customerCost", { destination }),
-      ...(operator ? { details: {
-        label: t("app.uninstall.costDetails"),
-        text: t("app.uninstall.operatorCostDetails", {
-          destination: destination === "Takoserver" ? destination : `Takoserver (${destination})`,
-        }),
-      } } : {}),
+      destination: t("app.uninstall.runsOn", {
+        destination: operator ? takoserverName(destination) : destination,
+      }),
     };
   } catch (cause) {
     if (isCurrent()) ctx.setUninstallError(cause instanceof ControlApiError &&
       [401, 402, 403, 429].includes(cause.status)
-      ? friendlyError(cause, t).message : t("app.uninstall.costUnavailable"));
+      ? friendlyError(cause, t).message : t("app.uninstall.destinationUnavailable"));
     return;
   } finally {
     if (ctx.sameUninstallScope(request)) ctx.setUninstallBusy(false);
@@ -311,13 +304,13 @@ export async function executeScheduleUninstall(ctx: UninstallActionContext): Pro
   const applied = ctx.applied();
   if (applied && (days === undefined || !Number.isSafeInteger(days) || days < 0)) {
     ctx.refs.confirmation = undefined;
-    ctx.setUninstallError(t("app.uninstall.costUnavailable"));
+    ctx.setUninstallError(t("app.uninstall.destinationUnavailable"));
     return;
   }
   const termsQuote = await removalTerms(ctx, selection, view, confirmation,
     applied && days !== undefined ? { action: "uninstall", graceDays: days } : undefined);
   if (!termsQuote || confirmation.signal.aborted || !sameRemoval(ctx, selection, view) ||
-    ctx.applied() !== applied || !canAcceptCost(termsQuote)) {
+    ctx.applied() !== applied || !canApproveRemoval(termsQuote)) {
     if (ctx.refs.confirmation === confirmation) ctx.refs.confirmation = undefined;
     return;
   }
@@ -334,17 +327,16 @@ export async function executeScheduleUninstall(ctx: UninstallActionContext): Pro
       connectionNotice ? t(connectionNotice) : undefined,
       uninstallImpact,
       ctx.app()?.incomplete?.includes("links") ? t("app.links.unreadable") : undefined,
-      termsQuote.cost,
+      termsQuote.destination,
     ].filter(Boolean).join("\n\n"),
-    confirmText: termsQuote.confirmText ?? t(applied ? "app.uninstall.schedule" : "app.uninstall.cta"),
-    details: termsQuote.details,
+    confirmText: t(applied ? "app.uninstall.schedule" : "app.uninstall.cta"),
     cancelText: t("common.cancel"),
     danger: true,
   });
   if (ctx.refs.confirmation === confirmation) ctx.refs.confirmation = undefined;
   const current = ctx.app();
   if (!ok || !current || confirmation.signal.aborted || !sameRemoval(ctx, selection, view) ||
-    applied !== ctx.applied() || !canAcceptCost(termsQuote) ||
+    applied !== ctx.applied() || !canApproveRemoval(termsQuote) ||
     appRemovalStateIssue(current) || current.uninstall.mode !== terms.mode ||
     current.uninstall.graceDays !== terms.graceDays || !ctx.ownsUninstall(selection) ||
     ctx.uninstallBusy() || ctx.sectionError()?.uninstallPlanUnconfirmed) return;
@@ -548,10 +540,9 @@ export async function executeConfirmAndUninstall(ctx: UninstallActionContext): P
           t("app.uninstall.confirmBody"),
           uninstallImpact,
           view.incomplete?.includes("links") ? t("app.links.unreadable") : undefined,
-          termsQuote.cost,
+          termsQuote.destination,
         ].filter(Boolean).join("\n\n"),
-    confirmText: termsQuote.confirmText ?? t("app.uninstall.cta"),
-    details: termsQuote.details,
+    confirmText: t("app.uninstall.cta"),
     cancelText: t("common.cancel"),
     danger: true,
   });
@@ -560,7 +551,7 @@ export async function executeConfirmAndUninstall(ctx: UninstallActionContext): P
   const currentView = ctx.app();
   if (
     !ok || confirmation.signal.aborted || !sameRemoval(ctx, selection, view) ||
-    !canAcceptCost(termsQuote) || !currentInst ||
+    !canApproveRemoval(termsQuote) || !currentInst ||
     !currentView ||
     !ctx.isOwner() ||
     !ctx.ownsUninstall(selection) ||
@@ -625,7 +616,7 @@ export async function executeConfirmAndUninstall(ctx: UninstallActionContext): P
     "attention",
     "uninstall",
     async (isCurrent) => {
-      if (!isCurrent() || !sameRemoval(ctx, selection, view) || !canAcceptCost(termsQuote)) return;
+      if (!isCurrent() || !sameRemoval(ctx, selection, view) || !canApproveRemoval(termsQuote)) return;
       const result = await deleteCapsule(currentInst.id, {
         immediate: true, idempotencyKey, isCurrent, approvalHeader: termsQuote.approvalHeader,
       });

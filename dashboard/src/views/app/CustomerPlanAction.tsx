@@ -22,12 +22,12 @@ export default function CustomerPlanAction(props: {
   return (
     <div class="ap-retry-offer" data-testid="customer-plan-offer">
       <Show when={props.preview.offer()}>
-        {(shown) => <p id={details}><bdi>{shown().review.destinationLabel}</bdi> · {t("app.version.retryOwnPrice")}</p>}
+        {(shown) => <p id={details}>{t("app.version.planDestination")}: <bdi>{shown().review.destinationLabel}</bdi></p>}
       </Show>
       <Button type="button" variant={props.retryRunId && ready() ? "primary" : "secondary"}
         aria-describedby={props.preview.offer() ? details : undefined}
         disabled={props.blocked} busy={props.busy || props.preview.loading()} onClick={activate}>
-        {t(props.preview.loading() ? "app.version.checkingCost" : !ready()
+        {t(props.preview.loading() ? "app.version.checkingDestination" : !ready()
           ? "app.version.recheckDestination"
           : props.retryRunId ? "app.version.recheckChanges" : "app.problem.driftCheckReview")}
       </Button>

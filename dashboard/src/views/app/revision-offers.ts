@@ -4,7 +4,7 @@ import type { Capsule } from "../../lib/control-api-core.ts";
 import type { RetryChange } from "../../lib/run-retry.ts";
 import { t } from "../../i18n/index.ts";
 
-export function revisionCostIssue(status?: string) {
+export function revisionDestinationIssue(status?: string) {
   switch (status) {
     case "ready": return undefined;
     case "payment_required": return t("app.version.operatorContractRequired");
@@ -33,7 +33,7 @@ export interface RetryRevisionOffer {
   readonly destination: RevisionRunnerDestination;
 }
 
-/** A retry may use only the terms shown for the failed version and current owner.
+/** A retry may use only the destination read for the failed version and current owner.
  * The destination endpoint is read-only. Submitting still requires a fresh match. */
 export function createRevisionRetry(
   props: { readonly principalId?: string; readonly accountId?: string },
@@ -81,7 +81,7 @@ export function createRevisionRetry(
       return {
         runId, status: "unavailable",
         operatorStatus: billed && !own ? destination?.operatorExecutionReview?.status : undefined,
-        reason: billed ? revisionCostIssue(destination?.operatorExecutionReview?.status) ??
+        reason: billed ? revisionDestinationIssue(destination?.operatorExecutionReview?.status) ??
           t("app.version.operatorUnavailable") : t("app.version.runnerUnavailable"),
       };
     return { status: "ready", runId, ref: target.ref, scope: target.scope, destination };

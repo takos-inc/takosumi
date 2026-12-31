@@ -3,7 +3,7 @@
  *
  * Changing either does not save anything by itself. "Review" creates one
  * reviewed configuration successor and its Plan; the in-page review shows the
- * exact changes and cost, and only "Allow and apply" applies them. The
+ * exact changes, and only "Allow and apply" applies them. The
  * screen definition (Interface blueprints) belongs to the app's Git
  * repository and is sent back unchanged; provider aliases only tell rows
  * apart when one provider appears more than once.

@@ -1,4 +1,4 @@
-/** A single, user-initiated retry of an exact Plan request after server review. */
+/** A single, user-initiated confirmation of an exact Plan request after server review. */
 import { ControlApiError } from "./control-api-error.ts";
 import type { ConfirmDialogOptions } from "./confirm-dialog.ts";
 import { ensurePageMessages, t } from "../i18n/index.ts";
@@ -19,8 +19,11 @@ export function executionReviewFromError(
   return parseExecutionReview((details as { executionReview?: unknown }).executionReview, action, capsuleId);
 }
 
+export type ReviewedAction = Exclude<AppExecutionAction, "uninstall" | "remove-now">;
+
 export interface AppExecutionReviewRequest<T> {
-  readonly action: AppExecutionAction;
+  /** Removal itself has its own review and destructive confirmation. */
+  readonly action: ReviewedAction;
   readonly capsuleId: string;
   readonly isCurrent: () => boolean;
   /** The ordinary, already authorized Web confirmation dialog. */
@@ -33,17 +36,17 @@ function requireApprovalSurface(): void {
   if (billingReadOnly() || isTakosEmbeddedRuntime()) throw new Error(t("executionReview.webOnly"));
 }
 
-/** User declined the new charge; callers keep the current draft/review. */
+/** The person declined the destination, or left; callers keep the current draft/review. */
 export class AppExecutionReviewCancelled extends Error {
   constructor() {
-    super("Execution charge review was cancelled.");
+    super("Execution review was cancelled.");
     this.name = "AppExecutionReviewCancelled";
   }
 }
 
 /**
- * A definite 409 is the only reason to ask for spend consent. No request is
- * issued on cancellation, a retired screen, a mobile purchase surface, or an
+ * A definite 409 is the only reason to echo an execution review. No request is
+ * issued on cancellation, a retired screen, a read-only mobile surface, or an
  * invalid/mismatched review. The confirmed request is sent once; its failure
  * is returned to the caller for normal readback/recovery, never replayed.
  */
@@ -56,28 +59,19 @@ export async function withAppExecutionReview<T>(request: AppExecutionReviewReque
     await ensurePageMessages("run-review");
     if (!request.isCurrent()) throw new AppExecutionReviewCancelled();
     requireApprovalSurface();
-    const actionName = t(`executionReview.action.${review.action}`);
-    const destination = review.computeProvider === "operator" && review.destinationLabel.trim() !== "Takoserver"
-      ? `Takoserver (${review.destinationLabel.trim()})`
-      : review.destinationLabel;
-    const accepted = await request.confirm({
+    // An operator review concerns the app's saved, already connected Takoserver.
+    // Its prices were accepted in the Takoserver contract, and the action itself
+    // is what the person just asked for. A customer cloud is approved only here.
+    const accepted = review.computeProvider === "operator" || await request.confirm({
       title: t("executionReview.title"),
-      message: review.computeProvider === "operator"
-        ? t(review.action === "configuration" ? "executionReview.operatorConfiguration" : "executionReview.operator",
-          { action: actionName, destination })
-        : t("executionReview.customer", { action: actionName, destination }),
-      ...(review.computeProvider === "operator" ? { details: {
-        label: t("executionReview.details"),
-        text: t(review.action === "configuration" ? "executionReview.configurationRate" : "executionReview.standardRate"),
-      } } : {}),
-      confirmText: t(review.computeProvider === "operator"
-        ? review.action === "configuration"
-          ? "executionReview.confirmOperatorConfiguration" : "executionReview.confirmOperator"
-        : "executionReview.confirmCustomer"),
+      message: t("executionReview.customer", {
+        action: t(`executionReview.action.${request.action}`), destination: review.destinationLabel,
+      }),
+      confirmText: t("executionReview.confirmCustomer"),
       cancelText: t("common.cancel"),
     });
     if (!accepted || !request.isCurrent()) throw new AppExecutionReviewCancelled();
-    // The billing capability can change while the dialog is open.
+    // The surface can change while the dialog is open.
     requireApprovalSurface();
     return await request.send(`confirm:${review.reviewId}`);
   }

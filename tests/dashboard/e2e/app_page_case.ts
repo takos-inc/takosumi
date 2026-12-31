@@ -589,7 +589,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const update = page.getByTestId("app-update");
       await expect(page.getByTestId("app-release-sign-in")).toContainText("以前のログイン設定");
       await expect(update.getByTestId("app-release-status")).toContainText("バージョンを指定");
-      await expect(update).not.toContainText("$0.20");
+      await expect(update).not.toContainText("$");
       await update.getByRole("button", { name: "もう一度確認" }).click();
       await expect(update.getByTestId("app-new-version")).toContainText("v2.0.0");
       await expect(update.getByRole("button", { name: "更新を準備", exact: true })).toBeVisible();
@@ -676,7 +676,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(checks).toHaveLength(1);
       expect(checks[0]).toEqual({ url: repositoryUrl, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
       await expect(version.getByTestId("app-update").getByTestId("app-operator-revision-review")).toHaveCount(0);
-      await expect(version.getByTestId("app-update")).not.toContainText("$0.20");
+      await expect(version.getByTestId("app-update")).not.toContainText("$");
       await expect(version.getByTestId("app-update").getByRole("button", { name: /Prepare update/iu })).toHaveCount(0);
       await version.getByTestId("app-update").getByRole("button", { name: "Check again" }).click();
       await expect.poll(() => checks.length).toBe(2);
@@ -687,11 +687,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(version.getByTestId("app-new-version")).toContainText("v2.0.0");
       expect(checks).toHaveLength(3);
       const prepare = version.getByTestId("app-update").getByRole("button", { name: "Prepare update" });
-      const priceDetails = version.getByTestId("app-operator-revision-review").locator("details");
-      await expect(version.getByTestId("app-operator-revision-review")).not.toContainText("$0.20");
-      await expect(priceDetails).not.toHaveAttribute("open", "");
-      await priceDetails.locator("summary").click();
-      await expect(version.getByTestId("app-operator-revision-review")).toContainText("$0.10");
+      await expect(version.getByTestId("app-operator-revision-review")).toHaveCount(0);
+      expect(await version.textContent()).not.toMatch(/\$\s?\d|\bcharges?\b/iu);
       await expect(prepare).toBeEnabled();
       latest = "retargeted";
       await prepare.click();
@@ -802,9 +799,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await manualInput.clear();
         await expect(manualReview).toHaveCount(0);
         expect(posts).toHaveLength(0);
-        const priceDetails = version.getByTestId("app-operator-revision-review").locator("details");
-        await priceDetails.locator("summary").click();
-        await expect(version.getByTestId("app-operator-revision-review")).toContainText("$0.10");
+        await expect(version.getByTestId("app-operator-revision-review")).toHaveCount(0);
+        expect(await version.textContent()).not.toMatch(/\$\s?\d|料金|課金/u);
         await expectNoHorizontalOverflow(page, "Japanese published tag choice at mobile width");
 
         await publishedTag.click();
@@ -820,7 +816,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect.poll(() => changedDevice).toBe(true);
           await expect(version.getByRole("alert")).toContainText("この端末では");
           await expect(version.getByRole("alert")).toBeInViewport();
-          await expect(version.getByRole("button", { name: "実行先と料金を再確認" })).toHaveCount(0);
+          await expect(version.getByRole("button", { name: "実行先を再確認" })).toHaveCount(0);
           await expect(version).not.toContainText("Web 版");
           expect(errors).toEqual([]);
           expect(posts).toHaveLength(0);
@@ -839,13 +835,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     }
 
     for (const kind of ["operator", "customer"] as const) {
-      test(`an update shortcut opens the ${kind} quote without accepting a cached offer`, async ({ page }) => {
+      test(`an update shortcut never sends a cached ${kind} destination`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         await page.setViewportSize({ width: 375, height: 812 });
         const errors = pageErrors(page);
         const base = `/api/v1/capsules/${CAPSULE_ID}`;
         const writes: string[] = [];
         let reads = 0;
+        let changeOnEveryRead = false;
         let revision = 1;
         const customer = kind === "customer";
         await page.route("**/api/v1/**", (route) => {
@@ -868,6 +865,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           } });
           if (path === `${base}/revision-plans`) {
             reads++;
+            if (changeOnEveryRead) revision++;
             return route.fulfill({ json: customer
               ? { runnerProfileId: "owned", customerApprovalRequired: true, customerExecutionDestination: {
                 registrationId: "reg_sample", registrationRevision: revision, connectionId: "conn_example",
@@ -882,38 +880,41 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.goto(`/apps/${CAPSULE_ID}`);
         const header = page.getByTestId("app-header-update");
         const version = page.getByTestId("app-version");
-        const disclosure = version.getByTestId(customer ? "app-customer-runner-consent" : "app-operator-revision-review");
-        await header.click();
-        await expect(disclosure).toContainText(customer
-          ? "My test cloud Cloud usage charges follow the displayed connection's agreement."
-          : "Takoserver usage charges apply.", { useInnerText: true });
-        if (!customer) {
-          const priceDetails = disclosure.locator("details");
-          await expect(priceDetails).not.toHaveAttribute("open", "");
-          await priceDetails.locator("summary").click();
-          await expect(priceDetails).toContainText("$0.01 per started minute");
-          await expect(priceDetails).toContainText("up to $0.10");
-          await expect(priceDetails).toContainText("monthly base fee is charged once");
+        const disclosure = version.getByTestId("app-customer-runner-consent");
+        const submit = version.getByTestId("app-update").getByRole("button", { name: "Review changes", exact: true });
+        if (customer) {
+          // The header does not name a customer cloud, so it only opens Version.
+          await header.click();
+          await expect(disclosure).toHaveText("Update execution destination: My test cloud", { useInnerText: true });
+          await expectNoHorizontalOverflow(page, "destination on the update shortcut");
+          await version.locator("details.ap-version-disclosure").first().locator("summary").click();
+          // The section has the action itself; a second one here would do nothing.
+          await expect(header).toHaveCount(0);
+          await expect(version.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
+          await showAppOverview(page);
+          await header.click();
+          await expect(disclosure).toBeVisible();
+          expect(writes).toEqual([]);
+          expect(reads).toBe(1);
+          revision++;
+          await submit.click();
+        } else {
+          // The person's one press starts the update, but only on an unchanged destination.
+          changeOnEveryRead = true;
+          await header.click();
         }
-        await expectNoHorizontalOverflow(page, "execution cost on the update shortcut");
-        await version.locator("details.ap-version-disclosure").first().locator("summary").click();
-        // The section has the action itself; a second one here would do nothing.
-        await expect(header).toHaveCount(0);
-        await expect(version.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
-        await showAppOverview(page);
-        await header.click();
-        await expect(disclosure).toBeVisible();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(version.getByRole("alert")).toContainText("destination changed");
+        expect(await version.textContent()).not.toMatch(/\$\s?\d|\bcharges?\b|\bcosts?\b/iu);
         expect(writes).toEqual([]);
-        expect(reads).toBe(1);
-        // Only accepting the quote triggers a fresh comparison. A changed
-        // offer cannot be silently accepted by that same click.
-        revision++;
-        await version.getByTestId("app-update").getByRole("button", { name: "Check for updates", exact: true }).click();
-        await expect(version.getByRole("alert")).toContainText("execution destination or connection changed");
-        expect(reads).toBe(2);
-        await version.getByRole("button", { name: "Recheck destination and costs" }).click();
-        await expect.poll(() => reads).toBe(3);
-        await expect(version.getByTestId("app-update").getByRole("button", { name: "Check for updates", exact: true })).toBeEnabled();
+        // The current destination is read again for display, never resubmitted.
+        const recheck = version.getByRole("button", { name: "Recheck destination" });
+        await expect.poll(() => reads).toBeGreaterThan(2);
+        await expect(recheck).toBeEnabled();
+        const before = reads;
+        await recheck.click();
+        await expect.poll(() => reads).toBeGreaterThan(before);
+        await expect(version.getByTestId("app-update").getByRole("button", { name: "Review changes", exact: true })).toBeEnabled();
         await expect(version.getByRole("alert")).toHaveCount(0);
         expect(writes).toEqual([]);
         expect(errors).toEqual([]);
@@ -921,7 +922,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     }
 
     for (const kind of ["operator", "standalone", "customer"] as const) {
-      test(`a paid version retry on ${kind} shows terms once and stops on a changed quote`, async ({ page }) => {
+      test(`a version retry on ${kind} names its destination and stops when it changes`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         await page.setViewportSize({ width: 375, height: 812 });
         const customer = kind === "customer";
@@ -980,8 +981,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const card = page.getByTestId("app-problems");
         const offer = card.getByTestId("retry-revision-offer");
         if (blocked) {
-          await expect(card).toContainText("monthly spending limit");
-          const account = card.getByRole("link", { name: "Review subscription and spending limit" });
+          await expect(card).toContainText("Takoserver monthly limit has been reached");
+          const account = card.getByRole("link", { name: "Open Takoserver contract" });
           const destination = standalone ? "https://billing.example.test/account" : "/account/usage?intent=management";
           await expect(account).toHaveAttribute("href", destination);
           await expect(account).toHaveAttribute("target", "_blank");
@@ -989,7 +990,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect(account).toHaveAttribute("rel", "noopener noreferrer");
           await expect(offer).toHaveCount(0);
           expect(writes).toEqual([]);
-          await expect(card.getByRole("button", { name: "Recheck destination and costs" })).toBeEnabled();
+          await expect(card.getByRole("button", { name: "Recheck destination" })).toBeEnabled();
           // Returning from the trusted account route refreshes a read-only
           // quote, without resuming the failed update.
           const external: string[] = [];
@@ -1018,22 +1019,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(offer).toContainText("v2.1.0");
         await expect(offer).toContainText(customer ? "My test cloud" : "Takoserver");
         await expect(card.locator('a[href^="https://billing.example.test/"]')).toHaveCount(0);
-        if (customer) await expect(offer).not.toContainText("$0.20");
-        else {
-          await expect(offer).not.toContainText("$0.20");
-          await offer.locator("details summary").click();
-          await expect(offer).toContainText("$0.10");
-        }
+        expect(await offer.textContent()).not.toMatch(/\$\s?\d|\bcharges?\b|\brates?\b/iu);
         await expect(page.getByTestId("app-status-pill")).toBeHidden();
         await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
         await expect(card).toHaveAccessibleName("Needs attention");
-        await expectNoHorizontalOverflow(page, "retry costs");
+        await expectNoHorizontalOverflow(page, "retry destination");
         await expect(card.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
         expect(writes).toEqual([]);
-        // Changing the quote invalidates the visible action, even on the same destination.
+        // Changing the review invalidates the visible action, even on the same destination.
         quote++;
         await retry.click();
-        await expect(card).toContainText("execution destination or connection changed");
+        await expect(card).toContainText("destination changed");
         await expect(page.getByRole("dialog")).toHaveCount(0);
         await expect(retry).toBeEnabled();
         expect(writes).toEqual([]);
@@ -2818,23 +2814,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await form.getByRole("combobox", { name: "Setting for Clear optional", exact: true }).selectOption("unset");
       const submitInputs = form.getByRole("button", { name: "Review changes", exact: true });
       await submitInputs.click();
-      const quote = page.getByRole("dialog");
-      await expect(quote).toContainText("Takoserver usage charges apply.");
-      const priceDetails = quote.locator("details.tg-confirm-details");
-      await expect(priceDetails).not.toHaveAttribute("open", "");
-      await priceDetails.locator("summary").click();
-      await expect(priceDetails).toContainText("$0.01 per started minute");
-      await expect(priceDetails).toContainText("up to $0.10");
-      await expect(priceDetails).toContainText("monthly base fee is charged once");
-      await quote.getByRole("button", { name: "Cancel" }).click();
-      await expect(form.getByRole("textbox", { name: "Release note", exact: true })).toBeEditable();
-      await expect(form.getByRole("textbox", { name: "Release note", exact: true }))
-        .toHaveValue(core.adoptionRequest.reviewedUserVariables.release_note);
-      expect(writes).toHaveLength(1);
-      await submitInputs.click();
-      await expect(quote).toHaveAccessibleName("Prepare update");
-      await expect(quote).toContainText("Takoserver usage charges apply.");
-      await quote.getByRole("button", { name: "Prepare update", exact: true }).click();
+      // The connected Takoserver needs no second confirmation.
+      await expect(page.getByRole("dialog")).toHaveCount(0);
       await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       expect(contextReads).toBe(1);
       expect(writes.map(write => write.path)).toEqual([`${base}/revision-plans`, `${base}/install-config-re-adoptions`, `${base}/revision-plans`]);
@@ -3150,7 +3131,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           const offer = page.getByTestId("customer-plan-offer");
           await expect(offer).toBeVisible();
           await expect(offer).toContainText("Cloudflare Containers");
-          await expect(offer).toContainText("利用料は接続先で精算");
+          await expect(offer).not.toContainText(/料|\$/u);
           await expect(page.getByRole("dialog")).toHaveCount(0);
           if (path === "update") await capture(page, "customer-plan-review");
           expect(writes).toEqual([{ path: `${base}/plan-review`, body: {}, approval: undefined }]);
@@ -3182,7 +3163,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       test("a changed payer cannot replace the registered cloud in a Plan preview", async ({ page }) => {
         const { writes, errors } = await fixture(page, "drift", "other-payer");
         const offer = page.getByTestId("customer-plan-offer");
-        const recheck = offer.getByRole("button", { name: "実行先と料金を再確認" });
+        const recheck = offer.getByRole("button", { name: "実行先を再確認" });
         await expect(recheck).toBeVisible();
         await expect(offer).not.toContainText("Takoserver");
         await recheck.click();
@@ -3203,7 +3184,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect.poll(() => writes.length).toBe(2);
         await expect(page.getByTestId("app-review")).toHaveCount(0);
         await expect(page.getByRole("dialog")).toHaveCount(0);
-        await expect(offer.getByRole("button", { name: "実行先と料金を再確認" })).toBeVisible();
+        await expect(offer.getByRole("button", { name: "実行先を再確認" })).toBeVisible();
         expect(writes).toEqual([
           { path: `${base}/plan-review`, body: {}, approval: undefined },
           { path: `${base}/plan`, body: {}, approval: `confirm:${reviewId}` },
@@ -4083,23 +4064,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await trackingAutoUpdate.click();
       await expect.poll(() => autoUpdate).toBe(true);
 
-      // Operator-funded compute requires an explicit current quote; the saved
-      // automatic setting never becomes authority to start a charged update.
+      // Takoserver work needs a current review; the saved automatic setting
+      // never becomes authority to start an update there.
       operatorMode = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       const operatorVersion = app.getByTestId("app-version");
-      const operatorReview = operatorVersion.getByTestId("app-operator-revision-review");
-      await expect(operatorReview).toContainText("Takoserver usage charges apply.");
-      const priceDetails = operatorReview.locator("details");
-      await expect(priceDetails).not.toHaveAttribute("open", "");
-      await priceDetails.locator("summary").click();
-      await expect(priceDetails).toContainText("$0.01 per started minute");
-      await expect(priceDetails).toContainText("up to $0.10");
-      await expect(priceDetails).toContainText("monthly base fee is charged once");
+      await expect(operatorVersion.getByTestId("app-operator-revision-review")).toHaveCount(0);
+      expect(await operatorVersion.textContent()).not.toMatch(/\$\s?\d|\bcharges?\b/iu);
       await expect(operatorVersion.getByRole("button", { name: "Check for updates", exact: true })).toBeVisible();
       await operatorVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
       // A previously enabled setting can still be turned off; it is never
-      // authority to start a billable update without a fresh review.
+      // authority to start an update without a fresh review.
       await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeEnabled();
       await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeChecked();
       // Load the next state once. A second immediate reload cancels the
@@ -4123,7 +4098,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const review = versionSection.getByTestId("app-review");
       await expect(review.getByRole("heading", { name: "What the update changes" })).toBeVisible();
       await expect(review.getByTestId("install-plan-resources")).toContainText("Cloudflare R2 Bucket");
-      await expect(review.getByTestId("install-plan-cost")).toContainText("No estimate. Cloud usage charges may apply.");
+      await expect(review.getByTestId("install-plan-cost")).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#version$`, "u"));
       await capture(page, "app-update-review");
       // A clean Plan waits for consent: no Apply across Run poll intervals.
@@ -8686,7 +8661,7 @@ function registerPhoneOpenCases() {
           if (request.method() !== "GET") {
             writes.push({ method: request.method(), path: pathname + search,
               key: headers["idempotency-key"], approval: headers["x-takosumi-execution-approval"] });
-            // A changed price must not reopen a second prompt or retry a removal.
+            // A changed review must not reopen a second prompt or retry a removal.
             return route.fulfill({ status: 409, json: { error: { code: "app_execution_review_changed" } } });
           }
           return route.fallback();
@@ -8699,7 +8674,7 @@ function registerPhoneOpenCases() {
         });
         const dialog = page.getByRole("dialog");
         await trigger.click();
-        await expect(page.getByText(/couldn’t verify the price or destination/i)).toBeVisible();
+        await expect(page.getByText(/couldn’t verify the destination/i)).toBeVisible();
         await expect(dialog).toHaveCount(0);
         expect(writes).toEqual([]);
         expect(preview).toHaveLength(1);
@@ -8710,23 +8685,17 @@ function registerPhoneOpenCases() {
         scope = "offline";
         await trigger.click();
         await expect.poll(() => preview.length).toBe(2);
-        await expect(page.getByText(/couldn’t verify the price or destination/i)).toBeVisible();
+        await expect(page.getByText(/couldn’t verify the destination/i)).toBeVisible();
         await expect(dialog).toHaveCount(0);
         expect(writes).toEqual([]);
         scope = "ready";
         await trigger.click();
         await expect(dialog).toHaveCount(1);
         await expect(dialog).toContainText(immediate ? "Takoserver" : "My Cloud");
-        await expect(dialog).toContainText(immediate ? "Takoserver agreement" : "7 days");
-        await expect(dialog).toContainText(immediate ? "cannot be undone" : "follow that provider's agreement");
-        if (immediate) {
-          expect(await dialog.innerText()).not.toContain("$0.10");
-          const details = dialog.locator("details");
-          await expect(details).not.toHaveAttribute("open", "");
-          await expect(details.locator("summary")).toHaveText("Price details");
-          await details.locator("summary").click();
-          expect(await dialog.innerText()).toContain("$0.10");
-        }
+        await expect(dialog).toContainText(`Removal runs on ${immediate ? "Takoserver" : "My Cloud"}.`);
+        await expect(dialog).toContainText(immediate ? "cannot be undone" : "7 days");
+        await expect(dialog.locator("details")).toHaveCount(0);
+        expect(await dialog.textContent()).not.toMatch(/\$\s?\d|agreement|Price details/u);
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         await expect(dialog).toHaveCount(0);
         expect(writes).toEqual([]);
@@ -9098,7 +9067,7 @@ function registerPhoneOpenCases() {
         await expect(dialog).toContainText("Mail");
         expect(mutations).toEqual([]);
         expect(quotes).toHaveLength(paid ? 1 : 0);
-        if (paid) await expect(dialog).toContainText("Takoserver agreement");
+        if (paid) await expect(dialog).toContainText("Removal runs on Takoserver.");
         await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
 
         // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.

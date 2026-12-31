@@ -1,3 +1,10 @@
+/** One readable name for an operator destination. A custom label stays visible;
+ * a bare profile id is not a name. */
+export function takoserverName(label: string, profileId?: string): string {
+  const name = label.trim();
+  return name === "Takoserver" || name === profileId ? "Takoserver" : `Takoserver (${name})`;
+}
+
 /** Parse the exact server offer without loading any confirmation UI. */
 export type AppExecutionAction =
   | "retry-initial" | "plan" | "configuration" | "rollback"

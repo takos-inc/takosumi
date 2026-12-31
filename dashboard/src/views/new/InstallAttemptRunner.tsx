@@ -54,6 +54,7 @@ import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { currentCustomerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
+import { takoserverName } from "../../lib/execution-review-data.ts";
 import {
   attemptProblemKey,
   INSTALL_SCREEN_STAGES,
@@ -826,23 +827,11 @@ function PreparationRetry(props: {
       ? props.operator ? "install-paid-retry" : "install-customer-retry" : undefined}>
       <Show when={!readOnly() && !billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
         <Show when={offer()} fallback={busy() ? <p role="status">{t("installStore.executionChecking")}</p> : null}>
-          {(current) => <Show when={current().payer === "operator"} fallback={
-            <p id="iv-retry-note">
-              <strong><bdi>{current().label}</bdi></strong>{" "}{t(inspectionOnly()
-                ? "installStore.runnerCustomerInspectionApproval" : "installStore.runnerCustomerApproval")}
-            </p>
-          }>
-            <details class="iv-disclosure" open={problem() === "review_changed"}>
-              <summary>
-                <span id="iv-retry-note">{t("installStore.replacementFee")}</span>
-                <span class="iv-retry-cost">{t("installStore.executionCostDetails")}
-                  <ChevronDown size={16} aria-hidden="true" />
-                </span>
-              </summary>
-              <p>{t("installStore.installPriceParts")}</p>
-              <p>{t("installStore.runnerOperatorCost")}</p>
-            </details>
-          </Show>}
+          {(current) => <p id="iv-retry-note">
+            {t("installStore.runnerProfile")}:{" "}
+            <bdi>{current().payer === "operator" ? takoserverName(current().label, plan()?.options.runnerProfileId) : current().label}</bdi>
+            <Show when={inspectionOnly()}><br />{t("installStore.inspectSavedFiles")}</Show>
+          </p>}
         </Show>
         <Show when={problem()} fallback={!props.inline && props.attempt.error()
           ? <p role="alert">{props.attempt.error()}</p> : null}>
@@ -859,8 +848,7 @@ function PreparationRetry(props: {
               disabled={busy() || !props.sameSession() || props.attempt.mutating() !== undefined ||
                 (props.inline && props.attempt.view().primaryBlocked)}
               onClick={() => void read(displayed())}>
-              {t(props.operator
-                ? props.inline ? "installStore.problem.retry" : "installStore.executionConsentButton"
+              {t(props.operator ? props.inline ? "installStore.problem.retry" : "installStore.continue"
                 : inspectionOnly() ? "installStore.runnerCustomerRetryInspection" : "installStore.runnerCustomerRetry")}
             </Button>}
           </Show>

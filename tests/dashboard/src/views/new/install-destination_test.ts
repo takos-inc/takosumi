@@ -2,9 +2,17 @@ import { expect, test } from "bun:test";
 import { executionRecoveryLink } from "../../../../../dashboard/src/views/new/execution-recovery-link.ts";
 import { jaInstall } from "../../../../../dashboard/src/i18n/install/ja.ts";
 import { enInstall } from "../../../../../dashboard/src/i18n/install/en.ts";
+import { jaRunReview } from "../../../../../dashboard/src/i18n/run-review/ja.ts";
+import { enRunReview } from "../../../../../dashboard/src/i18n/run-review/en.ts";
+import { jaRunErrors } from "../../../../../dashboard/src/i18n/run-errors/ja.ts";
+import { enRunErrors } from "../../../../../dashboard/src/i18n/run-errors/en.ts";
+import { jaAppManage } from "../../../../../dashboard/src/i18n/app-manage/ja.ts";
+import { enAppManage } from "../../../../../dashboard/src/i18n/app-manage/en.ts";
+import { jaErrorCopy } from "../../../../../dashboard/src/i18n/error-copy/ja.ts";
+import { enErrorCopy } from "../../../../../dashboard/src/i18n/error-copy/en.ts";
 import { jaConnections } from "../../../../../dashboard/src/i18n/connections/ja.ts";
 import { enConnections } from "../../../../../dashboard/src/i18n/connections/en.ts";
-import { currentCustomerRunnerConsent, customerRunnerConsent, installDestination, installExecutionDecision, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
+import { currentCustomerRunnerConsent, customerRunnerConsent, executionReviewProblemKey, installDestination, installExecutionDecision, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
 
 test("install guidance explains supported routes without assuming an official account", () => {
   for (const prefix of ["", "registry.opentofu.org/", "registry.terraform.io/"]) {
@@ -98,37 +106,35 @@ test("current registration creates consent only for the same selected revision w
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("execution costs describe the selected cloud without selling a separate Runner", () => {
-  for (const [install, connections, localCostText, approvalText, hostingSeparateText] of [
-    [jaInstall, jaConnections, "ローカル実行", "互換性を確認", "配備先とは別"],
-    [enInstall, enConnections, "Local work", "compatibility checks", "Hosting is separate"],
-  ] as const) {
+test("app actions name a destination and never a price", () => {
+  for (const slices of [
+    [jaInstall, jaRunReview, jaRunErrors, jaAppManage, jaErrorCopy],
+    [enInstall, enRunReview, enRunErrors, enAppManage, enErrorCopy],
+  ]) {
+    for (const copy of slices) {
+      for (const [key, text] of Object.entries(copy)) {
+        // Measured usage of an installed app, not a price for an action.
+        if (key === "app.created.costSubCent") continue;
+        expect(text, key).not.toMatch(/\$\d|per started minute|開始した1分|基本料|従量料金|monthly fee/iu);
+      }
+    }
+  }
+  for (const [install, connections] of [[jaInstall, jaConnections], [enInstall, enConnections]] as const) {
     const copy = [...Object.values(install), ...Object.values(connections)].join(" ");
     expect(copy).not.toMatch(/(?:official|managed|your own|公式|自前|運営側の)\s*Runner/iu);
     expect(install["installStore.runnerProfileUnavailable"]).toContain("Docker");
-    expect(install["installStore.runnerOperatorCost"]).toContain("$0.01");
-    for (const text of [install["installStore.runnerOperatorCost"], install["installStore.runnerReturn"],
-      connections["conn.directLogin.allowanceReturn"]]) {
-      expect(text).toContain("Takoserver");
-      expect(text.match(/\$2/gu)).toHaveLength(1);
+    for (const reason of ["connection_required", "connection_expired", "connection_unverified",
+      "connection_ambiguous", "connection_host_mismatch", "payment_required", "payment_method_required",
+      "billing_permission_required", "spending_limit_reached"]) {
+      expect(install[executionReviewProblemKey(reason)], reason).toContain("Takoserver");
     }
-    expect(install["installStore.runnerCustomerCost"]).not.toContain("Takoserver");
-    expect(install["installStore.runnerCustomerCost"]).toContain(localCostText);
-    expect(install["installStore.runnerCustomerCost"]).toContain(hostingSeparateText);
-    expect(install["installStore.runnerCustomerApproval"]).toContain(approvalText);
-    for (const key of ["installStore.installNowButton", "installStore.combinedButton",
-      "installStore.executionConsentButton", "installStore.planExecutionConsentButton"] as const) {
-      expect(install[key]).not.toMatch(/\$|cap|limit|上限|承認/iu);
-    }
-    expect(install["installStore.runnerOperatorSummary"]).toContain("Takoserver");
-    expect(install["installStore.runnerOperatorSummary"]).not.toContain("$");
-    expect(install["installStore.combinedCap"]).toContain("Takoserver");
-    for (const price of [install["installStore.allInCap"], install["installStore.combinedCap"]]) {
-      const terms = price + install["installStore.installPriceParts"] + install["installStore.planSharedBase"];
-      expect(terms.match(/\$0\.01/gu)).toHaveLength(1);
-      expect(terms.match(/\$2\b/gu)).toHaveLength(1);
+    // A customer destination only reaches these two reasons.
+    for (const reason of ["selection_changed", "unavailable"]) {
+      expect(install[executionReviewProblemKey(reason)], reason).not.toContain("Takoserver");
     }
   }
+  expect(jaInstall["installStore.prepare"]).toBe("インストール");
+  expect(enInstall["installStore.prepare"]).toBe("Install");
 });
 
 test("offer the next action only for the authenticated execution provider and platform", () => {

@@ -130,7 +130,7 @@ describe("attempt-driven install page", () => {
     expect(controller).toContain("const [autoApplyArmed, setAutoApplyArmed] = createSignal(false);");
     expect(sheet).toContain("<InstallExecution");
     const execution = read("dashboard/src/views/new/InstallExecution.tsx");
-    const install = between(execution, "const install = async", "const costLine =");
+    const install = between(execution, "const install = async", "const costIsBlocked =");
     expect(install).toContain("createApplyRun(plan,");
     expect(install).toContain("plan.id !== runId()");
     expect(install).toContain("!canApplyWithCost()");
@@ -138,7 +138,8 @@ describe("attempt-driven install page", () => {
     expect(execution).toContain("readRunCost(() => getRunCostInfo(id, {");
     expect(execution).toContain("}), id, value);");
     expect(execution).toContain("preserveReview={isInstall() || Boolean(props.handoff)}");
-    expect(execution).toContain('state().kind === "unavailable" || ((isInstall() || props.handoff) && costIsBlocked())');
+    // Only a refusal appears. An estimate never becomes a price beside Install.
+    expect(execution).toContain("<CostSummary state={state()} hideEstimate");
     expect(execution).toContain("read.cost.runId !== reviewedPlanRunId()");
     expect(execution).toContain("isRemoval() || (costState() !== undefined && !costIsBlocked())");
     expect(execution).toContain("disabled={applyUnconfirmed() || discarding() || !canApplyWithCost()");

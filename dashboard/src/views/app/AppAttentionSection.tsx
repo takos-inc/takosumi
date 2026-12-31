@@ -548,7 +548,7 @@ export default function AppAttentionSection(props: {
                 failed={() => Boolean(props.error)} submit={async (offer) => props.actions.retry(problem, undefined, offer)} />}
             </Match>
             <Match when={retry()?.status === "checking" || (isPrimary(problem, "retry") && props.checkingRetry)}>
-              <p role="status">{t("app.version.checkingCost")}</p>
+              <p role="status">{t("app.version.checkingDestination")}</p>
             </Match>
             <Match when={isPrimary(problem, "retry") && props.retryTermsUnavailable}>
               <RetryTermsUnavailable refresh={props.actions.recheckRetry} />
@@ -571,16 +571,10 @@ export default function AppAttentionSection(props: {
             </Match>
             <Match when={quote()}>
               {(offer) => <div class="ap-retry-offer" data-testid="retry-revision-offer">
-                <p>{t("app.version.retryTarget")} · <bdi>{offer().ref}</bdi></p>
+                <p>{t("app.version.retryTarget")}: <bdi>{offer().ref}</bdi></p>
                 <Show when={offer().destination.customerExecutionDestination}
-                  fallback={<>
-                    <p>{t("app.version.retryPrice")}</p>
-                    <details>
-                      <summary>{t("app.version.costDetails")}</summary>
-                      <p>{t("app.version.operatorCostDetails")}</p>
-                    </details>
-                  </>}>
-                  {(destination) => <p><bdi>{destination().destinationLabel}</bdi> · {t("app.version.retryOwnPrice")}</p>}
+                  fallback={<p>{t("app.version.runnerDestination")}: <bdi>Takoserver</bdi></p>}>
+                  {(destination) => <p>{t("app.version.runnerDestination")}: <bdi>{destination().destinationLabel}</bdi></p>}
                 </Show>
                 <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
                   onClick={() => props.actions.retry(problem, offer())}>

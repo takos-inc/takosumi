@@ -1593,13 +1593,9 @@ describe("browser i18n slice loader", () => {
     expect(installSliceKeys).toContain("installStore.reviewPlanBilling");
     expect(installSliceKeys.slice().sort()).toEqual(Object.keys(enInstall).sort());
     expect(installSliceKeys).toContain("installStore.runnerRetryFailed");
-    expect(installSliceKeys).toEqual(expect.arrayContaining(["installStore.ownCloudRuntime", "installStore.ownCloudCosts", "installStore.hostCosts", "installStore.runnerOperatorCost", "installStore.runnerCustomerCost"]));
+    expect(installSliceKeys).toEqual(expect.arrayContaining(["installStore.ownCloud", "installStore.takoformHost", "installStore.reviewBeforeInstall"]));
     expect(installSliceKeys).toEqual(expect.arrayContaining([
-      "installStore.executionConsentCap",
-      "installStore.planExecutionConsentCap",
-      "installStore.runnerCustomerApproval",
-      "installStore.runnerCustomerInspectionApproval",
-      "installStore.runnerCustomerPlanApproval",
+      "installStore.inspectSavedFiles",
       "installStore.restorePreparedDestination",
       "installStore.runnerCustomerRetryTitle",
       "installStore.runnerCustomerRetry",

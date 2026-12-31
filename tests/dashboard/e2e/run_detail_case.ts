@@ -74,7 +74,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         if (handoff) {
           await expect(billing).toHaveAttribute("target", "_blank");
           await expect(billing).toHaveAttribute("rel", "noopener noreferrer");
-          await expect(billing).toHaveAccessibleDescription(ja ? /別のタブで開きます/u : /This link opens a new tab/u);
+          await expect(billing).toHaveAccessibleDescription(ja ? /別のタブで開きます/u : /This opens a new tab/u);
           await page.route(`**${runPath}/cost`, (route) =>
             route.fulfill({ status: 503, json: { error: "fixture_unavailable" } }), { times: 1 });
           await reload.click();

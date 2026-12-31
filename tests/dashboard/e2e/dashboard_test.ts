@@ -743,7 +743,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     });
   }
 
-  test("the install sheet recovers a stopped Apply with one fresh price and no extra dialog", async ({ page }) => {
+  test("the install sheet recovers a stopped Apply with one fresh review and no extra dialog", async ({ page }) => {
     test.skip(mode !== "portable", "isolated first install retry");
     const errors = pageErrors(page);
     const fixture = await startReadinessBrowserFixture(
@@ -792,7 +792,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     const offer = page.getByTestId("initial-retry-offer");
     await expect(offer).toContainText("Takoserver");
     expect(capture).toEqual(["read"]);
-    expect(await offer.innerText()).not.toMatch(/Takoserver|\$0\./u);
+    expect(await offer.textContent()).not.toMatch(/\$\s?\d|\bcharges?\b/iu);
     await offer.getByRole("button", { name: "Resume", exact: true }).click();
     await expect.poll(() => capture).toEqual(["read", "confirm:" + reviewId]);
     await expect(offer).toHaveCount(0);
@@ -1475,8 +1475,8 @@ test.describe("Takosumi dashboard browser surface", () => {
       },
     })]);
 
-    // Billing is disabled here: no scary non-paid disclaimer and never "$0.00".
-    await expect(page.locator("body")).not.toContainText("No estimate. Cloud usage charges may apply.");
+    // An app action never shows a price or a cost disclaimer.
+    await expect(page.locator("body")).not.toContainText("No estimate.");
     await expect(page.locator("body")).not.toContainText("$0.00");
 
     await page.getByRole("checkbox", { name: "I reviewed these changes" }).check();
@@ -1551,23 +1551,23 @@ test.describe("Takosumi dashboard browser surface", () => {
     const applyFailed = change === "apply" || change === "wrongPlan";
     const inline = applyFailed || change === "inline" || change === "updated" || change === "existing";
     const title = change === "apply"
-      ? "shows the paid failed initial Plan action after an Apply stopped before dispatch"
+      ? "shows the failed initial Plan action on Takoserver after an Apply stopped before dispatch"
       : change === "wrongPlan"
-      ? "a failed initial Plan action cannot pay for a different Apply snapshot"
+      ? "a failed initial Plan action cannot run a different Apply snapshot"
       : change === "inline"
-      ? "shows one priced action without an extra modal for a paid failed initial Plan"
+      ? "shows one action without an extra modal for a failed initial Plan on Takoserver"
       : change === "updated"
-      ? "a paid failed initial Plan rechecks the pinned source before the single priced action"
+      ? "a failed initial Plan on Takoserver rechecks the pinned source before the single action"
       : change === "existing"
-      ? "a paid failed initial Plan can open the already accepted review without a second submission"
+      ? "a failed initial Plan on Takoserver can open the already accepted review without a second submission"
       : change === "applied"
       ? "refuses a failed initial Plan retry when another Apply commits before the click"
       : change === "review"
       ? "refuses a failed initial Plan retry when its reviewed source changes before the click"
       : change === "approval"
-      ? "asks for the exact execution charge before retrying a failed initial Plan"
+      ? "echoes the exact Takoserver review once when retrying a failed initial Plan"
       : change === "declined"
-      ? "keeps the failed initial Plan without resending when execution charges are declined"
+      ? "keeps the failed initial Plan without resending when a customer cloud is declined"
       : "retries a failed initial Plan with the same reviewed source without abandoning the Capsule";
     test(title, async ({ page }) => {
       test.skip(
@@ -1636,8 +1636,8 @@ test.describe("Takosumi dashboard browser surface", () => {
             return route.fulfill({ status: 409, json: { error: {
               code: "app_execution_review_required", details: { executionReview: {
                 reviewId: executionReviewId, action: "retry-initial", capsuleId,
-                runnerProfileId: "runner_1", computeProvider: "operator",
-                destinationLabel: "Takoserver",
+                runnerProfileId: "runner_1", computeProvider: change === "declined" ? "customer" : "operator",
+                destinationLabel: change === "declined" ? "My Cloud" : "Takoserver",
               } },
             } } });
           }
@@ -1714,10 +1714,9 @@ test.describe("Takosumi dashboard browser surface", () => {
         await expect(page.getByRole("dialog")).toHaveCount(0);
         if (change !== "existing") {
           const offer = page.getByTestId("initial-retry-offer");
-          expect(await offer.innerText()).not.toMatch(/Takoserver|\$0\./u);
-          await offer.locator("summary").click();
-          expect(await offer.innerText()).toContain("Takoserver");
-          expect(await offer.innerText()).toContain("$0.01");
+          await expect(offer).toContainText("Takoserver");
+          await expect(offer.locator("details")).toHaveCount(0);
+          expect(await offer.textContent()).not.toMatch(/\$\s?\d|charges?|料金/iu);
         }
       }
       await expect(page.getByRole("button", {
@@ -1740,22 +1739,16 @@ test.describe("Takosumi dashboard browser surface", () => {
         currentStateVersionId = "state_committed_after_page_load";
       }
       await retry.click();
-      if (change === "approval" || change === "declined") {
+      if (change === "declined") {
         const dialog = page.getByRole("dialog");
-        expect(await dialog.innerText()).not.toContain("$0.10");
-        await dialog.locator("summary").click();
-        expect(await dialog.innerText()).toContain("$0.10");
-        await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+        await expect(dialog).toContainText("My Cloud");
+        expect(await dialog.textContent()).not.toMatch(/\$\s?\d|料金|bills? you/u);
         expect(mutations).toEqual([{ path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
           body: { compatibilityReportId } }]);
-        if (change === "declined") {
-          await dialog.getByRole("button", { name: /Cancel|キャンセル/u }).click();
-          await expect(dialog).toHaveCount(0);
-          await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
-          expect(mutations).toHaveLength(1);
-        } else {
-          await dialog.getByRole("button", { name: /^(Continue|続ける)$/u }).click();
-        }
+        await dialog.getByRole("button", { name: /Cancel|キャンセル/u }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+        expect(mutations).toHaveLength(1);
       }
       if (change === "wrongPlan") {
         await expect(page.getByRole("alert")).toBeVisible();

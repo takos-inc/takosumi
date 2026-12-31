@@ -26,6 +26,8 @@ export interface CostSummaryProps {
   readonly state: RunCostDisplayState;
   /** Keep the app handoff in its original tab, out of billing and its referrer. */
   readonly preserveReview?: boolean;
+  /** Show only a refusal. App actions leave prices to the destination's contract screens. */
+  readonly hideEstimate?: boolean;
 }
 
 export default function CostSummary(props: CostSummaryProps) {
@@ -43,9 +45,10 @@ export default function CostSummary(props: CostSummaryProps) {
   const commercialBilling = () =>
     hasPlatformExtensionCapability("billing.commercial.v1");
   return (
-    <Show when={runCostDisplayHasContent(props.state)}>
+    <Show when={props.hideEstimate ? blocked() : runCostDisplayHasContent(props.state)}>
       <div class={`wa-cost${blocked() ? " wa-cost-blocked" : ""}`}>
         <Switch>
+          <Match when={props.hideEstimate}>{null}</Match>
           <Match when={props.state.kind === "unavailable"}>
             <p class="wa-cost-line">{t("run.cost.unavailable")}</p>
           </Match>

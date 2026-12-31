@@ -1,7 +1,8 @@
-/** Inline execution terms for an explicitly retried first install. */
+/** The saved destination beside an explicitly retried first install. */
 import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import { Button } from "../ui/index.ts";
 import { t } from "../../i18n/index.ts";
+import { takoserverName } from "../../lib/execution-review-data.ts";
 import { currentSessionCheck } from "../../views/account/lib/session.ts";
 import {
   readInitialRetryOffer, reviewCanBeAccepted,
@@ -89,13 +90,8 @@ export default function InitialRetryButton(props: {
           </p>
           <Show when={visible()} keyed>
             {(value) => value.kind === "quote" && (
-              <details class="wb-disclosure">
-                <summary>{t("run.retrySettings")}</summary>
-                <p>{value.computeProvider === "operator"
-                  ? t("run.retryTakoserver", { destination: value.review.destinationLabel === "Takoserver"
-                    ? "Takoserver" : `Takoserver (${value.review.destinationLabel})` })
-                  : t("run.retryCustomer", { destination: value.review.destinationLabel })}</p>
-              </details>
+              <p>{t("run.retryDestination")}: <bdi>{value.computeProvider === "operator"
+                ? takoserverName(value.review.destinationLabel) : value.review.destinationLabel}</bdi></p>
             )}
           </Show>
         </div>
@@ -112,7 +108,7 @@ export default function InitialRetryButton(props: {
           onClick={() => void accept()}
         >
           {t(!visible() ? "run.retryPricingRefresh" : visible()?.kind === "existing" ? "run.retryOpenExisting"
-            : visible()?.computeProvider === "operator" ? "run.retryWithCap" : "run.retryAtDestination")}
+            : "run.retryResume")}
         </Button>
       </Show>
     </div>
