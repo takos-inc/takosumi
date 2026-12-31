@@ -135,6 +135,11 @@ describe("friendlyError for dashboard-raised 4xx errors", () => {
         ),
         "runError.sourceSyncFailed",
       ],
+      [new ControlApiError(409, "source_sync_runner_rejected", "internal"), "runError.runnerRejected"],
+      [new ControlApiError(409, "source_sync_runner_unavailable", "internal"), "runError.runnerHostUnavailable"],
+      [new ControlApiError(409, "source_sync_revision_unavailable", "internal"), "runError.sourceRefNotFound"],
+      [new ControlApiError(409, "customer_execution_consent_expired", "internal"), "runError.revisionReviewExpired"],
+      [new ControlApiError(409, "customer_execution_consent_changed", "internal"), "runError.runnerUnverified"],
       // A plan diagnostic carries its code, not a reason.
       [
         new ControlApiError(409, "slot_limit_reached", "Slot limit reached."),

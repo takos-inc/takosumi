@@ -60,7 +60,7 @@ import {
   type InstallPreparationInput,
   type InstallPreparationStatus,
 } from "./shared.ts";
-import { currentOperatorExecutionReviewFor, revisionComputeProvider } from "./install-plans.ts";
+import { currentOperatorExecutionReviewFor, revisionComputeProvider, sourceSyncFailure } from "./install-plans.ts";
 import {
   customerConsentMatches,
   parseCustomerExecutionConsent,
@@ -153,6 +153,10 @@ async function assertRevisionCustomerConsentForNewWork(
     consent.actorAccountId !== plan.actorSubject || consent.workspaceId !== plan.workspaceId ||
     consent.runnerProfileId !== selection.runnerProfileId || consent.scope !== selection.scope) {
     throw permanent("customer_execution_consent_required", "Confirm the customer cloud cost before updating this app.");
+  }
+  if (plan.options.runnerProfileId !== consent.runnerProfileId ||
+    !plan.expiresAt || !(Date.parse(plan.expiresAt) > Date.now())) {
+    throw permanent("customer_execution_consent_expired", "Review this version again before starting new work.");
   }
   if (!customerConsentMatches({ ...consent, acceptedCustomerComputeCost: true },
     selection.admission, selection.runnerProfileId, undefined)) {
@@ -430,7 +434,13 @@ export async function handleCapsuleRevisionPlans(
       name: capsule.name,
       environment: capsule.environment,
     },
-    options: {},
+    // Pin the app's saved destination, never the actor's current default.
+    // The D1 writer and the isolated execution owner both verify these
+    // fields for each launch. Reconcile and replay cannot renew approval.
+    options: customerPreparationConsent ? { runnerProfileId: customerPreparationConsent.runnerProfileId } : {},
+    ...(customerPreparationConsent
+      ? { expiresAt: new Date(Date.parse(now) + GIT_INSTALL_PREPARATION_WINDOW_MS).toISOString() }
+      : {}),
     revision: {
       targetRef: request.ref,
       base: {
@@ -925,10 +935,7 @@ async function advanceRevisionSource(
     return progressed(plan, { sourceSyncRunId: sync.id });
   }
   if (sync.status === "failed") {
-    return failedPlan(plan, {
-      code: "source_sync_failed",
-      message: "The canonical revision Source sync failed.",
-    });
+    return failedPlan(plan, sourceSyncFailure(sync));
   }
   const snapshot = await sourceSnapshotById(
     operations,

@@ -1160,6 +1160,11 @@ export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan
   } = plan as StoredGitInstallPlan & { readonly sourceCreatedByAttempt?: boolean };
   return {
     ...publicPlan,
+    // A revision's launch deadline and saved destination belong to its
+    // private consent. The public expiry describes pending installs only.
+    ...(plan.operation === "revision" && plan.customerPreparationConsent
+      ? { options: {}, expiresAt: undefined }
+      : {}),
     ...(autoSelectedInterfaceKeys !== undefined
       ? { implicitInterfaceKeys: autoSelectedInterfaceKeys }
       : {}),
@@ -1209,7 +1214,8 @@ export function assertImmutableScope(
       (current.installConfigBaseId !== next.installConfigBaseId ||
         current.installConfigBaseDigest !== next.installConfigBaseDigest)) ||
     (current.operation === "revision" &&
-      (current.sourceId !== next.sourceId ||
+      (current.expiresAt !== next.expiresAt ||
+        current.sourceId !== next.sourceId ||
         current.capsuleId !== next.capsuleId ||
         current.installConfigId !== next.installConfigId ||
         current.installConfigBaseId !== next.installConfigBaseId ||

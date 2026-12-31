@@ -72,6 +72,7 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "runError.sourceBuildFailed": "The app build failed. Check the run details and the app’s build instructions.",
   "runError.runFailed": "The run failed. Please try again.",
   "runError.sourceRefNotFound": "The selected version was not found. Check the version, then try again.",
-  "runError.sourceSyncFailed": "The app's contents couldn't be fetched. Check the link and version, then try again.",
+  "runError.sourceSyncFailed": "Couldn’t fetch the app. Try again in a moment.",
+  "runError.revisionReviewExpired": "The update review expired. Review this version again.",
   "runError.stateGenerationMismatch": "Another change was applied first. Review again before applying.",
 };

@@ -70,6 +70,7 @@ export const jaRunErrors = {
   "runError.sourceBuildFailed": "アプリのビルドに失敗しました。実行の詳細と、アプリのビルド手順を確認してください。",
   "runError.runFailed": "実行に失敗しました。もう一度お試しください。",
   "runError.sourceRefNotFound": "指定されたバージョンが見つかりませんでした。バージョンを確認して、もう一度お試しください。",
-  "runError.sourceSyncFailed": "アプリの内容を取得できませんでした。リンクとバージョンを確認して、もう一度お試しください。",
+  "runError.sourceSyncFailed": "アプリを取得できませんでした。時間をおいてもう一度お試しください。",
+  "runError.revisionReviewExpired": "更新の確認期限が切れました。バージョンをもう一度確認してください。",
   "runError.stateGenerationMismatch": "別の変更が先に適用されました。もう一度内容を確認してから適用してください。",
 } as const;

@@ -1319,7 +1319,7 @@ test("revision SourceSync selects the coordinator plan, never the Source creator
   const planId = "grp_0123456789abcdef";
   const plan = { id: planId, workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     capsuleId: capsule.id, sourceId: source.id,
-    actorSubject: owner, createdBy: owner, operation: "revision", mode: "attempt",
+    actorSubject: owner, createdBy: owner, operation: "revision",
     phase: "syncing_source", requestDigest: "sha256:"+"8".repeat(64),
     source: { url: source.url, ref: source.defaultRef, path: source.defaultPath },
     revision: { targetRef: "main", base: { capsuleStateGeneration: 1,
@@ -1352,8 +1352,19 @@ test("revision SourceSync selects the coordinator plan, never the Source creator
     phase: "source_sync", sourceId: source.id, sourceUrl: source.url,
     sourceRef: "main", sourcePath: source.defaultPath, sourceArchiveRef: archiveRef,
     ownershipEpoch: 1, appManagementEpoch: 0 };
-  const approval = await writeD1CustomerRunnerApproval(f.options,host,invocation,
+  const requestApproval = () => writeD1CustomerRunnerApproval(f.options,host,invocation,
     { runLease: { runId: evidence.runId, leaseToken: "lease_revision" } });
+  for (const invalid of [{ ...plan, options: {} }, { ...plan, expiresAt: undefined },
+    { ...plan, expiresAt: new Date(Date.now()-1).toISOString() }]) {
+    await f.db.prepare("update git_install_plans set record_json=? where id=?")
+      .bind(JSON.stringify(invalid),planId).run();
+    await expect(requestApproval()).rejects.toMatchObject({
+      code: "failed_precondition", details: { reason: "runner_launch_not_admitted" },
+    });
+  }
+  await f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify(plan),planId).run();
+  const approval = await requestApproval();
   expect(approval.spendingApproved).toBe(true);
   expect((await readD1CustomerRunnerApprovedTask(f.options,host)(await stableJsonDigest(invocation)))?.approval.approvalId)
     .toBe(approval.approvalId);

@@ -3224,7 +3224,7 @@ async function advanceSource(
 
 // Only fixed public diagnostics cross this boundary. A Runner rejection
 // does not establish a Git permission problem, even if its text mentions Git.
-function sourceSyncFailure(sync: SourceSyncRun): GitInstallPlanDiagnostic {
+export function sourceSyncFailure(sync: SourceSyncRun): GitInstallPlanDiagnostic {
   const code = sync.errorCode;
   // Older terminal Runs could persist a guest-supplied reason. Only the new
   // fixed control diagnostic pair is eligible for connection/billing guidance.

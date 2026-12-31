@@ -1,6 +1,7 @@
 import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
 import type { RunExecutionControl } from "../../core/domains/deploy-control/runner_contract.ts";
 import type { LaunchApproval } from "../../core/domains/deploy-control/connection_launch.ts";
+import { OpenTofuControllerError } from "../../core/domains/deploy-control/errors.ts";
 import type { StoredGitInstallPlan } from "../../core/domains/install-plans/store.ts";
 import type { GitRevisionPlan } from "../../contract/install-plans.ts";
 import type { PlanRun } from "@takosumi/internal/deploy-control-api";
@@ -30,7 +31,10 @@ type ApprovalRow = { invocation_digest: string; run_id: string; lease_digest: st
   profile_id: string; registration_id: string; consent_digest: string; invocation_json: string;
   approval_id: string; expires_at: number };
 const digest = /^sha256:[a-f0-9]{64}$/u;
-function deny(): never { throw new Error("Customer Runner approval unavailable"); }
+function deny(): never {
+  throw new OpenTofuControllerError("failed_precondition", "Customer Runner approval unavailable",
+    { reason: "runner_launch_not_admitted" });
+}
 function parse<T>(raw: string): T | undefined { try { return JSON.parse(raw) as T; } catch { return; } }
 
 /** The first personal namespace remains canonical even while suspended. */

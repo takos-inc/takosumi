@@ -22,6 +22,7 @@ import type { CapsuleCompatibilityAnalysis } from "../../../../core/domains/sour
 import type { StoredSource } from "../../../../core/domains/deploy-control/store.ts";
 import { stableJsonDigest } from "../../../../core/adapters/source/digest.ts";
 import {
+  assertImmutableScope,
   GIT_INSTALL_PREPARATION_WINDOW_MS,
   GIT_REVISION_PREPARATION_STALL_AFTER_MS,
   InMemoryGitInstallPlanStore,
@@ -283,14 +284,65 @@ test("registered customer revision confirms the saved Runner and live connection
   const accepted = await fixture.request(route, "POST", { ref: "release/v2", customerExecutionConsent: consent },
     { "idempotency-key": "customer-revision" }, WORKSPACE.ownerUserId, "session");
   expect(accepted.status).toBe(201);
-  const id = (await accepted.json()).revisionPlan.id as string;
-  expect((await fixture.planStore.get(id))?.customerPreparationConsent).toMatchObject({
+  const published = (await accepted.json()).revisionPlan;
+  const id = published.id as string;
+  expect(published).not.toHaveProperty("expiresAt");
+  expect(published).not.toHaveProperty("customerPreparationConsent");
+  expect(published.options).toEqual({});
+  const saved = (await fixture.planStore.get(id))!;
+  expect(saved.mode).toBeUndefined();
+  expect(saved.options.runnerProfileId).toBe(profile);
+  expect(Date.parse(saved.expiresAt!)).toBe(Date.parse(saved.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS);
+  expect(saved.customerPreparationConsent).toMatchObject({
     phase: "revision", scope: "workspace", runnerProfileId: profile,
     registrationId: "reg_customer01", connectionRevision: digest,
   });
+  const replay = await fixture.request(route, "POST", { ref: "release/v2", customerExecutionConsent: consent },
+    { "idempotency-key": "customer-revision" }, WORKSPACE.ownerUserId, "session");
+  expect((await replay.json()).revisionPlan.id).toBe(id);
+  expect((await fixture.planStore.get(id))?.expiresAt).toBe(saved.expiresAt);
+  expect(() => assertImmutableScope(saved, {
+    ...saved, expiresAt: new Date(Date.parse(saved.expiresAt!) + 1).toISOString(),
+  })).toThrow("immutable");
   connectionRevision = `sha256:${"b".repeat(64)}` as `sha256:${string}`;
-  await fixture.reconcile(id);
+  const changed = await fixture.reconcile(id);
+  expect((await changed.json()).revisionPlan.diagnostic.code).toBe("customer_execution_consent_changed");
   expect(fixture.counts.sync).toBe(0);
+
+  connectionRevision = digest;
+  const later = await fixture.request(route, "POST", { ref: "release/v2", customerExecutionConsent: consent },
+    { "idempotency-key": "customer-revision-after" }, WORKSPACE.ownerUserId, "session");
+  const next = (await later.json()).revisionPlan;
+  const actualNow = Date.now;
+  try {
+    Date.now = () => Date.parse(next.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS;
+    const expired = await fixture.reconcile(next.id);
+    expect((await expired.json()).revisionPlan.diagnostic.code).toBe("customer_execution_consent_expired");
+    expect(fixture.counts.sync).toBe(0);
+  } finally {
+    Date.now = actualNow;
+  }
+});
+
+test("revision failure distinguishes a rejected launch, an unresolved ref and an untrusted reason", async () => {
+  for (const [errorCode, expected] of [
+    ["runner_rejected", "source_sync_runner_rejected"],
+    ["source_ref_not_found", "source_sync_revision_unavailable"],
+    ["runner_payment_method_required", "source_sync_failed"],
+    ["unrecognized", "source_sync_failed"],
+  ]) {
+    const f = revisionFixture();
+    const created = await f.request("/api/v1/capsules/cap_revision/revision-plans", "POST",
+      { ref: "release/v2" }, { "idempotency-key": "revision-sync-diagnostic" });
+    const id = (await created.json()).revisionPlan.id;
+    const syncId = (await (await f.reconcile(id)).json()).revisionPlan.sourceSyncRunId;
+    Object.assign(f.sourceSyncRun(syncId)!, { status: "failed", errorCode, error: "untrusted provider detail" });
+    const failed = (await (await f.reconcile(id)).json()).revisionPlan;
+    expect(failed.phase).toBe("failed");
+    expect(failed.diagnostic.code).toBe(expected);
+    expect(JSON.stringify(failed)).not.toContain("untrusted provider detail");
+    expect(f.counts).toEqual({ sync: 1, compatibility: 0, plan: 0 });
+  }
 });
 
 test("revision Source sync carries the app's pinned execution profile", async () => {

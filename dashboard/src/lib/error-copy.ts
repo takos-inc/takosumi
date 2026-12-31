@@ -107,6 +107,11 @@ const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {
   // status, which friendlyError would otherwise pass straight to the screen.
   source_sync_required: "controlError.sourceSyncPending",
   source_sync_failed: "runError.sourceSyncFailed",
+  source_sync_runner_rejected: "runError.runnerRejected",
+  source_sync_runner_unavailable: "runError.runnerHostUnavailable",
+  source_sync_revision_unavailable: "runError.sourceRefNotFound",
+  customer_execution_consent_changed: "runError.runnerUnverified",
+  customer_execution_consent_expired: "runError.revisionReviewExpired",
   install_plan_failed: "controlError.planFailed",
   revision_plan_failed: "controlError.planFailed",
   run_quota_concurrency_exceeded: "controlError.runQuotaConcurrency",
