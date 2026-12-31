@@ -140,7 +140,7 @@ and the current authority under the store's normal concurrency controls.
 A pending reservation excludes competing manual Apply requests.
 
 For an operator-funded first install, the selected Host may offer one explicit
-combined execution consent. It covers two separate, metered work sessions:
+combined execution review. It covers two separate, metered work sessions:
 Source preparation up to $0.10 and Plan plus Apply up to $0.10, for a total
 maximum of $0.20. The Host verifies both current offers under the same payer,
 connection, image, price and organization before Takosumi saves a private
@@ -152,9 +152,16 @@ Apply approval remain separate; this consent never authorizes automatic Apply
 or any update, restore or destroy operation. Host reservations and settlement
 remain separate for the two work sessions.
 
+The person accepts Takoserver's execution price, hosting prices and monthly
+limit in the Takoserver contract, not on Takosumi's app screens. The dashboard
+names the destination and echoes the current review for an action the person
+requested. That echo proves the contract, destination and remaining limit are
+still current, and the Host keeps enforcing the caps. A changed review is
+never resubmitted automatically; the person must act again.
+
 A separately reviewed Store release may also offer a first install that
-creates resources. The user sees the execution cap, hosting cost and any
-installer-only MCP permission together. The Host fixes the Git commit,
+creates resources. The user sees the destination and any installer-only MCP
+permission together. The Host fixes the Git commit,
 module, deployment connection, allowed providers, resource types and
 maximum additions. The actual Plan must match that scope and have no
 modifications, replacements or deletions. Any separate required approval

@@ -4,27 +4,26 @@ Open an app you added from the dashboard. The same page contains **Version**, **
 **History**, and **Uninstall** for the owner.
 
 For manual changes, review the plan before you press **Allow and update** or **Allow and apply**.
-Check which resources will be created, changed, or deleted and who pays for them.
+Check which resources will be created, changed, or deleted.
 
-Preparing a version and creating a plan can also cost money. The execution destination is
-configured separately from the cloud where the app runs. Check the destination and price before
-starting. Your cloud provider bills you for work on your own connection. Takoserver shows its
-execution rate and limit when it provides the compute. If the quote is unavailable, use
-**Recheck destination and costs**. This refreshes the quote without starting work. Reopening
-the page or cancelling a confirmation leaves the change unapproved.
+Takosumi prepares changes on the execution destination you connected. It is configured separately
+from the cloud where the app runs. Takosumi itself is free. The provider of each connected
+destination sets its own prices. For Takoserver, you see the unit prices and accept them with your
+monthly limit when you make the contract. App screens show the destination, not a price. If the
+destination cannot be checked, use **Recheck destination**. This starts no work. Reopening the page
+or cancelling a confirmation leaves the change unapproved.
 
 ## Update to a new version
 
 Open **Version**. For supported public Git sources installed from a commit or stable
-release tag, Takosumi checks stable release tags without starting paid work. A tag
+release tag, Takosumi checks stable release tags without starting any work. A tag
 must still point to the installed commit before it can be used for a comparison. If you are up to date, **Check again**
-refreshes the result for free. When an update is available, compare the versions and
-the execution cost, then press **Prepare update**. If the tag moves, Takosumi shows the
+refreshes the result. When an update is available, compare the versions,
+then press **Prepare update**. If the tag moves, Takosumi shows the
 changed target and waits for a new request. The version check never approves a different commit.
 
-On other installations, a button that mentions both checking and preparing can start
-paid work at the rates shown. Review the proposed changes and press **Allow and update**
-to apply them.
+On other installations, **Check for updates** or **Review changes** prepares the changes on the
+execution destination. Review them and press **Allow and update** to apply them.
 
 Changes with deletes or replacements have an extra confirmation checkbox. Plans that need
 approval also require **Approve this change**. A plan held by approval, policy, or billing
@@ -45,7 +44,7 @@ press **Allow and apply**.
 
 ### Update automatically
 
-A pinned commit or an execution destination that requires per-run cost approval needs manual
+A pinned commit, or an app that runs on Takoserver or your own cloud connection, needs manual
 updates. You can still turn off a setting you enabled earlier. For eligible sources and
 destinations, open **Version** and turn on **Update automatically when a newer version is found**
 in **Automatic updates**. Takosumi creates one update plan for each new commit it detects.
@@ -95,8 +94,8 @@ are shown. Uninstall removes the resources this app created in the cloud and can
 data inside them.
 
 - Save any data you need before removing an app immediately. Immediate removal does not export data.
-  Choose **Uninstall** and check the app name, execution destination and applicable cost in the
-  confirmation. Confirm once to start removal. If the destination, price or app state has changed,
+  Choose **Uninstall** and check the app name and execution destination in the
+  confirmation. Confirm once to start removal. If the destination or app state has changed,
   check the new details before trying again.
 - If **Schedule removal** is available, you can confirm a later removal instead. The OSS
   default is 7 days. The people who run Takosumi can change it. The app and data stay and billing
