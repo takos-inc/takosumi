@@ -507,16 +507,26 @@ test("cold D1 verification reads the v82 index catalog within a single scan budg
   const f = await fixture();
   try {
     await ensureD1OpenTofuLedgerSchema(f.db, { throughMigrationVersion: 82 });
-    const statements: string[] = [];
+    const statements: { sql: string; params: readonly unknown[] }[] = [];
     await verifyD1OpenTofuLedgerSchemaPredeployed({
       batch: rejectBatch,
       prepare(sql) {
-        if (sql.includes("as structures_json")) statements.push(sql);
-        return f.db.prepare(sql);
+        const prepared = f.db.prepare(sql);
+        if (!sql.includes("as structures_json")) return prepared;
+        const entry = { sql, params: [] as readonly unknown[] };
+        statements.push(entry);
+        return {
+          ...prepared,
+          bind(...params) {
+            entry.params = params;
+            return prepared.bind(...params);
+          },
+        };
       },
     });
     expect(statements).toHaveLength(1);
-    const result = await f.native.prepare(statements[0]!).all();
+    const { sql, params } = statements[0]!;
+    const result = await f.native.prepare(sql).bind(...params).all();
     const reads = (result.meta as { rows_read?: number }).rows_read;
     // Covers the catalog plus column, key and foreign-key metadata. The
     // previous per-index lookup read more than 12,000 rows on this schema.
