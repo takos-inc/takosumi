@@ -239,8 +239,19 @@ hosts actually required; redirects cannot add hosts. The set is configured on
 the Host, never inferred from repository content. Each task resolves every host
 to public IPs before allocating Docker resources, then uses one isolated SNI
 gateway pinned to those answers. Local, IP-literal and internal names are
-refused. The old single `--egress-host` form remains supported. The optional
-local HAProxy syntax proof sets `TAKOSUMI_EGRESS_GATEWAY_PROOF_IMAGE` to an
+refused. The old single `--egress-host` form remains supported.
+
+The task Host mounts a private 512 MiB executable provider cache at
+`/run/takosumi-provider-cache` only for a task with an issued egress network.
+The standard image runs as `bun` (UID and GID 1000). A custom image using this
+cache needs the same identity. OpenTofu verifies the selected packages and
+links them into the working directory. The checkout under `/tmp` stays on a
+separate non-executable mount. No cache is shared between tasks or mounted
+from the host. Both mounts count against the task's 1 GiB memory limit.
+An executable Provider is untrusted code. Keep the approved image and
+connections, network limits and per-run authorizations in force.
+
+The optional local HAProxy syntax proof sets `TAKOSUMI_EGRESS_GATEWAY_PROOF_IMAGE` to an
 already-present digest when running `docker-runner-egress_test.ts`. The separate
 `tests/runner/prove-docker-multihost-egress.ts` performs real HTTPS HEAD and
 unapproved-SNI checks only when supplied explicit public hosts and both local

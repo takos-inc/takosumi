@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
+import { createDockerIsolatedTask } from "../../../../deploy/node-postgres/src/docker-isolated-task.ts";
 import { closeRunnerEgress, initializeEgress, openRunnerEgress, runnerEgressHostnames, runnerNetworkArgs } from "../../../../deploy/node-postgres/src/docker-runner-egress.ts";
 
 const invocation = "sha256:" + "1".repeat(64);
@@ -108,9 +109,36 @@ test("finite Git, Registry and download hosts share one pinned SNI gateway", asy
       async name => { observed.push(name); return [name === "github.com" ? "1.1.1.1" :
         name === "registry.opentofu.org" ? "8.8.8.8" : "9.9.9.9"]; });
     expect(observed.sort()).toEqual([...policy.hostnames].sort());
-    expect(runnerNetworkArgs(network,invocation)).toEqual(["--network",inside,"--dns","127.0.0.1",
-      "--add-host","github.com:172.25.0.2","--add-host","registry.opentofu.org:172.25.0.2",
-      "--add-host","releases.hashicorp.com:172.25.0.2"]);
+    const image = "sha256:" + "6".repeat(64);
+    const taskId = "7".repeat(64);
+    const name = "takosumi-task-" + invocation.slice(7);
+    const taskCalls: string[][] = [];
+    let state = "created";
+    const execute = async (args: string[]) => {
+      taskCalls.push(args);
+      if (args[1] === "inspect") return [taskId, "/" + name, image, invocation, state].join("|");
+      if (args[1] === "start") state = "running";
+      return taskId;
+    };
+    await expect(createDockerIsolatedTask(image, invocation, execute, undefined, { ...network }))
+      .rejects.toThrow("Runner egress unavailable");
+    expect(taskCalls).toHaveLength(0);
+    const task = await createDockerIsolatedTask(image, invocation, execute, undefined, network);
+    expect(taskCalls[0]).toEqual([
+      "container", "create", "--pull=never", "--name", name,
+      "--label", "takosumi.runner.invocation=" + invocation,
+      "--network", inside, "--dns", "127.0.0.1",
+      "--add-host", "github.com:172.25.0.2", "--add-host", "registry.opentofu.org:172.25.0.2",
+      "--add-host", "releases.hashicorp.com:172.25.0.2",
+      "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--user", "bun",
+      "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=512m",
+      "--tmpfs", "/run/takosumi-provider-cache:rw,exec,nosuid,nodev,size=512m,mode=0700,uid=1000,gid=1000",
+      "--env", "TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR=/run/takosumi-provider-cache",
+      "--memory", "1g", "--cpus", "1", "--pids-limit", "128", "--env", "HOME=/tmp", image,
+    ]);
+    await task.retire();
+    expect(() => runnerNetworkArgs(network, invocation)).toThrow();
+    expect(taskCalls.at(-1)).toEqual(["container", "rm", "--force", taskId]);
     const config = commands.find(args => args[0] === "container" && args[1] === "create")!.at(-1)!;
     for (const name of policy.hostnames) expect(config).toContain(`req.ssl_sni -i ${name}`);
     expect(config).toContain("tcp-request content reject");

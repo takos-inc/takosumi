@@ -76,10 +76,18 @@ export async function createDockerIsolatedTask(
   network?: RunnerNetwork,
 ) {
   const { name, run, inspect, retire: remove } = taskDocker(imageDigest, invocationDigest, command);
+  const networkArgs = runnerNetworkArgs(network, invocationDigest);
+  // Only an owner-issued egress task can install from a registry. OpenTofu
+  // links its checked packages from this per-container cache. Keep the
+  // checkout, temporary files and ordinary offline jobs non-executable.
+  const providerArgs = network ? [
+    "--tmpfs", "/run/takosumi-provider-cache:rw,exec,nosuid,nodev,size=512m,mode=0700,uid=1000,gid=1000",
+    "--env", "TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR=/run/takosumi-provider-cache",
+  ] : [];
   const id = await run(["create", "--pull=never", "--name", name,
-    "--label", label + "=" + invocationDigest, ...runnerNetworkArgs(network, invocationDigest), "--cap-drop", "ALL",
+    "--label", label + "=" + invocationDigest, ...networkArgs, "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges", "--read-only", "--user", "bun",
-    "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--cpus", "1",
+    "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=512m", ...providerArgs, "--memory", "1g", "--cpus", "1",
     "--pids-limit", "128", "--env", "HOME=/tmp", imageDigest]);
   if (typeof id !== "string" || !idPattern.test(id)) throw new Error("Invalid Docker task ID");
 
