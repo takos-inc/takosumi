@@ -953,6 +953,7 @@ export function registerStoreReturnCases(mode: string): void {
         await storeFixture(page, origin);
         const id = "gip_000000000000000f";
         const key = portableActivityKey(scenario === "other workspace" ? "ws_beta" : "ws_alpha");
+        const finished = completedPlanReads(page, id);
         await page.addInitScript(({ key, id, store }) => {
           localStorage.setItem("tg_lang", "en");
           localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
@@ -989,6 +990,12 @@ export function registerStoreReturnCases(mode: string): void {
           await expect(authorized).toHaveAttribute("href", "/new?installPlan=" + id);
           expect(planReads).toBe(1);
         } else {
+          // A listing can be visible before the lazy status reader has even
+          // started. Check the denial after the scoped response was consumed.
+          if (scenario !== "other workspace") {
+            await expect.poll(finished).toBe(1);
+            await expect.poll(() => page.evaluate((scopeKey) => localStorage.getItem(scopeKey), key)).toBeNull();
+          }
           await expect(authorized).toHaveCount(0);
           await expect(card.locator(".tcs-card-open")).toHaveAccessibleName("Needle alpha app 01");
           expect(planReads).toBe(scenario === "other workspace" ? 0 : 1);
