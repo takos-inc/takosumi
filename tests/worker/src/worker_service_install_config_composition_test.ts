@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
+import { createCloudflareD1OpenTofuControlStore } from "../../../worker/src/d1_opentofu_store.ts";
 import { createWorkerServiceApp } from "../../../worker/src/worker_service.ts";
+import { seedCapsuleModel } from "../../helpers/deploy-control/model_fixture.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 
 function baseEnv(
@@ -276,4 +278,18 @@ test("an explicit host origin port still wins over the composed one", async () =
     },
   );
   expect(created).toBeDefined();
+});
+
+test("worker service holds an update that could lock out Takosumi accounts", async () => {
+  const env = baseEnv();
+  const { operations } = await createWorkerServiceApp(env, "takosumi-api", { operatorInstallConfigs: [] });
+  const store = createCloudflareD1OpenTofuControlStore(env.TAKOSUMI_CONTROL_DB);
+  const seeded = await seedCapsuleModel(store, {
+    sourceUrl: "https://github.com/takos-inc/yurumeet",
+    installConfig: { variableMapping: { takosumi_accounts_issuer_url: "https://issuer.example.test" } },
+  });
+  const held = () => operations.isCapsuleUpdateHeld!(seeded.capsule.id, "d".repeat(40));
+  expect(await held()).toBe(false);
+  await store.putCapsule({ ...seeded.capsule, currentStateVersionId: "sv_unproven", currentStateGeneration: 1 });
+  expect(await held()).toBe(true);
 });

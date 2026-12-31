@@ -317,6 +317,28 @@ test("composed app forwards one explicit OpenTofu store and operator config set"
   );
 });
 
+test("composed app holds an update that could lock out Takosumi accounts", async () => {
+  const opentofuControlStore = new InMemoryOpenTofuControlStore();
+  const seeded = await seedCapsuleModel(opentofuControlStore, {
+    sourceUrl: "https://github.com/takos-inc/yurucommu",
+    installConfig: { variableMapping: { takosumi_accounts_issuer_url: "https://issuer.example.test" } },
+  });
+  const { buildComposedApp } =
+    await import("../../../../deploy/node-postgres/src/composed-app.ts");
+  const { operations } = await buildComposedApp({
+    config: testConfig(),
+    store: new PostgresAccountsStore(stubQueryClient()),
+    accountsHandler: accountsHandlerSpy().handler,
+    opentofuControlStore,
+  });
+  const held = () => operations.isCapsuleUpdateHeld!(seeded.capsule.id, "d".repeat(40));
+  assert.equal(await held(), false);
+  await opentofuControlStore.putCapsule({
+    ...seeded.capsule, currentStateVersionId: "sv_unproven", currentStateGeneration: 1,
+  });
+  assert.equal(await held(), true);
+});
+
 test("Bun composition forwards one shared coordinator to ordered Capsule abandonment", async () => {
   const inner = new InMemoryCapsuleCoordination();
   const acquiredScopes: string[] = [];

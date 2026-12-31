@@ -143,8 +143,10 @@ test("only a structured failed same-app source revision can open the input conte
     expect(reAdoptionRevisionFromError(new ControlApiError(409, "revision_protected_input_required", "fixture", malformed),
       "capsule_a", "source_a")).toBeUndefined();
   }
-  expect(reAdoptionRevisionFromError(new ControlApiError(409, "revision_protected_input_changed", "fixture", protectedInputs),
-    "capsule_a", "source_a")).toBeUndefined();
+  for (const code of ["revision_protected_input_changed", "capsule_update_held"]) {
+    expect(reAdoptionRevisionFromError(new ControlApiError(409, code, "fixture", protectedInputs),
+      "capsule_a", "source_a")).toBeUndefined();
+  }
 });
 
 test("an up-to-date notice opens target inputs only with retained compatibility evidence", () => {

@@ -317,6 +317,7 @@ import type {
   CapsuleModuleVariableMaterialization,
   CapsuleModuleVariableMaterializer,
 } from "../module_variable_materializer.ts";
+import { assertCapsuleVersionChangeNotHeld, type CapsuleUpdateHold } from "../capsule_update_hold.ts";
 import {
   createCapsuleInterfaceMaterializationIntent,
   pinCapsuleInterfaceBlueprints,
@@ -2170,6 +2171,7 @@ export interface RunEngineDependencies {
   readonly privateRunFileGrantNow?: () => number;
   readonly privateRunFileRefreshIntervalMs?: number;
   readonly moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  readonly capsuleUpdateHold?: CapsuleUpdateHold;
   readonly runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   readonly runtimeInputMaterializer?: RuntimeInputMaterializer;
   readonly moduleSecretMaterial?: ModuleSecretMaterial;
@@ -2232,6 +2234,7 @@ export class RunEngine {
   readonly #privateRunFileGrantNow: () => number;
   readonly #privateRunFileRefreshIntervalMs: number;
   readonly #moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  readonly #capsuleUpdateHold?: CapsuleUpdateHold;
   readonly #runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   readonly #runtimeInputMaterializer?: RuntimeInputMaterializer;
   readonly #moduleSecretMaterial?: ModuleSecretMaterial;
@@ -2308,6 +2311,7 @@ export class RunEngine {
     }
     this.#privateRunFileRefreshIntervalMs = privateRefreshIntervalMs;
     this.#moduleVariableMaterializer = deps.moduleVariableMaterializer;
+    this.#capsuleUpdateHold = deps.capsuleUpdateHold;
     this.#runtimeSecretFileMaterializer = deps.runtimeSecretFileMaterializer;
     this.#runtimeInputMaterializer = deps.runtimeInputMaterializer;
     this.#sourceLifecycle = deps.sourceLifecycle;
@@ -3851,6 +3855,12 @@ export class RunEngine {
         explicitSnapshotId: internal.sourceSnapshotId,
         readoptedSnapshotId: pendingReAdoption?.sourceSnapshotId,
       });
+    // Going back to a state this app already had is recovery, not an update.
+    if (!destroy && !internal.driftCheck && internal.origin?.kind !== "rollback") {
+      await assertCapsuleVersionChangeNotHeld(this.#store, this.#capsuleUpdateHold, {
+        capsule, installConfig, sourceUrl: snapshot.url, targetCommit: snapshot.resolvedCommit,
+      });
+    }
     // The Capsule's current state generation drives the dispatch
     // restore/persist arithmetic. No prior StateVersion -> generation 0.
     const latestState = await planCreationStage(
@@ -5603,6 +5613,15 @@ export class RunEngine {
           "Review the saved repository settings against their exact SourceSnapshot before applying.",
           { reason: "re_adoption_target_changed" },
         );
+      }
+      // A Plan reviewed before the hold existed must not carry the change.
+      const target = config && planRun.sourceSnapshotId
+        ? await this.#store.getSourceSnapshot(planRun.sourceSnapshotId) : undefined;
+      if (config && target) {
+        await assertCapsuleVersionChangeNotHeld(this.#store, this.#capsuleUpdateHold, {
+          capsule: plannedCapsule, installConfig: config,
+          sourceUrl: target.url, targetCommit: target.resolvedCommit,
+        });
       }
     }
     // Preserve the authority validated against this Plan through all later

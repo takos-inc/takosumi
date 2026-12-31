@@ -189,6 +189,7 @@ import { SourceLifecycleService } from "./source_lifecycle.ts";
 import type {
   CapsuleModuleVariableMaterializer,
 } from "./module_variable_materializer.ts";
+import { isCapsuleVersionChangeHeld, type CapsuleUpdateHold } from "./capsule_update_hold.ts";
 import { ConnectionManagement } from "./connection_management.ts";
 import { CapsuleQuery } from "./capsule_query.ts";
 import { getCurrentResourceInventory } from "./current_resource_inventory.ts";
@@ -463,6 +464,8 @@ export interface OpenTofuControllerDependencies {
    * It is not a provider extension and receives no credential bundle.
    */
   readonly moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  /** Private host decision on version changes that need a step from the app's operator. */
+  readonly capsuleUpdateHold?: CapsuleUpdateHold;
   /** Private control-plane authority for Capsule-stable runner secret files. */
   readonly runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   /**
@@ -552,6 +555,7 @@ export interface CreateCapsulePlanRequest {
 export class OpenTofuController {
   readonly #appOwnership: OpenTofuControllerDependencies["appOwnership"];
   readonly #store: OpenTofuControlStore;
+  readonly #capsuleUpdateHold?: CapsuleUpdateHold;
   readonly #runner?: OpenTofuRunner;
   readonly #runnerExecutors: OpenTofuRunnerExecutorRegistry;
   readonly #vault?: ConnectionVault;
@@ -599,6 +603,7 @@ export class OpenTofuController {
 
   constructor(dependencies: OpenTofuControllerDependencies = {}) {
     this.#store = dependencies.store ?? new InMemoryOpenTofuControlStore();
+    this.#capsuleUpdateHold = dependencies.capsuleUpdateHold;
     const appOwnership = dependencies.appOwnership ??
       (this.#store instanceof InMemoryOpenTofuControlStore
         ? new InMemoryAppOwnershipStore(this.#store)
@@ -930,6 +935,7 @@ export class OpenTofuController {
       ...(dependencies.privateRunFileRefreshIntervalMs !== undefined
         ? { privateRunFileRefreshIntervalMs: dependencies.privateRunFileRefreshIntervalMs }
         : {}),
+      ...(dependencies.capsuleUpdateHold ? { capsuleUpdateHold: dependencies.capsuleUpdateHold } : {}),
       ...(dependencies.moduleVariableMaterializer
         ? {
             moduleVariableMaterializer:
@@ -1402,6 +1408,18 @@ export class OpenTofuController {
           resolvedCommit: snapshot.resolvedCommit,
         }
       : undefined;
+  }
+
+  /** Read-only: whether planning this commit for the app would be refused. */
+  async isCapsuleUpdateHeld(id: string, targetCommit: string): Promise<boolean> {
+    if (!this.#capsuleUpdateHold) return false;
+    const capsule = await this.#store.getCapsule(id);
+    const [source, installConfig] = capsule ? await Promise.all([
+      this.#store.getSource(capsule.sourceId), this.#store.getInstallConfig(capsule.installConfigId),
+    ]) : [];
+    if (!capsule || !source || !installConfig) return false;
+    return await isCapsuleVersionChangeHeld(this.#store, this.#capsuleUpdateHold,
+      { capsule, installConfig, sourceUrl: source.url, targetCommit });
   }
 
   readPendingRepositoryReAdoptionReceipt(...args: Parameters<RunEngine["readPendingRepositoryReAdoptionReceipt"]>) {

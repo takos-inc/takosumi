@@ -1215,6 +1215,34 @@ test.each(["required", "unsafe", "optional"] as const)(
   },
 );
 
+test("a held version is refused before any preparation, and a held tag before compatibility work", async () => {
+  const fixture = revisionFixture({ updateHeld: true });
+  const exact = await fixture.request(
+    "/api/v1/capsules/cap_revision/revision-plans", "POST", { ref: "2".repeat(40) },
+    { "idempotency-key": "held-exact-commit" },
+  );
+  expect(exact.status).toBe(409);
+  expect(JSON.stringify(await exact.json())).toContain("capsule_update_held");
+  expect(fixture.counts).toEqual({ sync: 0, compatibility: 0, plan: 0 });
+
+  // The commit behind a tag is only known after its Source sync.
+  const created = await fixture.request(
+    "/api/v1/capsules/cap_revision/revision-plans", "POST", { ref: "release/v2" },
+    { "idempotency-key": "held-release-tag" },
+  );
+  expect(created.status).toBe(201);
+  const id = (await created.json()).revisionPlan.id;
+  await fixture.reconcile(id);
+  fixture.succeedSourceSync();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const settled = await (await fixture.reconcile(id)).json();
+    expect(settled).toMatchObject({ nextAction: "none",
+      revisionPlan: { phase: "failed", diagnostic: { code: "capsule_update_held" } } });
+    expect(settled.revisionPlan.sourceSnapshotId).toBeUndefined();
+  }
+  expect(fixture.counts).toEqual({ sync: 1, compatibility: 0, plan: 0 });
+});
+
 test("a revision to the exact applied commit is already current; the same commit under another ref is planned", async () => {
   const commit = "1".repeat(40);
   const pinned = revisionFixture({ adoptedRef: commit });
@@ -1537,6 +1565,7 @@ function revisionFixture(
     readonly adoptedRef?: string;
     readonly adoptedApplyStatus?: Run["status"];
     readonly sourceSyncError?: () => unknown;
+    readonly updateHeld?: boolean;
   } = {},
 ) {
   const managementStore = new InMemoryOpenTofuControlStore();
@@ -1851,6 +1880,7 @@ function revisionFixture(
       getCapsuleExecutionAuthorityEpoch: async () => 1,
       listCapsulesPage: async () => ({ items: [capsule] }),
     },
+    isCapsuleUpdateHeld: async () => options.updateHeld === true,
     getCapsuleAdoptedSourceRevision: async (capsuleId: string) => {
       if (capsuleId !== capsule.id) {
         throw new OpenTofuControllerError("not_found", "missing");

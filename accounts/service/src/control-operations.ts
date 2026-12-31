@@ -832,6 +832,8 @@ export interface ControlPlaneOperations {
   getCapsuleAdoptedSourceRevision(
     capsuleId: string,
   ): Promise<CapsuleAdoptedSourceRevision | undefined>;
+  /** Whether the host refuses to update the app to this commit. */
+  isCapsuleUpdateHeld?(capsuleId: string, targetCommit: string): Promise<boolean>;
   readDestroyedCapsuleReinstallSource?(
     capsule: Capsule,
   ): Promise<CapsuleAppVersion["reinstall"]>;

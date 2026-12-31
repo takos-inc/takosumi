@@ -7425,6 +7425,32 @@ test("re-adoption guard becomes stale when an exact recovery row drifts", async 
   ).toBe(0);
 });
 
+test("settings are not saved for a version the host holds", async () => {
+  const fixture = await reAdoptionRouteFixture("held-version");
+  const authorityGuard = await readReAdoptionGuard(fixture);
+  const asked: string[] = [];
+  const refused = await controlJson<unknown>(
+    {
+      operations: { ...fixture.operations, isCapsuleUpdateHeld: async (_id: string, commit: string) => {
+        asked.push(commit);
+        return true;
+      } },
+      store: fixture.accountStore,
+      cookie: fixture.cookie,
+      method: "POST",
+      path: `/api/v1/capsules/${fixture.seeded.capsule.id}/install-config-re-adoptions`,
+      headers: { "idempotency-key": "held-version" },
+      body: reAdoptionBody(fixture, authorityGuard),
+    },
+    409,
+  );
+  expect(JSON.stringify(refused)).toContain("capsule_update_held");
+  expect(asked).toEqual([fixture.seeded.snapshot.resolvedCommit]);
+  expect((await fixture.deployStore.getCapsule(fixture.seeded.capsule.id))?.installConfigId)
+    .toBe(fixture.seeded.capsule.installConfigId);
+  expect(await readReAdoptionGuard(fixture)).toBe(authorityGuard);
+});
+
 test("re-adoption uses only the public guard, preserves Takos origin, and does not use the OIDC clock as config authority", async () => {
   const fixture = await reAdoptionRouteFixture("route");
   const previousOidcGrantUpdatedAt =

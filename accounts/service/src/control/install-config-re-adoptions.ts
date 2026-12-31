@@ -18,6 +18,9 @@ import {
   containsSecretLikeString,
   isSecretKey,
 } from "../../../../contract/redaction.ts";
+import {
+  CAPSULE_UPDATE_HELD_MESSAGE, CAPSULE_UPDATE_HELD_REASON,
+} from "../../../../core/domains/deploy-control/capsule_update_hold.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
 import {
   providerBindingSetAuthorityDigest,
@@ -373,6 +376,11 @@ export async function handleCapsuleInstallConfigReAdoption(
       409,
       ctx.request,
     );
+  }
+  // Saved settings pin their version. Never save them for a held one.
+  if (await ctx.operations.isCapsuleUpdateHeld?.(current.id, sourceSnapshot.resolvedCommit)) {
+    return errorJson("failed_precondition", CAPSULE_UPDATE_HELD_MESSAGE, 409, ctx.request, {},
+      { reason: CAPSULE_UPDATE_HELD_REASON });
   }
   // A re-adoption may use the generic host InstallConfig or an operator-
   // explicitly supplied generic shared config. Legacy Store deployment

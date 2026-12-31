@@ -46,6 +46,9 @@ import {
   publicGitInstallPlan,
   type StoredGitInstallPlan,
 } from "../../../../core/domains/install-plans/store.ts";
+import {
+  CAPSULE_UPDATE_HELD_MESSAGE, CAPSULE_UPDATE_HELD_REASON,
+} from "../../../../core/domains/deploy-control/capsule_update_hold.ts";
 import type { InstallPlanCompatibilityCheckRequest } from "../../../../core/domains/sources/mod.ts";
 import type { ControlPlaneOperations } from "../control-operations.ts";
 import {
@@ -311,6 +314,12 @@ export async function handleCapsuleRevisionPlans(
       409,
       ctx.request,
     );
+  }
+  // Answer an exact commit before asking for a cost review or preparing it.
+  if (IMMUTABLE_COMMIT.test(request.ref) &&
+    await ctx.operations.isCapsuleUpdateHeld?.(capsule.id, request.ref)) {
+    return errorJson("failed_precondition", CAPSULE_UPDATE_HELD_MESSAGE, 409, ctx.request, {},
+      { reason: CAPSULE_UPDATE_HELD_REASON });
   }
   // Repository install UX pins its reviewed snapshot until the first Apply.
   // The canonical Plan controller rejects a different pin during that time.
@@ -797,6 +806,8 @@ function permanentRevisionControllerOutcome(
         message:
           "The initial install review pins a different SourceSnapshot. Apply that Plan before revising.",
       };
+    case CAPSULE_UPDATE_HELD_REASON:
+      return { code: CAPSULE_UPDATE_HELD_REASON, message: CAPSULE_UPDATE_HELD_MESSAGE };
     case "re_adoption_target_changed":
       return {
         code: "re_adoption_target_changed",
@@ -943,6 +954,10 @@ async function advanceRevisionSource(
     sync.snapshotId!,
   );
   assertRevisionSnapshotMatches(snapshot, plan, sync);
+  // A held version stops here, before any compatibility work.
+  if (await operations.isCapsuleUpdateHeld?.(plan.capsuleId, snapshot.resolvedCommit)) {
+    throw permanent(CAPSULE_UPDATE_HELD_REASON, CAPSULE_UPDATE_HELD_MESSAGE);
+  }
   // A branch or tag that still resolves to the applied commit has nothing
   // newer. A different ref to the same commit is a lane change and is
   // planned like any other version.

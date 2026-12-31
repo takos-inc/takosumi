@@ -86,6 +86,7 @@ import type {
   AccountsOidcModuleVariableAccountsLedger,
   AccountsOidcModuleVariableControlLedger,
 } from "../../../deploy/platform/accounts_oidc_module_variable_materializer.ts";
+import { createSignInIssuerUpdateHold } from "../../../deploy/platform/sign_in_issuer_update_hold.ts";
 
 export interface ModuleVariableMaterializerFactoryInput {
   readonly control: AccountsOidcModuleVariableControlLedger;
@@ -364,6 +365,7 @@ export async function buildComposedApp(
             deferredRuntimeInputOidcClientSource.client,
         }
       : {}),
+    capsuleUpdateHold: createSignInIssuerUpdateHold({ accounts: input.store }),
     ...(deferredModuleVariableMaterializer
       ? { moduleVariableMaterializer: deferredModuleVariableMaterializer.client }
       : {}),

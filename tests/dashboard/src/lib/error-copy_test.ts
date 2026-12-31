@@ -169,6 +169,19 @@ describe("friendlyError for a version change refused while another is prepared",
   });
 });
 
+test("a held update is explained the same way as an error reason and as a revision diagnostic", () => {
+  const message = "This version change is on hold.";
+  for (const error of [
+    new ControlApiError(409, "failed_precondition", message, {
+      error: { code: "failed_precondition", message, details: { reason: "capsule_update_held" } },
+    }),
+    new ControlApiError(409, "capsule_update_held", message),
+  ]) {
+    expect(friendlyError(error, (k) => ja[k]).message).toBe(ja["controlError.updateHeld"]);
+    expect(friendlyError(error, (k) => en[k]).message).toBe(en["controlError.updateHeld"]);
+  }
+});
+
 describe("friendlyError for a Plan blocked by retired app links", () => {
   test("dependency_retired explains the migration and operator cleanup in both locales", () => {
     const error = new ControlApiError(

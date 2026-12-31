@@ -25,7 +25,7 @@ export function reAdoptionRevisionFromError(cause: unknown, capsuleId: string, s
     return cause.status === 409 && plan.phase === "failed" &&
       plan.diagnostic?.code === "revision_protected_input_required" && body.nextAction === "none" ? plan.id : undefined;
   }
-  if (cause.code === "revision_protected_input_changed") return undefined;
+  if (cause.code === "revision_protected_input_changed" || cause.code === "capsule_update_held") return undefined;
   return plan.phase === "failed" || (cause.code === "re_adoption_target_changed" && body.nextAction === "review_run")
     ? plan.id : undefined;
 }

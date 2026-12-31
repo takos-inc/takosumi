@@ -219,6 +219,7 @@ import type { ControlIdentityAuthorityReader, ControlIdentityReconciliationPort 
 import { IdentityReconciliationService } from "./domains/identity-reconciliation/mod.ts";
 import { InMemoryInterfaceBindingStore } from "./domains/interfaces/stores.ts";
 import { identityReconciliationSharesPrincipalDatabase } from "./domains/identity-reconciliation/storage-identity.ts";
+import type { CapsuleUpdateHold } from "./domains/deploy-control/capsule_update_hold.ts";
 import type { CapsuleModuleVariableMaterializer } from "./domains/deploy-control/module_variable_materializer.ts";
 import {
   createRuntimeSecretFileMaterializer,
@@ -489,6 +490,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly opentofuControlStore?: OpenTofuControlStore;
   /** Private host implementation for deterministic non-secret module values. */
   readonly moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  /** Private host decision on version changes that must wait. */
+  readonly capsuleUpdateHold?: CapsuleUpdateHold;
   /**
    * Optional private override for Capsule-stable runtime secret files. Hosts
    * that supply secretCrypto receive the generic sealed implementation.
@@ -967,6 +970,8 @@ export interface TakosumiOperations {
   getCapsuleAdoptedSourceRevision(
     capsuleId: string,
   ): Promise<CapsuleAdoptedSourceRevision | undefined>;
+  /** Whether the host refuses to update the app to this commit. */
+  isCapsuleUpdateHeld?(capsuleId: string, targetCommit: string): Promise<boolean>;
   readDestroyedCapsuleReinstallSource?(
     capsule: Capsule,
   ): Promise<CapsuleAppVersion["reinstall"]>;
@@ -1671,6 +1676,7 @@ export async function createTakosumiService(
     ...(options.artifactReferenceAllocator
       ? { artifactReferenceAllocator: options.artifactReferenceAllocator }
       : {}),
+    ...(options.capsuleUpdateHold ? { capsuleUpdateHold: options.capsuleUpdateHold } : {}),
     ...(options.moduleVariableMaterializer
       ? { moduleVariableMaterializer: options.moduleVariableMaterializer }
       : {}),
@@ -2308,6 +2314,8 @@ export async function createTakosumiService(
     getCapsule: (id) => opentofuController.getCapsule(id),
     getCapsuleAdoptedSourceRevision: (capsuleId) =>
       opentofuController.getCapsuleAdoptedSourceRevision(capsuleId),
+    isCapsuleUpdateHeld: (capsuleId, targetCommit) =>
+      opentofuController.isCapsuleUpdateHeld(capsuleId, targetCommit),
     readDestroyedCapsuleReinstallSource: (capsule) =>
       opentofuController.readDestroyedCapsuleReinstallSource(capsule),
     readPendingRepositoryReAdoptionReceipt: (capsule, config) =>

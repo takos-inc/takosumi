@@ -120,6 +120,7 @@ import {
   type AccountsOidcModuleVariableAccountsLedger,
   type AccountsOidcModuleVariableControlLedger,
 } from "../../deploy/platform/accounts_oidc_module_variable_materializer.ts";
+import { createSignInIssuerUpdateHold } from "../../deploy/platform/sign_in_issuer_update_hold.ts";
 import { AUTH_PRODUCTION_ISSUER, AUTH_PRODUCTION_WORKER, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
 import { decideInterfaceAppAccess } from "../../core/domains/app-ownership/interface-app-decision.ts";
 import {
@@ -764,6 +765,7 @@ export async function createWorkerServiceApp(
     opentofuControlStore,
     ...(options.identityReconciliationAuthority ? { identityReconciliationAuthority: options.identityReconciliationAuthority } : {}),
     ...(moduleVariableMaterializer ? { moduleVariableMaterializer } : {}),
+    capsuleUpdateHold: createSignInIssuerUpdateHold({ ...(accountsStore ? { accounts: accountsStore } : {}) }),
     ...(runtimeBindingDerivationKey ? { runtimeBindingDerivationKey } : {}),
     ...(runtimeInputOidcClientSource ? { runtimeInputOidcClientSource } : {}),
     gitInstallPlanStore,

@@ -38,5 +38,6 @@ export const enErrorCopy: Record<keyof typeof jaErrorCopy, string> = {
   "controlError.sourceChanged": "The source contents changed. Review the changes again.",
   "controlError.sourceRevisionMismatch": "The source identity or exact version changed. Review the current app again.",
   "controlError.sourceSyncPending": "The repository contents are still being fetched. Wait a moment and try again.",
+  "controlError.updateHeld": "This update is on hold. It could stop everyone, including the owner, from signing in with Takosumi. The app was not changed and keeps working on its current version.",
   "error.planReconcileTimeout": "We stopped waiting for the changes to be ready for review. It may still be running; check the app's history before starting again.",
 };
