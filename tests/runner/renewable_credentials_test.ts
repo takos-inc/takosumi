@@ -1,6 +1,7 @@
 import "./toolchain_fixture_preload.ts";
 import { expect, test } from "bun:test";
-import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stableJsonDigest } from "../../core/adapters/source/digest.ts";
 import {
@@ -388,7 +389,8 @@ test("failed credential-file preparation shreds files written by earlier descrip
 test("refresh received during blocked source-build is promoted into the later Plan and Apply files", async () => {
   const planRunId = `plan_pending_refresh_${crypto.randomUUID()}`;
   const runWorkspace = workspaceForRun(planRunId);
-  const fakeBinDir = join(runWorkspace.root, "test-bin");
+  // Outside the Run workspace, whose private files a source build clears.
+  const fakeBinDir = await mkdtemp(join(tmpdir(), "takosumi-pending-refresh-bin-"));
   const originalPath = Bun.env.PATH;
   const sourceRoot = runWorkspace.sourceRoot;
   const manifest = {
@@ -653,5 +655,6 @@ test("refresh received during blocked source-build is promoted into the later Pl
     const ownedDirs = (await readdir("/tmp")).filter((name) => name.startsWith(ownedPrefix));
     await Promise.all(ownedDirs.map((name) => rm(join("/tmp", name), { recursive: true, force: true })));
     await rm(runWorkspace.root, { recursive: true, force: true });
+    await rm(fakeBinDir, { recursive: true, force: true });
   }
 }, 120_000);
