@@ -10,7 +10,8 @@ import {
 import {
   prepareConnectionLaunch, refuseConnectionLaunch as refused, type LaunchApproval,
 } from "../../core/domains/deploy-control/connection_launch.ts";
-import { OpenTofuControllerError } from "../../core/domains/deploy-control/errors.ts";
+import { OpenTofuControllerError, OpenTofuRunnerExecutionError } from "../../core/domains/deploy-control/errors.ts";
+import { RUNNER_MUTATION_NOT_DISPATCHED_CODE } from "./runner_protocol.ts";
 import type { OpenTofuRunner, OpenTofuRunnerExecutorRegistry, RunExecutionControl } from "../../core/domains/deploy-control/runner_contract.ts";
 import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
 import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
@@ -42,6 +43,28 @@ function enrollmentFence(optionId: string | undefined, first: number, identity: 
             and a.expires_at>cast(strftime('%s','now') as integer)*1000)))`;
 }
 import { createCloudflareD1OpenTofuControlStore, verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
+
+/** A refusal before the one-time launch claim cannot have changed the app.
+ * Every task needs that claim, and only the live lease can still take it. So
+ * a current lease without a claim proves that nothing was sent. Anything else,
+ * including a redelivered Run, keeps its original, undecided failure. */
+export async function unlaunchedMutationRefusal(
+  db: D1Database, input: Pick<ConnectionRunnerInvocation, "runId" | "phase">,
+  control: RunExecutionControl, error: unknown,
+): Promise<unknown> {
+  const leaseToken = control.runLease?.leaseToken;
+  if ((input.phase !== "apply" && input.phase !== "destroy") || !leaseToken ||
+    !(error instanceof OpenTofuControllerError) ||
+    (error.details as { reason?: string } | undefined)?.reason !== "runner_launch_not_admitted") return error;
+  const unlaunched = await storedOwnerDatabase(db).prepare(`select r.id from runs r
+    where r.id=? and r.status='running' and r.lease_token=?
+      and not exists (select 1 from connection_runner_launches l where l.run_id=r.id)`)
+    .bind(input.runId, leaseToken).first<{ id: string }>().catch(() => null);
+  return unlaunched?.id === input.runId
+    ? new OpenTofuRunnerExecutionError(error.message,
+      { reason: RUNNER_MUTATION_NOT_DISPATCHED_CODE, originalError: error })
+    : error;
+}
 
 // Recheck the connection snapshot, ownership and lease in the INSERT itself.
 // Neither a new lease nor a new approval can reopen a previously claimed Run.
@@ -579,7 +602,10 @@ export async function d1ConnectionRunnerComposition(
       ...(host.availabilityVerifier ? { availabilityVerifier: host.availabilityVerifier } : {}),
       ...(host.imagePolicy ? { imagePolicy: host.imagePolicy } : {}),
       canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),
-      authorize: (invocation, control) => host.authorize(invocation, control),
+      authorize: async (invocation, control) => {
+        try { return await host.authorize(invocation, control); }
+        catch (error) { throw await unlaunchedMutationRefusal(db, invocation, control, error); }
+      },
       async withIsolatedRunner(invocation, control, dispatch, approval) {
         if (host.availabilityVerifier && await host.availabilityVerifier().catch(() => false) !== true) refused();
         const checkCurrentApproval = async () => {
@@ -600,8 +626,12 @@ export async function d1ConnectionRunnerComposition(
               current.approval.approvalId !== approval.approvalId ||
               current.approval.expiresAt !== approval.expiresAt) refused();
         };
-        await checkCurrentApproval();
-        const checkClaim = await claimD1ConnectionLaunch(db, invocation, control, approval, host.enrollmentOptionId);
+        const checkClaim = await (async () => {
+          await checkCurrentApproval();
+          return claimD1ConnectionLaunch(db, invocation, control, approval, host.enrollmentOptionId);
+        })().catch(async (error: unknown) => {
+          throw await unlaunchedMutationRefusal(db, invocation, control, error);
+        });
         await checkCurrentApproval();
         const launchControl = Object.freeze({
           ...control, checkClaim, approvalExpiresAt: approval.expiresAt,

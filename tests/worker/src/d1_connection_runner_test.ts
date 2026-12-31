@@ -11,7 +11,7 @@ import { createDefaultRunnerProfiles, OpenTofuController, RUN_HEARTBEAT_STALE_MS
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../../core/domains/install-plans/source-reservation.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
-import { claimD1ConnectionLaunch, proposeD1CustomerRunner, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
+import { claimD1ConnectionLaunch, unlaunchedMutationRefusal, proposeD1CustomerRunner, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
 import { createD1CustomerRunnerRegistrationPort, withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { deployControlServiceOptions } from "../../../worker/src/deploy_control_seam.ts";
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
@@ -222,10 +222,22 @@ test("D1 claims serialize competing Apply and Destroy and reject stale leases an
     }
     await expect(claimD1ConnectionLaunch(db, input, { runLease: {runId:"r",leaseToken:"old"} }, approval())).rejects.toThrow("not admitted");
     await expect(claimD1ConnectionLaunch(db, input, control, { ...approval(), spendingApproved: false })).rejects.toThrow("not admitted");
+    const refusal = await claimD1ConnectionLaunch(db, input, control, { ...approval(), spendingApproved: false })
+      .then(() => undefined, (error: unknown) => error);
+    const classify = (lease = "live") => unlaunchedMutationRefusal(db, input,
+      { runLease: { runId: "r", leaseToken: lease } }, refusal);
+    // No claim under the live lease proves that nothing reached the provider.
+    expect(await classify()).toMatchObject({ reason: "runner_mutation_not_dispatched" });
+    expect(await classify("old")).toBe(refusal);
+    expect(await unlaunchedMutationRefusal(db, { ...input, phase: "plan" }, control, refusal)).toBe(refusal);
+    const other = new Error("lost");
+    expect(await unlaunchedMutationRefusal(db, input, control, other)).toBe(other);
     const results = await Promise.allSettled([claim(), claim()]);
     const winners = results.filter(r => r.status === "fulfilled");
     expect(winners).toHaveLength(1);
     const recheck = winners[0]!.value;
+    // A redelivered Run may already have sent its work.
+    expect(await classify()).toBe(refusal);
     await recheck();
     await db.prepare("update runs set heartbeat_at=1 where id='r'").run();
     await expect(recheck()).rejects.toThrow("not admitted");
