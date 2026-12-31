@@ -86,10 +86,10 @@ const stableApps = [
     installerMcp: { definitionDigest: "sha256:ef0ad3579e6bfb4f71d0933a1d799472f87185825368e3659415eb1b31e69c57" },
     maxAdditions: 3, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/takos-office", git: "https://github.com/takos-inc/takos-office",
-    path: "deploy/takoform-edge-v2", tag: "v0.3.6", commit: "29db79266497c0d285daa86d308e8bbd2f782694",
+    path: "deploy/takoform-edge-v2", tag: "v0.3.7", commit: "c301c3205b36984e0d8f07f461ea85a77ad9212b",
     maxAdditions: 4, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/takos-git", git: "https://github.com/takos-inc/takos-git",
-    path: "deploy/takoform-edge-v2", tag: "v0.6.3", commit: "431277ede646fde500f69f71cbd218322397da84",
+    path: "deploy/takoform-edge-v2", tag: "v0.6.4", commit: "9147bfa70abf421b639f64609425e066a44f2ba8",
     installerMcp: { definitionDigest: "sha256:3d7c4699b11d2059db74d5a045cac5cd5ceb4b099afbd12cb5256fcf51c31a77" },
     // Actions and the custom domain default to disabled. Compatibility counts
     // their declarations, but only the default six additions can be created.
