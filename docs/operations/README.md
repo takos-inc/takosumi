@@ -27,6 +27,7 @@ to inspect registered deployment surfaces before invoking a deploy.
 ### Deploy and rollback
 
 - [Platform Worker deployment](./platform-worker-deploy.md)
+- [Production Web release](./web-production.md)
 - [Runner image release](./runner-image-release.md)
 - [Deploy topology notes](./deploy-topology-notes.md)
 - [Release artifacts](./release-artifacts.md)

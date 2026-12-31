@@ -10,16 +10,25 @@ import {
   AUTH_STAGING_RETRY_CRON,
   assertAuthTargetVariables,
 } from "../deploy/accounts-cloudflare/src/auth-target.ts";
-import { ensureAccountsD1WorkerSchema } from "../deploy/accounts-cloudflare/src/d1-schema-gate.ts";
-import { CloudflareD1RestTransport } from "../deploy/cloudflare/d1-rest-transport.ts";
-import { assertControlD1MaintenanceInactive } from "../core/adapters/storage/control-d1/maintenance.ts";
-import { verifyD1OpenTofuLedgerSchemaPredeployed } from "../core/adapters/storage/control-d1/store.ts";
 import { exactHandlerSurface } from "./auth-staging-release.ts";
 import {
   AUTH_STAGING_WORKER_ENTRY,
   assertAuthStagingWorkerOutput,
   buildAuthStagingWorker,
 } from "./lib/auth-staging-worker-build.ts";
+import {
+  MAINTENANCE_WORKER,
+  moveProductionHostname,
+  parseProductionOptions,
+  PRODUCTION_CONTROL_SCHEMA_MAX,
+  productionProvider,
+  productionRecords,
+  type ProductionRecord,
+  type ProductionRequest,
+  readProductionServingVersion,
+  readProductionSource,
+  VERSION_ID as UUID,
+} from "./lib/production-worker-provider.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const FORBIDDEN_BINDING_SECTIONS = [
@@ -134,12 +143,7 @@ export function validateAuthProductionConfig(source: string): Readonly<{
 }
 
 
-const MAINTENANCE_WORKER = "takos-maintenance";
 const SCRIPT = `/workers/scripts/${AUTH_PRODUCTION_WORKER}`;
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
-/** Newest Control schema this source can read. Recorded in every Version so a
- * later rollback can refuse a Version that would fail on the migrated D1. */
-export const AUTH_PRODUCTION_CONTROL_SCHEMA_MAX = 85;
 /** Versions without that record have only ever served production on v79. */
 const UNRECORDED_CONTROL_SCHEMA_MAX = 79;
 const SCHEMA_MAX_VAR = "TAKOSUMI_AUTH_CONTROL_SCHEMA_MAX";
@@ -156,11 +160,10 @@ export const AUTH_PRODUCTION_SECRETS = [
   "TAKOSUMI_SECRET_STORE_PASSPHRASE",
 ] as const;
 
-type Binding = Readonly<Record<string, unknown>>;
 type RouteState = "open" | "closed" | "partial";
 
 export interface AuthProductionRuntime {
-  readonly request: (method: "GET" | "POST" | "PUT", path: string, body?: unknown) => Promise<unknown>;
+  readonly request: ProductionRequest;
   /** Read-only: Accounts v5, a complete Control ledger and no active fence. */
   readonly controlSchemaHead: (databases: Readonly<Record<string, string>>) => Promise<number>;
   readonly publicGet: (path: string) => Promise<Response>;
@@ -181,21 +184,9 @@ const fail = (code: string): never => {
 };
 const digest = (value: string | Uint8Array): string =>
   `sha256:${createHash("sha256").update(value).digest("hex")}`;
-const list = (value: unknown): Binding[] => {
-  if (!Array.isArray(value) || value.some((entry) => !record(entry))) return fail("provider_response_invalid");
-  return value as Binding[];
-};
-
-async function servingVersion(runtime: AuthProductionRuntime): Promise<string> {
-  const value = await runtime.request("GET", `${SCRIPT}/deployments`);
-  const latest = record(value) ? list(value.deployments)[0] : undefined;
-  const versions = latest ? list(latest.versions) : [];
-  const id = versions[0]?.version_id;
-  if (versions.length !== 1 || versions[0]!.percentage !== 100 || typeof id !== "string" || !UUID.test(id)) {
-    return fail("serving_version_invalid");
-  }
-  return id;
-}
+const list = (value: unknown): ProductionRecord[] => productionRecords(value, fail);
+const servingVersion = (runtime: AuthProductionRuntime): Promise<string> =>
+  readProductionServingVersion(runtime.request, AUTH_PRODUCTION_WORKER, fail);
 
 async function readVersion(runtime: AuthProductionRuntime, id: string) {
   const value = await runtime.request("GET", `${SCRIPT}/versions/${id}`);
@@ -245,35 +236,9 @@ async function readRoute(runtime: AuthProductionRuntime) {
   return { state, service: String(service), crons, domains: domainList };
 }
 
-/**
- * Moves the hostname with the two requests Wrangler uses. A plain
- * PUT /workers/domains refuses a hostname another Worker already holds. The
- * changeset must be exactly this one move before anything is written.
- */
 async function moveHostname(runtime: AuthProductionRuntime, target: string): Promise<void> {
   const { domains } = await readRoute(runtime);
-  const origins = domains
-    .filter((entry) => entry.service === target || entry.hostname === AUTH_PRODUCTION_HOST)
-    .map((entry) => ({
-      hostname: entry.hostname,
-      zone_id: entry.zone_id,
-      enabled: entry.enabled ?? true,
-      previews_enabled: entry.previews_enabled ?? false,
-    }));
-  const path = `/workers/scripts/${target}/domains`;
-  const changes = await runtime.request("POST", `${path}/changeset?replace_state=true`, origins);
-  if (!record(changes)) return fail("hostname_changeset_invalid");
-  const updated = list(changes.updated).filter((entry) => entry.modified !== false);
-  if (list(changes.added).length || list(changes.removed).length || list(changes.conflicting).length ||
-      updated.length !== 1 || updated[0]!.hostname !== AUTH_PRODUCTION_HOST) {
-    return fail("hostname_changeset_unexpected");
-  }
-  await runtime.request("PUT", `${path}/records`, {
-    override_scope: true,
-    override_existing_origin: true,
-    override_existing_dns_record: false,
-    origins,
-  });
+  await moveProductionHostname(runtime.request, { hostname: AUTH_PRODUCTION_HOST, target, domains }, fail);
 }
 
 async function verifyPublic(runtime: AuthProductionRuntime, version: string): Promise<void> {
@@ -339,20 +304,8 @@ export function realizeAuthProductionConfig(
   return { vars, databases };
 }
 
-function options(argv: readonly string[], allowed: readonly string[], required: readonly string[]): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (let index = 0; index < argv.length; index += 2) {
-    const name = argv[index]!;
-    const value = argv[index + 1];
-    if (!allowed.includes(name) || !value || value.startsWith("--") || Object.hasOwn(values, name)) return fail("arguments_invalid");
-    values[name] = value;
-  }
-  if (required.some((name) => !Object.hasOwn(values, name))) return fail("arguments_invalid");
-  for (const name of ["--predecessor", "--version"]) {
-    if (values[name] !== undefined && !UUID.test(values[name]!)) return fail("arguments_invalid");
-  }
-  return values;
-}
+const options = (argv: readonly string[], allowed: readonly string[], required: readonly string[]) =>
+  parseProductionOptions(argv, allowed, required, fail);
 
 export async function applyAuthProduction(
   configSource: string, predecessor: string, confirm: string | undefined, runtime: AuthProductionRuntime,
@@ -374,7 +327,7 @@ export async function applyAuthProduction(
   const vars: Record<string, string> = {
     ...realized.vars,
     TAKOSUMI_AUTH_ARTIFACT_DIGEST: digest(artifact),
-    [SCHEMA_MAX_VAR]: String(AUTH_PRODUCTION_CONTROL_SCHEMA_MAX),
+    [SCHEMA_MAX_VAR]: String(PRODUCTION_CONTROL_SCHEMA_MAX),
     TAKOSUMI_AUTH_SOURCE_COMMIT: source.commit,
   };
   const controlSchemaHead = await runtime.controlSchemaHead(realized.databases);
@@ -538,47 +491,15 @@ async function buildArtifact(): Promise<Uint8Array> {
 }
 
 function liveRuntime(env: NodeJS.ProcessEnv): AuthProductionRuntime {
-  const token = env.CLOUDFLARE_API_TOKEN;
-  const account = env.CLOUDFLARE_ACCOUNT_ID ?? "";
-  if (!token || !/^[a-f0-9]{32}$/u.test(account)) return fail("credentials_required");
-  const bounded = Object.assign(
-    (url: RequestInfo | URL, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000), redirect: "error" }),
-    { preconnect: fetch.preconnect },
-  );
+  const provider = productionProvider(env, fail);
   return {
-    ci: Boolean(env.CI && env.CI !== "false" && env.CI !== "0") || Boolean(env.GITHUB_ACTIONS),
+    ci: provider.ci,
+    request: provider.request,
+    controlSchemaHead: provider.controlSchemaHead,
     wait: (milliseconds) => Bun.sleep(milliseconds),
     build: buildArtifact,
-    publicGet: (path) => bounded(`${AUTH_PRODUCTION_ISSUER}${path}`, { headers: { "cache-control": "no-cache" } }),
-    async request(method, path, body) {
-      const prefix = path.startsWith("/zones/") ? "" : `/accounts/${account}`;
-      const response = await bounded(`https://api.cloudflare.com/client/v4${prefix}${path}`, {
-        method,
-        headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      const value: unknown = await response.json().catch(() => null);
-      if (!response.ok || !record(value) || value.success !== true || !Object.hasOwn(value, "result")) {
-        return fail(`provider_${method.toLowerCase()}_failed:${response.status}`);
-      }
-      return value.result;
-    },
-    async controlSchemaHead(databases) {
-      const database = (name: string) =>
-        new CloudflareD1RestTransport({ accountId: account, databaseId: databases[name]!, apiToken: token, fetch: bounded });
-      if ((await ensureAccountsD1WorkerSchema(database("TAKOSUMI_ACCOUNTS_DB"))).headVersion !== 5) return fail("accounts_v5_required");
-      const control = database("TAKOSUMI_CONTROL_DB");
-      await verifyD1OpenTofuLedgerSchemaPredeployed(control);
-      await assertControlD1MaintenanceInactive(control);
-      const row = await control.prepare("select max(version) as head from schema_migrations").first<{ head: number }>();
-      return typeof row?.head === "number" ? row.head : fail("control_schema_unreadable");
-    },
-    async source() {
-      const { inspectAccountsD1SourceCheckout } = await import("../cli/src/cli-accounts-commands.ts");
-      const source = await inspectAccountsD1SourceCheckout({ sourceRoot: ROOT });
-      const merged = Bun.spawnSync(["git", "-C", ROOT, "merge-base", "--is-ancestor", source.commit, "origin/main"], { stdout: "ignore", stderr: "ignore" });
-      return { commit: source.commit, clean: !source.status, merged: merged.exitCode === 0 };
-    },
+    publicGet: (path) => provider.fetch(`${AUTH_PRODUCTION_ISSUER}${path}`, { headers: { "cache-control": "no-cache" } }),
+    source: () => readProductionSource(ROOT),
   };
 }
 

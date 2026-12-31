@@ -107,6 +107,8 @@ process.stdout.write = (...args) => {
       expect.objectContaining({
         surface: "takosumi-platform",
         target: "cloudflare-worker:takosumi",
+        lineage: "production-routine",
+        triggers: ["authority"],
       }),
       expect.objectContaining({
         surface: "takosumi-auth",
@@ -176,6 +178,21 @@ process.stdout.write = (...args) => {
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test("the production Web surface refuses the removed Container commands and needs no provider to say so", async () => {
+  for (const command of ["plan", "execute", "recover", "restore", "status"]) {
+    const child = Bun.spawn([process.execPath, "scripts/deploy.mjs", "takosumi-platform", command], {
+      cwd: root, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("apply --config <absolute-path> --predecessor <version>");
+    expect(stderr).toContain("Use apply instead.");
+  }
+}, 60_000);
 
 test("website publication refuses preview flags and extra arguments before touching Git", async () => {
   const empty = await mkdtemp(join(tmpdir(), "takosumi-no-provider-"));

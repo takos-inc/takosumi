@@ -24,9 +24,11 @@
 //   To reconcile a known staging upload, supply --resume-version <uuid> --resume-tag <tag> to both topology plan and apply.
 //   bun run deploy -- takosumi-platform-staging-state-export-review <plan|apply> --config <absolute> --previous-config <absolute> --predecessor <uuid> --issuer-version <uuid> --dashboard-digest <sha256> [--confirmation <sha256> --reviewer <reviewer>]
 //   Registration adds the inert v10 namespace through one direct deployment. Enable and disable are separate reviewed changes.
-//   bun run deploy -- takosumi-platform plan ...
+//   bun run deploy -- takosumi-platform apply --config <absolute> --predecessor <uuid> [--confirm <sha256:hex>]
+//   bun run deploy -- takosumi-platform open --version <uuid> [--confirm <text>]
+//   bun run deploy -- takosumi-platform close [--confirm <text>]
+//   bun run deploy -- takosumi-platform rollback --version <uuid> --predecessor <uuid> [--confirm <sha256:hex>]
 //   bun run deploy -- takosumi-platform-staging restore ...
-//   bun run deploy -- takosumi-platform restore ...
 //   bun run deploy -- takosumi-runner-image build ...
 //   bun run deploy -- takosumi-runner-image reconcile ...
 //   bun run deploy -- takosumi-runner-image verify ...
@@ -122,12 +124,6 @@ const PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE = {
   target: "cloudflare-worker:takosumi-staging",
 };
 
-const PLATFORM_PRODUCTION = {
-  surface: "takosumi-platform",
-  environment: "production",
-  target: "cloudflare-worker:takosumi",
-};
-
 const CONTROL_SCHEMA_SURFACES = [
   {
     surface: "takosumi-control-d1-schema-staging",
@@ -186,6 +182,9 @@ const { AUTH_STAGING_RELEASE_SURFACES } = await import(
 );
 const { AUTH_PRODUCTION_RELEASE_SURFACE } = await import(
   "./auth-production-release.ts"
+);
+const { WEB_PRODUCTION_RELEASE_SURFACE } = await import(
+  "./web-production-release.ts"
 );
 
 const platformContract = ({ surface, target, environment }) => ({
@@ -507,7 +506,7 @@ const CONTRACT = {
       },
     },
     platformContract(PLATFORM_STAGING),
-    platformContract(PLATFORM_PRODUCTION),
+    WEB_PRODUCTION_RELEASE_SURFACE,
     AUTH_PRODUCTION_RELEASE_SURFACE,
     ...AUTH_STAGING_RELEASE_SURFACES,
     OSS_GITHUB_RELEASE_CONTRACT_SURFACE,
@@ -734,6 +733,11 @@ if (selected === OSS_GITHUB_RELEASE_CONTRACT_SURFACE.surface) {
 if (selected === AUTH_PRODUCTION_RELEASE_SURFACE.surface) {
   const { runAuthProductionRelease } = await import("./auth-production-release.ts");
   process.exit(await runAuthProductionRelease(process.argv.slice(3)));
+}
+
+if (selected === WEB_PRODUCTION_RELEASE_SURFACE.surface) {
+  const { runWebProductionRelease } = await import("./web-production-release.ts");
+  process.exit(await runWebProductionRelease(process.argv.slice(3)));
 }
 
 if (AUTH_STAGING_RELEASE_SURFACES.some((entry) => entry.surface === selected)) {
@@ -1044,17 +1048,10 @@ if (selected === PLATFORM_STAGING_STATE_EXPORT_REVIEW.surface) {
   process.exit(0);
 }
 
-if (
-  selected === PLATFORM_STAGING.surface ||
-  selected === PLATFORM_PRODUCTION.surface
-) {
+if (selected === PLATFORM_STAGING.surface) {
   const { runPlatformWorkerRelease } =
     await import("./platform-worker-release.ts");
-  const environment =
-    selected === PLATFORM_STAGING.surface
-      ? PLATFORM_STAGING.environment
-      : PLATFORM_PRODUCTION.environment;
-  await runPlatformWorkerRelease(process.argv.slice(3), environment);
+  await runPlatformWorkerRelease(process.argv.slice(3), PLATFORM_STAGING.environment);
   process.exit(0);
 }
 

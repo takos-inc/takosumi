@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyAuthProduction,
-  AUTH_PRODUCTION_CONTROL_SCHEMA_MAX,
   AUTH_PRODUCTION_SECRETS,
   AuthProductionIncompleteError,
   type AuthProductionRuntime,
@@ -11,6 +10,7 @@ import {
   rollbackAuthProduction,
   validateAuthProductionConfig,
 } from "../../scripts/auth-production-release.ts";
+import { PRODUCTION_CONTROL_SCHEMA_MAX } from "../../scripts/lib/production-worker-provider.ts";
 import { AUTH_STAGING_NAMED_HANDLERS } from "../../scripts/auth-staging-release.ts";
 import { buildControlD1SchemaPlan } from "../../deploy/platform/control_d1_schema.ts";
 import { AUTH_PRODUCTION_CLIENTS } from "../../deploy/accounts-cloudflare/src/auth-target.ts";
@@ -231,7 +231,7 @@ const owner = (cloud: FakeCloudflare) => cloud.domains.find((entry) => entry.hos
 
 describe("takosumi-auth production release", () => {
   test("records this source's newest Control schema", async () => {
-    expect((await buildControlD1SchemaPlan()).migrations.at(-1)!.version).toBe(AUTH_PRODUCTION_CONTROL_SCHEMA_MAX);
+    expect((await buildControlD1SchemaPlan()).migrations.at(-1)!.version).toBe(PRODUCTION_CONTROL_SCHEMA_MAX);
   });
 
   test("a plan writes nothing and an apply leaves the route in maintenance", async () => {

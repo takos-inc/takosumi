@@ -15,6 +15,11 @@ A self-hoster applying them against infrastructure they own is exercising their
 own authority. The official operator uses the same owner entrypoint with
 realized config held outside this repository.
 
+The official production Web uses its own commands, described in
+[Production Web release](./web-production.md). The full plan/execute lane below
+publishes a Web that carries its own runner Container and is available for
+staging only.
+
 The shared deploy rules are in `takos-control/engineering.policy.json` →
 `deploy`. This surface publishes code, assets, bindings, and the configured
 runner image; Control-ledger schema changes belong to the separate
@@ -93,8 +98,8 @@ the new image in one full deploy and call it atomic.
 3. Review and publish descendant commit B to the required remote branch, move
    the realized source pin to B, and activate B's Worker code against the
    **unchanged A image digest**. Staging may use the existing Worker-only code
-   lane; production uses the owner full platform plan/execute with no effective
-   Container configuration change. The runner build proof belongs to A; the
+   lane. Production Web has no Container; its runner belongs to the external
+   execution Host. The runner build proof belongs to A; the
    release contract permits its image and the Worker source to be different
    commits of the same owning repository. Reconfirm the image and serving
    Worker Version after activation before reopening any scoped admission hold.
@@ -156,7 +161,7 @@ never contained), while staging pointed at a different tree entirely, so the two
 environments could no longer be released from one checkout, and neither config
 could say **which commit** it meant.
 
-Materialize the pinned production/default-branch source when the current checkout is not it:
+Materialize the pinned default-branch source when the current checkout is not it:
 
 ```bash
 bun run deploy -- takosumi-platform-staging materialize-source \
@@ -170,8 +175,7 @@ Install the toolchain and the locked dependencies below there, then run `plan`
 from it. For an official staging feature-branch release, use a clean attached
 checkout of the already-pushed branch at its exact remote tip instead. Plan, execute, recover, and restore
 recheck that the local tracking ref and a fresh remote branch read still equal
-the checkout commit. Production additionally requires the attached branch to
-remain the freshly advertised remote default. The recovery path is the same
+the checkout commit. The recovery path is the same
 materialization command against the commit the stored plan recorded, so a
 restore no longer depends on one directory continuing to exist.
 
@@ -185,8 +189,8 @@ repository; the old package procedure is a superseded migration note.
 
 ### Prepare locked release dependencies
 
-Before starting an official staging/production `plan` or the routine staging
-code `apply`, prepare dependencies in the selected source checkout:
+Before starting an official staging `plan`, the routine staging code `apply` or
+the production `apply`, prepare dependencies in the selected source checkout:
 
 ```bash
 bun install --frozen-lockfile
@@ -207,7 +211,7 @@ prints the preparation command; it never installs dependencies during a build.
 Read-only `status` and execution of an already sealed plan do not rebuild docs.
 
 The official plan still rebuilds and seals the dashboard plus `/docs/` overlay
-twice for both staging and production. Docs output remains independent of Git
+twice. Docs output remains independent of Git
 history depth, so full-history and depth-1 source checkouts retain the same
 deterministic asset contract. The routine staging lane still builds and seals
 the same overlay once before uploading assets.
@@ -239,26 +243,7 @@ or unhealthy instances. The JSON result is bounded to IDs, required binding
 names/types, image and config/source digests, health readiness, and the
 observed sibling source pin. The pin is metadata only for this command: a
 stale checkout does not become a Git or clean/pushed release requirement.
-Production uses `takosumi-platform` with its realized production config. This
-command does not build the dashboard, create a plan, or upload/route a Worker.
-
-### Preparing the production Web package offline
-
-An operator can check the execution Host and personal Web checkout together
-before opening any route. Use the local `runPlatformExecutionHostActivation`
-planner in `scripts/platform-worker-release.ts` with environment `production`
-and action `plan`. Its inputs are the original `--previous-config`, proposed
-`--config`, `--predecessor`, `--control-version`, immutable `--runner-image`
-and optional reviewed `--checkout-origin`. Keep both files outside Git.
-
-With checkout selected, add only the production execution and Web billing
-Service Bindings, their reviewed image and the checkout origin. Both services
-point to `takoserver-control` with separate entrypoints. The planner compares
-the whole proposal with the original configuration and builds twice. The
-result identifies the local artifacts. It cannot send a payment, change
-provider settings, publish code or activate a route. Production `apply` and
-rotation remain unavailable. Check the actual Control handlers, entitlement,
-issuer, payment setup and routing separately before enabling the service.
+This command does not build the dashboard, create a plan, or upload/route a Worker.
 
 ### Routine staging code publication
 
@@ -1074,7 +1059,7 @@ bun run deploy -- takosumi-platform-staging restore \
   --evidence /absolute/non-worktree-release-state/restore-evidence.json
 ```
 
-Use `takosumi-platform` for production. Restore first consumes the sealed
+Restore first consumes the sealed
 image-only predecessor closure through a strict full deploy with immediate
 Container rollout. Before that mutation it requires the live Container
 application id and name to equal the reviewed plan and its image to be either
