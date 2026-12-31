@@ -373,6 +373,15 @@ describe("retryPlanForRun", () => {
     }
   });
 
+  test("only a removal refused before dispatch may be planned again after a safety refusal", async () => {
+    const { api, calls } = recorder();
+    const refused = { status: "failed", errorCode: "runtime_safety_mismatch" } as const;
+    expect(await retryPlanForRun(run({ type: "destroy_apply", ...refused }), capsule(), api)).toBe("run_destroy");
+    await expect(retryPlanForRun(run({ type: "apply", ...refused }), capsule(), api))
+      .rejects.toMatchObject({ code: "runtime_safety_mismatch" });
+    expect(calls).toEqual(["destroy cap_a"]);
+  });
+
   test("a failed version change plans the same ref again, never the default ref", async () => {
     const { api, calls } = recorder({ run_plan_failed: plan({ kind: "revision", ref: "v2" }) });
     expect(await retryPlanForRun(run({ planRunId: "run_plan_failed" }), capsule(), api)).toBe("run_revision");

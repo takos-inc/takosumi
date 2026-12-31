@@ -122,6 +122,10 @@ export function retryChangeForRun(input: {
   if (!run.capsuleId || capsule.id !== run.capsuleId || capsule.workspaceId !== run.workspaceId) {
     throw new ControlApiError(409, "retry_plan_identity_mismatch", t("controlError.sourceRevisionMismatch"));
   }
+  // The safety refusal sent nothing itself, and a new removal Plan repeats the
+  // whole check on the server. The app view already decides who is offered it.
+  if (run.type === "destroy_apply" && run.status === "failed" &&
+    run.errorCode === "runtime_safety_mismatch") return { kind: "removal" };
   if (runApplyRequiresRecovery(run)) {
     throw new ControlApiError(409, run.errorCode, runFailureHint(run.errorCode));
   }
