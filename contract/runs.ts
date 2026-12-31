@@ -161,7 +161,8 @@ export function runApplyRequiresRecovery(
 
 /** Such errors cannot be dismissed as harmless even if carried by a read-only review. */
 export function runFailureMayAffectRuntime(entry: { readonly errorCode?: string } | undefined): boolean {
-  return runApplyRequiresRecovery(entry) || entry?.errorCode === "capsule_lifecycle_action_failed";
+  return runApplyRequiresRecovery(entry) || entry?.errorCode === "removal_unconfirmed" ||
+    entry?.errorCode === "capsule_lifecycle_action_failed";
 }
 
 export type RunSubject =

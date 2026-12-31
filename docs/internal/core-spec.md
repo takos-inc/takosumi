@@ -570,9 +570,14 @@ Apply lineage; ordinary Apply/update remains blocked by the unknown outcome.
 For an unknown outcome from a failed Destroy, a new manual Destroy is admitted
 only when the exact provider-dispatched, provider-failed persisted-state audit
 receipt and execution receipt match the failed ApplyRun, current StateVersion,
-and both the applied and newly reviewed recovery Plans. Indeterminate or
-unpersisted failures remain fenced; ordinary Apply/update eligibility is not
-broadened.
+and both the applied and newly reviewed recovery Plans. A Destroy that was sent
+to the provider but returned neither a result nor state projects as
+`removal_unconfirmed`. Fifteen minutes after it ended, longer than any host
+keeps one Run, a newly approved manual Destroy of the same retained state with
+the same connections may finish it: Destroy refreshes that state and removes
+only what remains. Before then a new Destroy Plan is refused with
+`previous_removal_settling`. Failures that sent a lifecycle action and scheduled
+Destroys remain fenced; ordinary Apply/update eligibility is not broadened.
 Paired `pre_destroy` cleanup for an unexecuted `post_apply` may be recorded as
 not applicable only when the recovery lineage is exact, no Output exists, and
 no lifecycle-start/dispatch or positive provider-success evidence contradicts

@@ -50,6 +50,7 @@ export const jaRunErrors = {
   "runError.notDispatched": "クラウドに変更を送信する前に停止しました。変更内容をもう一度確認できます。",
   "runError.runnerRejected": "実行先で処理を受け付けられませんでした。実行先の設定と処理状況を確認してください。",
   "runError.mutationIndeterminate": "操作が完了したか確認できません。実行を繰り返す前に、管理者に結果の確認を依頼してください。",
+  "runError.removalUnconfirmed": "アンインストールの結果を確認できませんでした。15分ほどたってからやり直すと、残っているリソースだけを削除します。",
   "runError.outputProjectionFailed": "変更は適用され、状態も保存されました。アプリの出力を利用できません。削除内容を確認するか、管理者に復旧を相談してください。",
   "runError.planBillingSubscriptionRequired": "この実行には契約が必要です。請求先の管理者に契約状況を確認してください。",
   "runError.planBillingMonthlySpendingLimit": "月間の支出上限により実行できません。今月の利用額と上限を確認してください。",

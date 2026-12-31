@@ -43,6 +43,7 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   app_ownership_mutations_frozen: "controlError.appOwnershipMutationsFrozen",
   destroy_connection_recovery_unproven: "app.uninstall.replacementUnproven",
   runtime_safety_mismatch: "runError.runtimeSafetyMismatch",
+  previous_removal_settling: "runError.removalUnconfirmed",
   capsule_runtime_state_present: "runError.runtimeSafetyMismatch",
   state_generation_mismatch: "controlError.stateGenerationMismatch",
   state_version_mismatch: "controlError.stateGenerationMismatch",

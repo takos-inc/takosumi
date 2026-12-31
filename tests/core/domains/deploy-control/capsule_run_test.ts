@@ -78,6 +78,7 @@ import type {
 } from "@takosumi/internal/deploy-control-api";
 import {
   capsuleRunRuntimeSafetyMatches,
+  UNCONFIRMED_DESTROY_SETTLE_MS,
   type CapsuleRunCredentialLedger,
 } from "../../../../core/domains/deploy-control/run_credential_context.ts";
 import type { Run } from "takosumi-contract/runs";
@@ -14437,6 +14438,80 @@ test("an ordinary destroy finishes after earlier ones persisted partial state, o
   });
   expect(last.applyRun.status).toBe("succeeded");
   expect(runner.destroyJobs).toHaveLength(3);
+  expect((await store.getCapsule(seeded.capsule.id))?.status).toBe("destroyed");
+});
+
+test("a destroy whose result was lost can be repeated once it can no longer be running", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const seeded = await seedRunnableCapsuleModel(store, { environment: "preview" });
+  const runner = recordingRunner();
+  const destroy = runner.destroy;
+  let lost = true;
+  runner.destroy = async job => {
+    const result = await destroy(job);
+    if (!lost) return result;
+    throw new OpenTofuRunnerExecutionError("reply lost", { reason: "runner_rejected" });
+  };
+  let clock = Date.now();
+  const controller = controllerWith(store, runner, { now: () => clock });
+  const initial = await controller.createCapsulePlan(seeded.capsule.id);
+  expect((await controller.createApplyRun({
+    planRunId: initial.planRun.id,
+    expected: applyExpectedGuardFromPlanRun(initial.planRun),
+  })).applyRun.status).toBe("succeeded");
+
+  const { planRun } = await controller.createCapsuleDestroyPlan(seeded.capsule.id);
+  await controller.approveRun(planRun.id);
+  const failed = (await controller.createApplyRun({
+    planRunId: planRun.id,
+    expected: applyExpectedGuardFromPlanRun(planRun),
+  })).applyRun;
+  expect(failed.status).toBe("failed");
+  expect(failed.executionEvidence).toBeUndefined();
+  expect((await controller.getRun(failed.id)).errorCode).toBe("removal_unconfirmed");
+
+  clock = failed.finishedAt! + UNCONFIRMED_DESTROY_SETTLE_MS - 1;
+  await expect(controller.createCapsuleDestroyPlan(seeded.capsule.id)).rejects.toMatchObject({
+    code: "failed_precondition", details: { reason: "previous_removal_settling" },
+  });
+  expect(runner.destroyJobs).toHaveLength(1);
+
+  clock += 1;
+  lost = false;
+  const again = (await controller.createCapsuleDestroyPlan(seeded.capsule.id)).planRun;
+  await controller.approveRun(again.id);
+  const allowed = async (input: { at?: number; failed?: Partial<ApplyRun>; plan?: Partial<PlanRun> } = {}) => {
+    const probe: ApplyRun = { ...failed, id: "apply_lost_destroy_probe", planRunId: again.id, status: "running",
+      expected: applyExpectedGuardFromPlanRun(again) };
+    return await capsuleRunRuntimeSafetyMatches({
+      getCapsuleRuntimeSafety: async (_id: string, options?: { readonly excludeRunId?: string }) =>
+        options?.excludeRunId === probe.id
+          ? { phase: "unknown" as const, runId: failed.id, runType: "destroy_apply" as const }
+          : { phase: "terminating" as const, runId: probe.id, runType: "destroy_apply" as const },
+      getApplyRun: async (id: string) => id === probe.id ? probe : { ...(await store.getApplyRun(id))!, ...input.failed },
+      getPlanRun: async (id: string) => id === again.id
+        ? { ...(await store.getPlanRun(id))!, ...input.plan } : await store.getPlanRun(id),
+      getStateVersion: store.getStateVersion.bind(store),
+    } as unknown as CapsuleRunCredentialLedger, {
+      capsule: (await store.getCapsule(seeded.capsule.id))!, runId: probe.id, phase: "destroy",
+      planOperation: "destroy", plannedCapsuleStateVersionId: again.capsuleCurrentStateVersionId, now: input.at ?? clock,
+    });
+  };
+  expect(await allowed()).toBe(true);
+  expect(await allowed({ at: clock - 1 })).toBe(false);
+  // Never sent: such a Run proves nothing about an earlier unsafe change.
+  expect(await allowed({ failed: { auditEvents: [] } })).toBe(false);
+  expect(await allowed({ failed: { expected: { ...failed.expected, currentStateVersionId: "state_other" } } })).toBe(false);
+  expect(await allowed({ plan: { resolvedProviderBindingsDigest: `sha256:${"0".repeat(64)}` } })).toBe(false);
+  expect(await allowed({ plan: { approval: undefined } })).toBe(false);
+  expect(await allowed({ plan: { origin: { kind: "scheduled_uninstall" } as PlanRun["origin"] } })).toBe(false);
+
+  const last = await controller.createApplyRun({
+    planRunId: again.id,
+    expected: applyExpectedGuardFromPlanRun(again),
+  });
+  expect(last.applyRun.status).toBe("succeeded");
+  expect(runner.destroyJobs).toHaveLength(2);
   expect((await store.getCapsule(seeded.capsule.id))?.status).toBe("destroyed");
 });
 

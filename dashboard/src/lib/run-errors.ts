@@ -63,6 +63,7 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   runner_mutation_not_dispatched: "runError.notDispatched",
   runner_rejected: "runError.runnerRejected",
   runner_mutation_indeterminate: "runError.mutationIndeterminate",
+  removal_unconfirmed: "runError.removalUnconfirmed",
   apply_output_projection_failed: "runError.outputProjectionFailed",
   opentofu_resource_precondition_failed: "runError.resourcePreconditionFailed",
   required_output_not_declared: "installStore.problem.requiredOutput",

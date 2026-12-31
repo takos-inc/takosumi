@@ -160,6 +160,7 @@ import type { ObservabilitySink } from "../../observability/mod.ts";
 import { CapsuleQuery, requireCapsule } from "../capsule_query.ts";
 import {
   capsuleRunRuntimeSafetyMatches,
+  unconfirmedDestroySettlesAt,
   committedOutputProjectionStateMatches,
   readPersistedProviderPartialDestroyPlan,
 } from "../run_credential_context.ts";
@@ -3628,6 +3629,20 @@ export class RunEngine {
       profile: await this.#requireRunnerProfile(existing.runnerProfileId) });
   }
 
+  /** Say when to come back instead of reviewing a Destroy that must be refused. */
+  async #assertPreviousDestroySettled(capsuleId: string): Promise<void> {
+    const safety = await this.#store.getCapsuleRuntimeSafety(capsuleId);
+    if (safety?.phase !== "unknown" || safety.runType !== "destroy_apply") return;
+    const previous = await this.#store.getApplyRun(safety.runId);
+    const settlesAt = previous && unconfirmedDestroySettlesAt(previous);
+    if (settlesAt === undefined || settlesAt <= this.#now()) return;
+    throw new OpenTofuControllerError(
+      "failed_precondition",
+      `The previous removal of Capsule ${capsuleId} may still be running`,
+      { reason: "previous_removal_settling" },
+    );
+  }
+
   async #createCapsulePlanRun(
     capsuleId: string,
     destroy: boolean,
@@ -3675,6 +3690,7 @@ export class RunEngine {
       this.#requireCapsule(capsuleId),
     );
     assertCapsuleAcceptsOperation(capsule, destroy ? "destroy" : "update");
+    if (destroy) await this.#assertPreviousDestroySettled(capsuleId);
     const requiredReportId = internal.requireCurrentCompatibilityReport ? internal.compatibilityReportId : undefined;
     if (internal.requireCurrentCompatibilityReport &&
         (!requiredReportId || capsule.compatibilityReportId !== requiredReportId)) {
@@ -11147,6 +11163,7 @@ export class RunEngine {
       phase: planRun.operation === "destroy" ? "destroy" : "apply",
       planOperation: planRun.operation,
       plannedCapsuleStateVersionId: planRun.capsuleCurrentStateVersionId,
+      now: this.#now(),
     }))) {
       throw new OpenTofuControllerError(
         "failed_precondition",

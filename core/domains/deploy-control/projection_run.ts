@@ -16,6 +16,7 @@
  *     back-compat; a legacy `blocked` row coerces to `failed`.
  */
 
+import { destroyResultUnconfirmed } from "./run_credential_context.ts";
 import type {
   ApplyRun,
   OpenTofuOperation,
@@ -380,6 +381,9 @@ function errorCodeFromApply(applyRun: ApplyRun): string {
   const code = applyRun.diagnostics?.find(
     (diagnostic) => diagnostic.severity === "error" && diagnostic.code,
   )?.code ?? "apply_failed";
+  // A removal can be repeated: the next one removes only what is left.
+  if ((code === "runner_rejected" || code === "runner_mutation_indeterminate") &&
+    destroyResultUnconfirmed(applyRun)) return "removal_unconfirmed";
   // A rejected reply can follow a dispatched mutation. Keep the raw reason
   // in the audit log. Missing State does not prove an operation never began.
   if (code === "runner_rejected" && applyRun.auditEvents.some(

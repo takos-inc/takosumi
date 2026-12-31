@@ -52,6 +52,7 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "runError.notDispatched": "Execution stopped before sending any changes to the cloud. You can review the changes again.",
   "runError.runnerRejected": "The execution destination declined the request. Check its settings and the run status.",
   "runError.mutationIndeterminate": "The operation's outcome is unknown. Ask an operator to check it before running it again.",
+  "runError.removalUnconfirmed": "We couldn't confirm the result of the uninstall. Try again in about 15 minutes to remove whatever is left.",
   "runError.outputProjectionFailed": "The changes were applied and their state was saved. The app's outputs are unavailable. Review the uninstall or ask an operator about recovery.",
   "runError.planBillingSubscriptionRequired": "This operation requires a subscription. Ask the billing administrator to check the subscription status.",
   "runError.planBillingMonthlySpendingLimit": "The monthly spending limit blocks this operation. Check this month’s usage and spending limit.",
