@@ -1773,6 +1773,12 @@ export class CapsulesService {
       : await abandon();
   }
 
+  /** Read-only hint: the latest decisive Run now certifies this app as safe.
+   * Every command still repeats the full admission check itself. */
+  async runtimeSafetyConfirmed(capsuleId: string): Promise<boolean> {
+    return (await this.#store.getCapsuleRuntimeSafety(capsuleId))?.phase === "safe";
+  }
+
   /** Read-only hint; the removal command must recheck this evidence at commit. */
   async canDetachUndispatchedDestroy(capsule: Capsule, attemptId: string): Promise<boolean> {
     if (!capsule?.id || capsule.status !== "error" || !attemptId?.trim()) return false;

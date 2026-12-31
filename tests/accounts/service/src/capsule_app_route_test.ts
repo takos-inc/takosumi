@@ -755,6 +755,36 @@ test("only the owner detail offers a proven pre-dispatch destroy detachment", as
   expect((await h.app()).uninstall.undispatchedDestroyRunId).toBeUndefined();
 });
 
+test("a safety refusal stops blocking removal once the doubt it reported is settled", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_settled_doubt" });
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("applied_review", now - 9_000));
+  await h.ledger.putApplyRun(applyRun("applied", "applied_review", now - 8_000, { finishedAt: now - 7_000 }));
+  await h.ledger.putPlanRun(planRun("first_removal_review", now - 6_000, { operation: "destroy" }));
+  const attempt = (code: string) => applyRun("first_removal", "first_removal_review", now - 5_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 4_000,
+    diagnostics: [{ severity: "error", code, message: "Refused" }],
+    auditEvents: [{ id: "failed", type: "destroy.failed", at: now - 4_000, data: { providerDispatched: true } }] as never,
+  });
+  await h.ledger.putApplyRun(attempt("runner_failed"));
+  await h.ledger.putPlanRun(planRun("second_removal_review", now - 3_000, { operation: "destroy" }));
+  await h.ledger.putApplyRun(applyRun("second_removal", "second_removal_review", now - 2_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 1_000,
+    diagnostics: [{ severity: "error", code: "runtime_safety_mismatch", message: "Stopped before dispatch" }],
+  }));
+  expect((await h.app()).latestRun?.errorCode).toBe("runtime_safety_mismatch");
+  // The earlier attempt is now proven never to have reached the provider.
+  await h.ledger.putApplyRun(attempt("runner_mutation_not_dispatched"));
+  const settled = await h.app();
+  expect(settled.latestRun).toMatchObject({ id: "second_removal", status: "failed" });
+  expect(JSON.stringify(settled)).not.toContain("runtime_safety_mismatch");
+  expect(settled.uninstall.mode).not.toBe("none");
+  Object.assign(h.operations.capsules, {
+    runtimeSafetyConfirmed: async () => { throw new Error("read unavailable"); },
+  });
+  expect((await h.app()).latestRun?.errorCode).toBe("runtime_safety_mismatch");
+});
+
 test("force removal passes the exact reviewed destroy ID only through a current owner session", async () => {
   const h = await fixture({ currentStateVersionId: "sv_detach_post" });
   await h.core.appOwnership.initializeOwnershipIfMissing({

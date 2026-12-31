@@ -630,7 +630,7 @@ async function readAppOverview(
 
   // Facts that decide the state are required: a failed read fails the request
   // instead of answering with a state the control plane did not establish.
-  const [latestRun, coordinator, rawConnectionIssues, admission, untouchedDraft] = destroyed
+  const [recordedRun, coordinator, rawConnectionIssues, admission, untouchedDraft] = destroyed
     ? [undefined, undefined, [], { schedule: false, cancel: false }, false] as const
     : await Promise.all([
         readLatestLifecycleRun(operations, capsule),
@@ -657,6 +657,7 @@ async function readAppOverview(
           ? isUntouchedUnappliedDraft(operations, capsule)
           : Promise.resolve(false),
       ]);
+  const latestRun = await withoutSettledSafetyRefusal(operations, capsule, recordedRun);
   const readDestroyIds = operations.listCapsuleAppliedDestroyConnectionIds;
   const destroyIds = rawConnectionIssues.length > 0 && applied && !destroyed && readDestroyIds
     ? await optional(() => readDestroyIds.call(operations, capsule, options?.owner))
@@ -1132,6 +1133,21 @@ async function readDriftDetected(
     }
   }
   return { runId: driftRun.id, summary: { add, change, destroy } };
+}
+
+/** A safety refusal sent nothing itself; it reports doubt left by an earlier
+ * Run. Once that doubt is settled as safe, it is an ordinary failure that the
+ * owner can retry. An unavailable or unsafe reading keeps the stop. */
+async function withoutSettledSafetyRefusal<R extends CapsuleAppLatestRun>(
+  operations: ControlPlaneOperations, capsule: Capsule, run: R | undefined,
+): Promise<R | undefined> {
+  if (run?.status !== "failed" || run.errorCode !== "runtime_safety_mismatch" ||
+    (capsule.status !== "active" && capsule.status !== "stale") ||
+    !operations.capsules.runtimeSafetyConfirmed) return run;
+  const safe = await optional(() => operations.capsules.runtimeSafetyConfirmed!(capsule.id));
+  if (safe.value !== true) return run;
+  const { errorCode: _settled, ...rest } = run;
+  return rest as R;
 }
 
 async function readLatestLifecycleRun(

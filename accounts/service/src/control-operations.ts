@@ -473,6 +473,8 @@ export interface ControlPlaneOperations {
       owner?: Pick<CommitCapsuleForceRemovalInput, "expectedAppAuthority" | "expectedWorkspaceOwnerId">,
     ): Promise<Capsule>;
     /** Exact read-only Core proof for the current failed pre-dispatch destroy. */
+    /** Whether the app's current runtime evidence is safe again. */
+    runtimeSafetyConfirmed?(capsuleId: string): Promise<boolean>;
     canDetachUndispatchedDestroy?(capsule: Capsule, attemptId: string): Promise<boolean>;
     /** Stage one of a two-stage uninstall; absent on hosts without it. */
     scheduleCapsuleUninstall?(
