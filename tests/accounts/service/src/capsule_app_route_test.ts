@@ -337,10 +337,14 @@ test("sign-in recovery shows only the trusted public origin to an app owner and 
   const uncertain = await h.app();
   expect(uncertain.signInRecovery).toEqual({ status: "unverified" });
   expect(uncertain.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
-  await h.ledger.putCapsule({ ...capsule!, status: "error" });
+  await h.ledger.putCapsule({ ...capsule!, status: "error", currentStateGeneration: 2 });
   const errored = await h.app();
   expect(errored.state).toBe("needs_attention");
   expect(errored.signInRecovery?.status).toBe("unverified");
+  await h.ledger.putCapsule({
+    ...capsule!, status: "error", currentStateGeneration: 1, currentOutputId: undefined,
+  });
+  expect((await h.app()).signInRecovery).toBeUndefined();
   expect(errored.problems.some((problem) => problem.code === "capsule_error")).toBe(true);
 });
 

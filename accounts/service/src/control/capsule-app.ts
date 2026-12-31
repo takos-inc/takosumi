@@ -567,6 +567,10 @@ async function readAppSignInRecovery(
   if (!issuer || !config) return undefined;
   const result = inspected ?? await appSignInMismatch(ctx, capsule, config, true);
   if (!result.declared || result.value === false) return undefined;
+  // A first install that stopped partway has not registered sign-in yet. Its
+  // own card already offers to continue, so nothing is wrong with sign-in.
+  if (!result.failed && result.value === undefined && capsule.status === "error" &&
+    capsule.currentStateGeneration <= 1 && !capsule.currentOutputId) return undefined;
   // Missing or unreadable registration is unverified, never evidence of drift.
   if (result.value !== true) return { status: "unverified" };
   const currentLoginOrigin = validIssuerSetting(issuer) ? new URL(issuer).origin : undefined;
