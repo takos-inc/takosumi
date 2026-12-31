@@ -26,6 +26,18 @@ process-local ordering does not isolate another Runner process under the same
 UID, survive a Runner restart, or replace the selected substrate's tenant
 isolation and teardown evidence.
 
+While a source build runs, the Runner keeps that Run's uploaded State, Plan and
+lockfile in memory and removes them from its workspace. It then discards
+anything the build left beside the source, checks the reviewed Plan digest again
+immediately before Apply, and refuses a build that changed a reachable
+OpenTofu configuration file or the dependency lock. Builds may only produce
+application artifacts.
+
+These controls protect one Run. A Runner process that serves several Runs keeps
+their finished workspaces under one UID, where a later build can read them. Use
+one container or microVM per Run, as the Cloudflare and Docker executors do,
+unless every app on that Runner belongs to the same trust boundary.
+
 ## Provider acquisition
 
 The standard and metered images contain no provider packages. The Runner
