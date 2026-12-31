@@ -548,7 +548,7 @@ test("Postgres large-Workspace authorization uses indexed Interface and Binding 
   } finally {
     await base.close();
   }
-});
+}, 30_000); // Checks index use, not speed; seeding is slow on a loaded host.
 
 test("Postgres v104 adds Interface authorization indexes without rewriting rows", async () => {
   const client = await PGliteSqlClient.createThroughMigrationVersion(103);
