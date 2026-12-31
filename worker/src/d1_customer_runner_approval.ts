@@ -312,7 +312,9 @@ export async function writeD1CustomerRunnerApproval(
   const consent = app.kind === "current" ? app.approval :
     found && await currentConsent(db, invocation, found.plan, enrollment, head);
   if (!consent) deny();
-  const expiresAt = Math.min(now + 60_000, run.heartbeat_at! + RUN_HEARTBEAT_STALE_MS,
+  // The Runner host ends the task at this time, so it has to cover the whole
+  // job, not only its start. Every relayed request rechecks the live lease.
+  const expiresAt = Math.min(run.heartbeat_at! + RUN_HEARTBEAT_STALE_MS,
     control.deadlineAt ?? Number.MAX_SAFE_INTEGER,
     found?.plan.expiresAt === undefined ? Number.MAX_SAFE_INTEGER : Date.parse(found.plan.expiresAt));
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) deny();

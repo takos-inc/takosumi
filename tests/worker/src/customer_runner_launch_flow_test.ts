@@ -232,3 +232,40 @@ test("only a failure before the one job is sent proves an app change never start
   expect(await run({ open: 403, phase: "plan" })).toBe("undecided");
   expect(await run({ open: 403, aborted: true })).toBe("undecided");
 });
+
+test("a job is told to stop before the Runner host cuts off its reply", async () => {
+  const task = { connectionId: "conn_1", ownerAccountId: "owner", workspaceId: "spc_1",
+    executorId: "executor_1", imageDigest, capsuleId: "cap_1", planRunId: "plan_1",
+    requestedBy: "owner", runId: "apply_1", phase: "destroy" as const, profileId,
+    connectionRevision: "revision_1" };
+  const digest = await stableJsonDigest(task);
+  const send = async (asked?: string) => {
+    let budget: string | null = null;
+    const driver = remoteContainerDriver({ origin: "https://customer-runner.internal", profileId,
+      contextForRun: async () => ({}) as ContainerHostContext,
+      client: { async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/open")) return new Response(JSON.stringify({ runId: task.runId, profileId,
+          imageDigest, isolation: "single-run", invocationDigest: digest }),
+        { status: 201, headers: { "content-type": "application/json" } });
+        if (path.endsWith("/retire")) return new Response(null, { status: 204 });
+        budget = request.headers.get("x-takosumi-runner-budget-ms");
+        return Response.json({});
+      } } });
+    const expiresAt = Date.now() + 600_000;
+    await driver.withTask(task, { runLease: { runId: task.runId, leaseToken: "lease" },
+      approvalExpiresAt: expiresAt, checkClaim: async () => {} },
+    { executionApproved: true, spendingApproved: true, approvalId: "approval", expiresAt },
+    async (_receipt, transport) => {
+      await transport.fetch(new Request("https://guest/runs/plan_1", { method: "POST", body: "{}",
+        ...(asked ? { headers: { "x-takosumi-runner-budget-ms": asked } } : {}) }));
+    });
+    return Number(budget);
+  };
+  for (const asked of [undefined, "780000"]) {
+    const budget = await send(asked);
+    expect(budget).toBeGreaterThan(500_000);
+    expect(budget).toBeLessThanOrEqual(570_000);
+  }
+  expect(await send("120000")).toBe(120_000);
+});

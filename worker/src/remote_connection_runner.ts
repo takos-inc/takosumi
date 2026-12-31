@@ -5,7 +5,7 @@ import {
   OpenTofuControllerError, OpenTofuRunnerExecutionError, OpenTofuRunnerInfrastructureError,
 } from "../../core/domains/deploy-control/errors.ts";
 import { readBoundedResponseBytes } from "./runner_artifact_reads.ts";
-import { RUNNER_MUTATION_NOT_DISPATCHED_CODE } from "./runner_protocol.ts";
+import { RUNNER_MUTATION_NOT_DISPATCHED_CODE, RUNNER_RUN_BUDGET_MS_HEADER } from "./runner_protocol.ts";
 import { connectionContainerLauncher, type ContainerDriver } from "./connection_container_runner.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { ContainerHostContext } from "./connection_run_relay.ts";
@@ -20,6 +20,9 @@ type RemoteHost = {
   readonly accountId?: string;
   readonly imageName?: string;
 };
+
+/** Kept back from the job so its result and state can still be read. */
+const RESULT_RESERVE_MS = 30_000;
 
 function unavailable(): never {
   throw new Error("Private Runner task unavailable");
@@ -169,6 +172,14 @@ export function remoteContainerDriver(host: RemoteHost): ContainerDriver {
               // Reuse the relay's bounded stream. A second copy of a 50 MiB
               // source archive would compete with the original in one isolate.
               if (request.method !== "GET" && Date.now() >= expiresAt) unavailable();
+              if (submitting) {
+                // The host cuts the reply off at expiresAt. Let the job stop
+                // itself first, with time left to read its state back.
+                const left = Math.max(0, expiresAt - Date.now() - RESULT_RESERVE_MS);
+                const asked = headers.get(RUNNER_RUN_BUDGET_MS_HEADER);
+                const budget = asked !== null && /^\d{1,9}$/u.test(asked) ? Number(asked) : Infinity;
+                headers.set(RUNNER_RUN_BUDGET_MS_HEADER, String(Math.min(budget, left)));
+              }
               const init = {
                 method: request.method, headers, redirect: "manual" as const, signal: request.signal,
                 body: request.body, duplex: "half" as const,

@@ -111,6 +111,9 @@ test("registered customer app review admits one exact retry Plan without a Git c
   const applyInvocation = { ...invocation, phase: "apply" as const, runId: applyRunId };
   const applyControl = { runLease: { runId: applyRunId, leaseToken: applyLease } };
   const applyApproval = await writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl);
+  // The Runner host ends the task when this expires, so it must outlast an
+  // Apply or Destroy of several minutes, not just the launch.
+  expect(applyApproval.expiresAt - Date.now()).toBeGreaterThan(9 * 60_000);
   expect((await reader(await stableJsonDigest(applyInvocation)))?.approval.approvalId).toBe(applyApproval.approvalId);
   const checkApply = await claimD1ConnectionLaunch(f.db, applyInvocation, applyControl,
     applyApproval, host.hostOptionId);
