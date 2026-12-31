@@ -897,6 +897,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         }
         await expectNoHorizontalOverflow(page, "execution cost on the update shortcut");
         await version.locator("details.ap-version-disclosure").first().locator("summary").click();
+        // The section has the action itself; a second one here would do nothing.
+        await expect(header).toHaveCount(0);
         await expect(version.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
         await showAppOverview(page);
         await header.click();

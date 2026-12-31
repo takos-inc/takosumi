@@ -1240,7 +1240,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       )}
                     </Match>
                   </Switch>
-                  <Show when={updateAvailable(view()) && (!reviewBusy() || startingIn("version"))}>
+                  {/* The version section shows the price and has this action itself. */}
+                  <Show when={activeSection() !== "version" && updateAvailable(view()) && (!reviewBusy() || startingIn("version"))}>
                     <Button
                       variant="secondary"
                       type="button"
