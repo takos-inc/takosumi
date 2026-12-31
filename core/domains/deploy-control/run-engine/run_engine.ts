@@ -3966,6 +3966,9 @@ export class RunEngine {
         ...(destroy && appliedPlan?.protectedModuleInputs
           ? { appliedModuleInputs: appliedPlan.protectedModuleInputs }
           : {}),
+        ...(destroy && appliedPlan?.compatibilityReportId
+          ? { appliedCompatibilityReportId: appliedPlan.compatibilityReportId }
+          : {}),
         ...(destroyProviderSelection?.destroyConnectionRecovery
           ? { destroyConnectionRecovery: destroyProviderSelection.destroyConnectionRecovery }
           : {}),
@@ -4392,6 +4395,7 @@ export class RunEngine {
   /** Builds a plan request for the Capsule's selected Git module. */
   async #capsulePlanRequest(input: {
     readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
+    readonly appliedCompatibilityReportId?: string;
     readonly capsule: Capsule;
     readonly installConfig: InstallConfig;
     readonly variableConfig?: InstallConfig;
@@ -4475,6 +4479,7 @@ export class RunEngine {
   async #genericCapsulePlanRequest(
     input: {
       readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
+      readonly appliedCompatibilityReportId?: string;
       readonly capsule: Capsule;
       readonly installConfig: InstallConfig;
       readonly variableConfig?: InstallConfig;
@@ -4558,13 +4563,19 @@ export class RunEngine {
         readWithoutReport: input.operation === "destroy",
       },
     );
+    // A customer's own Runner reads source only inside a Run. The applied
+    // version's saved report then names the inputs this module accepts.
+    const appliedReport = input.operation === "destroy" && !appliedInputs && !sourceFiles
+      ? await this.#appliedModuleReport(input)
+      : undefined;
+    const inputReport = input.compatibilityReport ?? appliedReport;
     const declaredInputs = declaredGenericCapsuleInputs(
       sourceFiles,
-      appliedInputs?.declarations?.map(({ name }) => name) ?? input.compatibilityReport?.rootModuleVariables,
+      appliedInputs?.declarations?.map(({ name }) => name) ?? inputReport?.rootModuleVariables,
     );
     const moduleVariableDeclarations =
       appliedInputs?.declarations ??
-      input.compatibilityReport?.rootModuleVariableDeclarations ??
+      inputReport?.rootModuleVariableDeclarations ??
       (sourceFiles ? collectRootModuleVariableDeclarations(sourceFiles) : undefined);
     // The module's `workspace_id` context input is the Capsule's frozen
     // derivation scope: apps build storage paths, cookie contexts and resource
@@ -5080,6 +5091,26 @@ export class RunEngine {
       },
       compatibilityReport,
     );
+  }
+
+  /** Input names only. A missing or unreadable report never blocks teardown. */
+  async #appliedModuleReport(input: {
+    readonly appliedCompatibilityReportId?: string;
+    readonly capsule: Capsule;
+    readonly snapshot: SourceSnapshot;
+    readonly modulePath: string | undefined;
+  }): Promise<CapsuleCompatibilityReport | undefined> {
+    if (!input.appliedCompatibilityReportId) return undefined;
+    const report = await this.#store
+      .getCapsuleCompatibilityReport(input.appliedCompatibilityReportId)
+      .catch(() => undefined);
+    return report?.id === input.appliedCompatibilityReportId &&
+      report.sourceId === input.capsule.sourceId &&
+      report.sourceSnapshotId === input.snapshot.id &&
+      (report.capsuleId === undefined || report.capsuleId === input.capsule.id) &&
+      report.modulePath === normalizeCompatibilityReportModulePath(input.modulePath)
+      ? report
+      : undefined;
   }
 
   async #sourceModuleFilesForGenericCapsule(

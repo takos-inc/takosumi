@@ -3239,7 +3239,9 @@ variable "account_id" {
   expect(root["outputs.tf"]!.match(/output "build_metadata"/g)).toHaveLength(1);
 });
 
-test("Destroy Plan keeps declared provider defaults from its applied module without compatibility admission", async () => {
+// A customer's own Runner cannot serve source reads outside a Run, so the
+// applied version's saved report must name the inputs instead.
+for (const sourceReadable of [true, false]) test(`Destroy Plan keeps declared provider defaults from its applied module without compatibility admission (source ${sourceReadable ? "readable" : "unavailable"})`, async () => {
   const store = new LegacyFlatCompatibilityReportReadStore();
   const runner = recordingRunner();
   const seeded = await seedRunnableCapsuleModel(store, {
@@ -3282,8 +3284,10 @@ output "launch_url" { value = "https://generic-inputs.example.test" }
   const readSource = sourcesService.readCapsuleSourceFiles.bind(sourcesService);
   sourcesService.readCapsuleSourceFiles = (snapshot, options) => {
     sourceReads.push({ id: snapshot.id, modulePath: options?.modulePath });
+    if (sourceFailing) return Promise.reject(new Error("no Runner for source reads"));
     return readSource(snapshot, options);
   };
+  let sourceFailing = false;
   const profile = multiProviderRunnerProfile();
   const vault = countingProviderVault();
   const controller = controllerWith(store, runner, { sourcesService,
@@ -3296,7 +3300,8 @@ output "launch_url" { value = "https://generic-inputs.example.test" }
   await store.putSourceSnapshot({ ...seeded.snapshot, id: "snap_unapplied_newer",
     archiveRef: "workspaces/other/source-new.tar.zst", fetchedAt: "2026-06-08T00:00:00.000Z" });
   sourceReads.length = 0;
-  store.failCompatibilityReportReads = true;
+  sourceFailing = !sourceReadable;
+  store.failCompatibilityReportReads = sourceReadable;
   const destroy = await controller.createCapsuleDestroyPlan(seeded.capsule.id);
   expect(destroy.planRun.status).toBe("waiting_approval");
   const job = runner.planJobs[1]!;
