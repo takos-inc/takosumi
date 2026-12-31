@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   recordedBillingShare, recordedBillingTotal, readWebBillingUsage, webBillingCapMicros, webBillingMoney,
-  webBillingPaymentUrl, webBillingRemaining, webBillingRequest, WebBillingError,
+  webBillingNearCap, webBillingPaymentUrl, webBillingRemaining, webBillingRequest, WebBillingError,
 } from "../../../../dashboard/src/lib/web-billing.ts";
 
 const usage = {
@@ -70,6 +70,11 @@ test("remaining cap uses the larger of posted plus reserved and projected totals
     maximumMicros: 1_000_000 })).toBe("< $0.01");
   expect(webBillingRemaining({ ...usage, maximumMicros: null })).toBeUndefined();
   expect(webBillingRemaining({ ...usage, projected: "1e3" })).toBeUndefined();
+  expect(webBillingNearCap(usage)).toBe(false);
+  expect(webBillingNearCap({ ...usage, projected: "9.59" })).toBe(false);
+  expect(webBillingNearCap({ ...usage, projected: "9.6" })).toBe(true);
+  expect(webBillingNearCap({ ...usage, reserved: "9" })).toBe(true);
+  expect(webBillingNearCap({ ...usage, maximumMicros: null })).toBe(false);
 });
 
 test("limit review, apply and read replies cannot be interchanged or change the amount", async () => {

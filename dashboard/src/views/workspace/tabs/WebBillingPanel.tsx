@@ -3,7 +3,7 @@ import { ChevronDown, RefreshCw } from "lucide-solid";
 import { formatDate, formatDateTime, t, type MessageKey } from "../../../i18n/index.ts";
 import { formatUsdMicros } from "../../../lib/billing-format.ts";
 import {
-  readWebBillingUsage, webBillingRemaining, type WebBillingUsage,
+  readWebBillingUsage, webBillingNearCap, webBillingRemaining, type WebBillingUsage,
   WebBillingError, recordedBillingShare, recordedBillingTotal, webBillingCapInput, webBillingCapMicros, webBillingMoney,
   webBillingPaymentUrl, webBillingRequest, webBillingRequestId,
   type WebBillingPlan, type WebBillingQuote, type WebBillingRate, type WebBillingService, type WebPaymentReview,
@@ -119,7 +119,7 @@ function errorKey(error: unknown): string {
 }
 
 /** Shared amounts, without checkout controls or service links. */
-function BillingTotals(props: { usage: WebBillingUsage; canChangeCap?: boolean; onCapChange?: () => void; capChangeBusy?: boolean }) {
+function BillingTotals(props: { usage: WebBillingUsage; runningApps?: boolean; canChangeCap?: boolean; onCapChange?: () => void; capChangeBusy?: boolean }) {
   const share = () => recordedBillingShare(props.usage);
   const remaining = () => props.usage.state === "current" ? webBillingRemaining(props.usage) : undefined;
   return (
@@ -152,6 +152,10 @@ function BillingTotals(props: { usage: WebBillingUsage; canChangeCap?: boolean; 
               ? "billing.web.remaining" : "billing.web.remainingAfterHold", { amount: amount() })}</span>
           )}</Show>
         </div>
+      </Show>
+      {/* A running-apps contract fixes its limit, so there is no edit button. */}
+      <Show when={props.usage.state === "current" && props.runningApps && webBillingNearCap(props.usage)}>
+        <p class="web-billing-muted" role="status" data-testid="web-billing-near-cap">{t("billing.web.nearCap")}</p>
       </Show>
     </>
   );
@@ -747,7 +751,7 @@ export default function WebBillingPanel(props: {
           <>
             <Show when={!quote() && !isNew(current())}>
               <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
-                <BillingTotals usage={current()} capChangeBusy={busy()}
+                <BillingTotals usage={current()} runningApps={current().active.runtime} capChangeBusy={busy()}
                   canChangeCap={canEditCap() && validCap()}
                   onCapChange={openCapEditor} />
                 <Show when={current().breakdown || current().basePaidMicros > 0 || current().usage !== "0"}>

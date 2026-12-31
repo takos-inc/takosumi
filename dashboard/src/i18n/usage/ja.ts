@@ -19,6 +19,7 @@ export const jaUsage = {
   "billing.web.capChangeEffect": "今期から毎月適用します。これまでの利用額は変わりません。上限の変更だけで課金や実行は始まりません。",
   "billing.web.stopEditing": "やめる",
   "billing.web.applyCapChange": "上限を変更",
+  "billing.web.nearCap": "上限に達すると、稼働中のアプリの新しい書込みなどが止まります。上限を上げるには、アプリの稼働を解約し、上限を変えて契約し直してから、アプリを再開してください。その間アプリは止まります。",
   "billing.web.capChanged": "月間上限を変更しました。",
   "billing.web.remaining": "上限まであと {amount}",
   "billing.web.remainingAfterHold": "上限まであと {amount}（確保分を除く）",

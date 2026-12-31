@@ -252,15 +252,24 @@ function usageAtoms(value: string): bigint {
 /** Safe headroom after both recorded and reserved use. Fractional cents are
  * truncated, never rounded up, and a sub-cent remainder is labeled explicitly. */
 export function webBillingRemaining(usage: WebBillingUsage): string | undefined {
+  const remaining = remainingAtoms(usage);
+  if (remaining === undefined) return undefined;
+  if (remaining > 0n && remaining < 1_000_000n) return "< $0.01";
+  const cents = remaining / 1_000_000n;
+  return `$${(cents / 100n).toLocaleString("en-US")}.${(cents % 100n).toString().padStart(2, "0")}`;
+}
+/** Holds count too, because new work stops when they fill the limit. */
+export function webBillingNearCap(usage: WebBillingUsage): boolean {
+  const remaining = remainingAtoms(usage);
+  return remaining !== undefined && remaining * 5n <= BigInt(usage.maximumMicros!) * 100n;
+}
+function remainingAtoms(usage: WebBillingUsage): bigint | undefined {
   if (!validWebBillingUsage(usage) || usage.maximumMicros === null) return undefined;
   const cap = BigInt(usage.maximumMicros) * 100n;
   const committed = BigInt(usage.basePaidMicros) * 100n + usageAtoms(usage.usage) + usageAtoms(usage.reserved);
   const projected = usageAtoms(usage.projected);
   const used = committed > projected ? committed : projected;
-  const remaining = cap > used ? cap - used : 0n;
-  if (remaining > 0n && remaining < 1_000_000n) return "< $0.01";
-  const cents = remaining / 1_000_000n;
-  return `$${(cents / 100n).toLocaleString("en-US")}.${(cents % 100n).toString().padStart(2, "0")}`;
+  return cap > used ? cap - used : 0n;
 }
 async function webBillingResponse(fetchImpl: typeof fetch, headers: HeadersInit, command?: WebBillingCommand): Promise<Response> {
   const response = await fetchImpl("/__takosumi/platform/web-billing", {
