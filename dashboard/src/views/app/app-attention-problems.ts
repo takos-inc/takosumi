@@ -1,13 +1,10 @@
 import type { CapsuleAppProblem, CapsuleAppView } from "../../lib/control-api-core.ts";
-import { isAppRemovalRun } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
 import {
   appUninstallConnectionNotice,
   appUninstallFailure,
 } from "../../lib/capsule-uninstall.ts";
-import {
-  runApplyRequiresRecovery,
-  runRequiresStateCheck,
-} from "../../lib/run-errors.ts";
+import { runApplyRequiresRecovery } from "../../lib/run-errors.ts";
 import type { MessageKey } from "../../i18n/index.ts";
 
 type ConnectionCopy = { readonly title: MessageKey; readonly hint: MessageKey; readonly action: MessageKey };
@@ -158,8 +155,7 @@ export function attentionBannerRendersPrimaryAction(
     showUninstallCard &&
     uninstallFailed !== undefined &&
     options.canUninstall !== false &&
-    !runRequiresStateCheck(view.latestRun) &&
-    !runRequiresStateCheck(uninstallFailed) &&
+    !appRemovalStateIssue(view) &&
     !uninstallConnectionNotice;
   if (uninstallCardRendersRetry) return true;
 

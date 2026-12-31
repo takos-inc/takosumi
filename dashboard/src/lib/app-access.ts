@@ -4,20 +4,24 @@ import { getWorkspace, listMembers } from "./control-api-apps-read.ts";
 import { throwIfReadRetired, type ControlReadScope } from "./control-transport.ts";
 import { runApplyRequiresRecovery, runRequiresStateCheck } from "takosumi-contract";
 
+type RemovalView = Pick<CapsuleAppView, "latestRun" | "problems"> & Partial<CapsuleAppView>;
+
 /** A draft may have reached the cloud even if no state was saved. */
-export function appRemovalStateIssue(view: Pick<CapsuleAppView, "latestRun" | "problems">) {
+export function appRemovalStateIssue(view: RemovalView) {
+  // The refused removal sent nothing. The server checks again on every new one.
+  if (undispatchedRemoval(view)) return;
   if (runRequiresStateCheck(view.latestRun)) return view.latestRun.errorCode;
   return view.problems.find(runRequiresStateCheck)?.errorCode;
 }
 
 /** A verified pre-dispatch failure can retire only the matching management
  * assignment. It cannot make the remote state safe for another operation. */
-export function undispatchedRemoval(view: CapsuleAppView): string | undefined {
+export function undispatchedRemoval(view: RemovalView): string | undefined {
   const run = view.latestRun;
-  const id = view.uninstall.undispatchedDestroyRunId;
+  const id = view.uninstall?.undispatchedDestroyRunId;
   if (view.viewerRole !== "owner" || !view.applied || view.status !== "error" ||
-    view.state !== "needs_attention" || view.uninstall.scheduled ||
-    view.progress.run || view.progress.review || view.progress.revisionPreparing ||
+    view.state !== "needs_attention" || view.uninstall?.scheduled ||
+    view.progress?.run || view.progress?.review || view.progress?.revisionPreparing ||
     typeof id !== "string" || !id.trim() || run?.id !== id ||
     run.type !== "destroy_apply" || run.status !== "failed" ||
     run.errorCode !== "runtime_safety_mismatch") return;

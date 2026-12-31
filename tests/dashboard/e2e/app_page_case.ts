@@ -8804,7 +8804,8 @@ function registerPhoneOpenCases() {
         await page.reload();
         await expect(detach).toBeEnabled();
         await expect(panel).toContainText("You can stop managing this app");
-        await expect(panel.getByRole("button", { name: /Retry|Try again|Choose connection for uninstall/ })).toHaveCount(0);
+        // The refusal sent nothing, so the same removal can be reviewed again.
+        await expect(panel.getByRole("button", { name: /Retry|Try again/ })).toHaveCount(disconnected ? 0 : 1);
         await detach.click();
         const dialog = page.getByRole("dialog");
         await expect(dialog).toContainText("No deletion request will be sent to the cloud");

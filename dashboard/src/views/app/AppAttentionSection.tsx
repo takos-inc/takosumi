@@ -838,7 +838,6 @@ export default function AppAttentionSection(props: {
                       when={
                         props.canUninstall !== false &&
                         !outcomeUnknown() &&
-                        !runRequiresStateCheck(problem()) &&
                         !uninstallConnectionNotice()
                       }
                     >
