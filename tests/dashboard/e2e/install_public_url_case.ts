@@ -178,7 +178,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       const output = url.locator(`output[data-variable-name="${urlVariable}"]`);
       await expect(output).toHaveText(standardUrl(originalName));
       const appTitle = page.getByRole("heading", { level: 1 });
-      await expect(appTitle).toHaveText("public-url-fixture");
+      await expect(appTitle).toHaveText(originalName);
       expect(fixture.mutations).toEqual([]);
       expect(fixture.metadataReads).toContain(connectionA.id);
 
@@ -196,7 +196,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       await summary.press("Enter");
       await details.locator(":scope > summary").press("Enter");
       await expect(output).toHaveText(standardUrl("renamed-app"));
-      await expect(appTitle).toHaveText("public-url-fixture");
+      await expect(appTitle).toHaveText("renamed-app");
       expect(ownershipProbes).toBe(probesBeforeEditing);
       expect(fixture.continues()).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
