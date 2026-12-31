@@ -7783,6 +7783,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await page.keyboard.press("Escape");
             await expect(launch).toBeFocused();
             await page.keyboard.press("ContextMenu");
+            // The menu takes focus once it is open; arrow keys mean nothing before that.
+            await expect(shared.getByRole("menuitem").first()).toBeFocused();
             await page.keyboard.press("ArrowDown");
             await expect(settings).toBeFocused();
             await page.keyboard.press("Enter");
