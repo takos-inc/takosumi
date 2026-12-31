@@ -364,7 +364,8 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
   await expect(check()).rejects.toThrow("not admitted");
 });
 
-test("app-owned SourceSync claim fences live owner and management epochs", async () => {
+// Epoch 0 is every app that has never been transferred.
+for (const ownershipEpoch of [0, 1]) test(`app-owned SourceSync claim fences live owner and management epochs from ownership epoch ${ownershipEpoch}`, async () => {
   const { db, capsule, profileId } = await fixture();
   const sourceId = "src_owned_connection";
   const runId = "sync_owned_connection";
@@ -374,11 +375,12 @@ test("app-owned SourceSync claim fences live owner and management epochs", async
     status: "active", autoSync: false, createdAt: time, updatedAt: time };
   await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
     values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
-  await db.prepare("update capsules set source_id=? where id=?").bind(sourceId, capsule.id).run();
+  await db.prepare("update capsules set source_id=?, ownership_epoch=? where id=?")
+    .bind(sourceId, ownershipEpoch, capsule.id).run();
   await db.prepare("update capsules set management_epoch=0 where id=?").bind(capsule.id).run();
   const run = { id: runId, kind: "source_sync", status: "running", workspaceId,
     sourceId, runnerProfileId: profileId, actorAccountId: ownerAccountId,
-    ownershipEpoch: 1, appManagementEpoch: 0, url, ref: "main", path: ".",
+    ownershipEpoch, appManagementEpoch: 0, url, ref: "main", path: ".",
     archiveRef: "sources/owned/archive", createdAt: time, updatedAt: time };
   await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
     values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId,
@@ -387,7 +389,7 @@ test("app-owned SourceSync claim fences live owner and management epochs", async
     sourceUrl: url, sourceRef: "main", sourcePath: ".",
     sourceArchiveRef: "sources/owned/archive",
     sourceId, capsuleId: capsule.id, planRunId: runId, runId,
-    requestedBy: ownerAccountId, profileId, ownershipEpoch: 1, appManagementEpoch: 0,
+    requestedBy: ownerAccountId, profileId, ownershipEpoch, appManagementEpoch: 0,
     connectionRevision: await stableJsonDigest(connection) };
   const control = { runLease: { runId, leaseToken: "lease_owned" } };
   const check = await claimD1ConnectionLaunch(db, invocation, control, approval());
@@ -470,7 +472,8 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
   await expect(check()).rejects.toThrow("not admitted");
 });
 
-test("app-owned compatibility claim fences the current ownership epochs", async () => {
+// Epoch 0 is every app that has never been transferred.
+for (const ownershipEpoch of [0, 1]) test(`app-owned compatibility claim fences the current ownership epochs from ownership epoch ${ownershipEpoch}`, async () => {
   const { db, capsule, profileId } = await fixture();
   const sourceId = "src_compat_owned", snapshotId = "snap_compat_owned", runId = "ccr_owned";
   const archiveRef = "apps/owned/source.tar.zst", archiveDigest = "sha256:" + "d".repeat(64);
@@ -479,19 +482,20 @@ test("app-owned compatibility claim fences the current ownership epochs", async 
   const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
     sourceId, capsuleId: capsule.id, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
     actorAccountId: ownerAccountId, ownerCapsuleId: capsule.id, sourceArchiveRef: archiveRef,
-    ownershipEpoch: 1, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false };
+    ownershipEpoch, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false };
   await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
     values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
   await db.prepare(`insert into source_snapshots(id,source_id,record_json,fetched_at)
     values (?,?,?,?)`).bind(snapshotId, sourceId, JSON.stringify(snapshot), time).run();
-  await db.prepare("update capsules set source_id=? where id=?").bind(sourceId, capsule.id).run();
+  await db.prepare("update capsules set source_id=?, ownership_epoch=? where id=?")
+    .bind(sourceId, ownershipEpoch, capsule.id).run();
   await db.prepare(`insert into runs(id,source_id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
     values (?,?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, capsule.id,
       "compatibility_check", "running", "lease_owned_compat", Date.now(), JSON.stringify(run)).run();
   const invocation = { ...target, phase: "compatibility_check" as const, sourceId,
     sourceSnapshotId: snapshotId, sourceArchiveRef: archiveRef, sourceArchiveDigest: archiveDigest,
     capsuleId: capsule.id, planRunId: runId, runId, requestedBy: ownerAccountId, profileId,
-    ownershipEpoch: 1, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false,
+    ownershipEpoch, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false,
     connectionRevision: await stableJsonDigest(connection) };
   const control = { runLease: { runId, leaseToken: "lease_owned_compat" } };
   const check = await claimD1ConnectionLaunch(db, invocation, control, approval());

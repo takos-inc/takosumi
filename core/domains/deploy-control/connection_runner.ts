@@ -330,7 +330,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       (job.ownershipEpoch === undefined) !== (job.appManagementEpoch === undefined) ||
       (job.ownershipEpoch === undefined && !job.installPlanId) ||
       (job.ownershipEpoch !== undefined &&
-        (!Number.isSafeInteger(job.ownershipEpoch) || job.ownershipEpoch < 1 ||
+        (!Number.isSafeInteger(job.ownershipEpoch) || job.ownershipEpoch < 0 ||
           !Number.isSafeInteger(job.appManagementEpoch) || job.appManagementEpoch! < 0))) unavailable();
     const invocation: ConnectionRunnerInvocation = Object.freeze({
       ...target, capsuleId, planRunId: job.runId, runId: job.runId,

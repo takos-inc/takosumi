@@ -202,7 +202,7 @@ async function claimD1ConnectionCompatibilityLaunch(
   const appOwned = input.ownershipEpoch !== undefined;
   let planJson: string | null = null;
   if (appOwned) {
-    if (!Number.isSafeInteger(input.ownershipEpoch) || input.ownershipEpoch! < 1 ||
+    if (!Number.isSafeInteger(input.ownershipEpoch) || input.ownershipEpoch! < 0 ||
       !Number.isSafeInteger(input.appManagementEpoch) || input.appManagementEpoch! < 0) refused();
   } else {
     const planId = input.installPlanId;
@@ -388,7 +388,7 @@ async function claimD1ConnectionSourceLaunch(
   let planId: string | null = null;
   let planJson: string | null = null;
   if (appOwned) {
-    if (!Number.isSafeInteger(input.ownershipEpoch) || input.ownershipEpoch! < 1 ||
+    if (!Number.isSafeInteger(input.ownershipEpoch) || input.ownershipEpoch! < 0 ||
       !Number.isSafeInteger(input.appManagementEpoch) || input.appManagementEpoch! < 0) refused();
   } else {
     planId = source.createdByInstallPlanId ?? null;

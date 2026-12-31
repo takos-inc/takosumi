@@ -97,7 +97,7 @@ function pinnedEpochs(value: Record<string, unknown>) {
   if ((value.ownershipEpoch === undefined) !== (value.appManagementEpoch === undefined))
     throw new TypeError("Runner ownership epochs must be paired");
   if (value.ownershipEpoch === undefined) return {};
-  if (typeof value.ownershipEpoch !== "number" || !Number.isSafeInteger(value.ownershipEpoch) || value.ownershipEpoch < 1 ||
+  if (typeof value.ownershipEpoch !== "number" || !Number.isSafeInteger(value.ownershipEpoch) || value.ownershipEpoch < 0 ||
     typeof value.appManagementEpoch !== "number" || !Number.isSafeInteger(value.appManagementEpoch) || value.appManagementEpoch < 0)
     throw new TypeError("Invalid Runner ownership epochs");
   return { ownershipEpoch: value.ownershipEpoch, appManagementEpoch: value.appManagementEpoch };
