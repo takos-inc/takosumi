@@ -138,6 +138,11 @@ process.stdout.write = (...args) => {
         triggers: ["irreversible", "authority"],
       }),
       expect.objectContaining({
+        surface: "takosumi-control-d1-schema-production-v79-v85",
+        target: "cloudflare-d1:TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID",
+        triggers: ["irreversible", "authority"],
+      }),
+      expect.objectContaining({
         surface: "takosumi-runner-image",
         target: "cloudflare-container:takosumi-runner",
       }),
@@ -472,6 +477,63 @@ test("production v75-v79 surface refuses caller environment, other commands and 
   ]) {
     const result = await schemaDeploy(
       "takosumi-control-d1-schema-production-v75-v79",
+      args,
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/fixed|predecessor|must be plan/);
+    expect(result.stdout).toBe("");
+  }
+});
+
+test("production v79-v85 surface fixes production and injects retained apply", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "takosumi-schema-production-deploy-"));
+  try {
+    const preload = join(temporary, "cli-spy.ts");
+    const cli = resolve(root, "deploy/platform/control_d1_schema_cli.ts");
+    await writeFile(
+      preload,
+      `import { mock } from "bun:test";
+mock.module(${JSON.stringify(cli)}, () => ({
+  runControlD1SchemaProductionV79V85Cli: async (args: string[]) => {
+    console.log(JSON.stringify({ args }));
+    return 0;
+  },
+}));
+`,
+    );
+    const manifest = `sha256:${"b".repeat(64)}`;
+    const result = await schemaDeploy(
+      "takosumi-control-d1-schema-production-v79-v85",
+      ["apply", "--confirm-manifest", manifest],
+      preload,
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      args: [
+        "apply",
+        "--environment",
+        "production",
+        "--confirm-manifest",
+        manifest,
+        "--retain-maintenance-fence",
+      ],
+    });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("production v79-v85 surface refuses caller environment, other commands and predecessor overrides", async () => {
+  for (const args of [
+    ["plan", "--environment", "staging"],
+    ["plan", "--environment=staging"],
+    ["freeze"],
+    ["apply", "--confirm-predecessor-source", "a".repeat(40)],
+    ["release", "--confirm-predecessor-manifest", `sha256:${"c".repeat(64)}`],
+    ["release", "--confirm-fence-source-commit", "a".repeat(40)],
+  ]) {
+    const result = await schemaDeploy(
+      "takosumi-control-d1-schema-production-v79-v85",
       args,
     );
     expect(result.exitCode).toBe(1);

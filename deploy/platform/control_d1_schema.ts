@@ -77,6 +77,17 @@ export const CONTROL_D1_PRODUCTION_V75_V79_TARGET = 79 as const;
 const CONTROL_D1_PRODUCTION_V75_V79_BASELINE = 75 as const;
 const CONTROL_D1_PRODUCTION_V75_V79_TAIL = [76, 77, 78, 79] as const;
 
+/**
+ * Separate fixed owner transition for the TASK-0150 launch (v79 -> v85). It
+ * starts only from the canonical v79 ledger that the v75 -> v79 lane leaves,
+ * after every Worker with a public path or cron accepts v79 through v85.
+ */
+export const CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD = Symbol(
+  "takosumi-control-d1-schema-production-v79-v85",
+);
+export const CONTROL_D1_PRODUCTION_V79_V85_TARGET = 85 as const;
+const CONTROL_D1_PRODUCTION_V79_V85_BASELINE = 79 as const;
+const CONTROL_D1_PRODUCTION_V79_V85_TAIL = [80, 81, 82, 83, 84, 85] as const;
 
 /**
  * Tables deliberately retired by the current OSS control-ledger migration
@@ -360,7 +371,8 @@ export interface ControlD1SchemaApplyOptions {
   /** @internal owner-surface selector; never supplied by public argv. */
   readonly internalGuard?: typeof CONTROL_D1_PRODUCTION_V66_V69_INTERNAL_GUARD |
     typeof CONTROL_D1_PRODUCTION_V66_V75_INTERNAL_GUARD |
-    typeof CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD;
+    typeof CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD |
+    typeof CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD;
 }
 
 export interface ControlD1SchemaFenceResult {
@@ -467,6 +479,9 @@ export async function applyControlD1Schema(
   if (options.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD) {
     await assertControlD1ProductionV75V79ApplyPreflight(database, plan, options);
   }
+  if (options.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD) {
+    await assertControlD1ProductionV79V85ApplyPreflight(database, plan, options);
+  }
   const successorIdentity = {
     sourceCommit: options.sourceCommit,
     manifestDigest: plan.manifestDigest,
@@ -494,7 +509,8 @@ export async function applyControlD1Schema(
       successorIdentity,
       options.activatedAt,
       options.internalGuard === CONTROL_D1_PRODUCTION_V66_V75_INTERNAL_GUARD ||
-        options.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD
+        options.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD ||
+        options.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD
         ? { requireQuiescentRuns: true } : undefined,
     );
   }
@@ -637,6 +653,36 @@ export async function assertControlD1ProductionV75V79ApplyPreflight(
     baseline: CONTROL_D1_PRODUCTION_V75_V79_BASELINE,
     target: CONTROL_D1_PRODUCTION_V75_V79_TARGET, tail: CONTROL_D1_PRODUCTION_V75_V79_TAIL,
     failurePrefix: "production_v75_v79",
+  });
+  await assertControlD1NoActiveRuns(database);
+  return result;
+}
+
+/**
+ * Read-only admission for the fixed production v79 -> v85 owner lane: a fresh
+ * run starts only on the exact canonical v79 ledger with no active fence; a
+ * retry resumes only the same exact active fence at canonical v79 through v85.
+ * Queued/running Runs and retained leases refuse before any fence batch.
+ */
+export async function assertControlD1ProductionV79V85ApplyPreflight(
+  database: D1Database, plan: ControlD1SchemaPlan, options: {
+    readonly sourceCommit: string;
+    readonly environment: string;
+    readonly databaseId?: string;
+    readonly databaseRole?: ControlD1MaintenanceDatabaseRole;
+    readonly releasePolicy?: ControlD1MaintenanceReleasePolicy;
+    readonly sourceExportSha256?: string;
+    readonly retainMaintenanceFence?: boolean;
+    readonly activePredecessorFence?: {
+      readonly sourceCommit: string;
+      readonly manifestDigest: string;
+    };
+  },
+): Promise<{ readonly mode: "new" | "resume"; readonly actualHead: number; readonly pendingMigrationVersions: readonly number[] }> {
+  const result = await assertControlD1ProductionTransitionApplyPreflight(database, plan, options, {
+    baseline: CONTROL_D1_PRODUCTION_V79_V85_BASELINE,
+    target: CONTROL_D1_PRODUCTION_V79_V85_TARGET, tail: CONTROL_D1_PRODUCTION_V79_V85_TAIL,
+    failurePrefix: "production_v79_v85",
   });
   await assertControlD1NoActiveRuns(database);
   return result;

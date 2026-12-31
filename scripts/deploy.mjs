@@ -160,6 +160,14 @@ const CONTROL_SCHEMA_PRODUCTION_V75_V79 = {
   target: "cloudflare-d1:TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID",
 };
 
+// TASK-0150 launch transition from the v79 head the previous lane leaves.
+// It runs only after every Worker with a public path or cron accepts v79 through v85.
+const CONTROL_SCHEMA_PRODUCTION_V79_V85 = {
+  surface: "takosumi-control-d1-schema-production-v79-v85",
+  environment: "production",
+  target: "cloudflare-d1:TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID",
+};
+
 const CONTRACT_PACKAGE = {
   surface: "takosumi-contract-package",
   target: "npm:@takosjp/takosumi-contract",
@@ -579,6 +587,25 @@ const CONTRACT = {
           "read-only source, manifest, target, ledger, environment, and fence mismatches fail closed before fence creation; apply leaves the exact fence active on post-mutation failure, never retries a mutation, and does not invoke a production restore",
       },
     },
+    {
+      surface: CONTROL_SCHEMA_PRODUCTION_V79_V85.surface,
+      target: CONTROL_SCHEMA_PRODUCTION_V79_V85.target,
+      triggers: ["irreversible", "authority"],
+      obligations: {
+        provenance:
+          "delegates the temporary owner-only v79-to-v85 schema CLI; plan, verify, apply, and release are built from the exact v85 canonical manifest and the existing clean-checkout/source guard",
+        "pre-mutation-proof":
+          "the production target is fixed and caller environment overrides are refused; before the first fence mutation, apply refuses queued/running Runs and retained leases, atomically rechecks that boundary in the fence transaction, and admits only the exact canonical ledger prefix at v79 or an exact active in-place fence with the canonical prefix at every canonical head v80 through v85, and never accepts a future ledger or predecessor/export fence; every Worker on this database that has a public path or cron must already accept v79 through v85, because a Worker fails closed on a head it does not know (the 2026-12-25 production Workers stop at v82)",
+        "independent-review":
+          "an independent owner review covers the limited direct-fenced v79-to-v85 transition, populated fault-forward rehearsal, production index volume and measured index-build margin for the v85 index, retained backup/bookmark evidence, runtime compatibility cutoff, retained-fence repair path, and the existing exact-fence release checks",
+        "post-conditions":
+          "apply always retains the exact production in-place fence; after the v85-compatible platform runtime and every other Worker bound to the same Control D1 are read back, the separate target-v85 release verifies and releases that exact fence, followed by authenticated Control read/write smoke",
+        reversal:
+          "schema is forward-only and the retained fence is the recovery boundary; a failure at any partial head v80 through v84 is resumed from the same exact source/manifest/fence and repaired forward, never by down-migration or code rollback to a Worker that cannot read the committed head",
+        "failure-handling":
+          "read-only source, manifest, target, ledger, environment, and fence mismatches fail closed before fence creation; apply leaves the exact fence active on post-mutation failure, never retries a mutation, and does not invoke a production restore",
+      },
+    },
     RUNNER_IMAGE_RELEASE_CONTRACT_SURFACE,
     {
       surface: WEBSITE.surface,
@@ -838,6 +865,44 @@ if (selected === CONTROL_SCHEMA_PRODUCTION_V75_V79.surface) {
     command,
     "--environment",
     CONTROL_SCHEMA_PRODUCTION_V75_V79.environment,
+    ...args,
+  ]));
+}
+if (selected === CONTROL_SCHEMA_PRODUCTION_V79_V85.surface) {
+  const [command, ...args] = process.argv.slice(3);
+  if (
+    args.some((arg) =>
+      arg === "--environment" || arg.startsWith("--environment=")
+    )
+  ) {
+    die("schema environment is fixed by the selected surface");
+  }
+  if (!["plan", "verify", "apply", "release"].includes(command)) {
+    die("production v79-v85 schema command must be plan, verify, apply, or release");
+  }
+  if (
+    args.some(
+      (arg) =>
+        arg === "--confirm-predecessor-source" ||
+        arg === "--confirm-predecessor-manifest" ||
+        arg.startsWith("--confirm-predecessor-source=") ||
+        arg.startsWith("--confirm-predecessor-manifest=") ||
+        arg === "--confirm-fence-source-commit" ||
+        arg.startsWith("--confirm-fence-source-commit=")
+    )
+  ) {
+    die("production v79-v85 schema does not accept predecessor or forward-repair confirmation");
+  }
+  if (command === "apply" && !args.includes("--retain-maintenance-fence")) {
+    args.push("--retain-maintenance-fence");
+  }
+  const { runControlD1SchemaProductionV79V85Cli } = await import(
+    "../deploy/platform/control_d1_schema_cli.ts"
+  );
+  process.exit(await runControlD1SchemaProductionV79V85Cli([
+    command,
+    "--environment",
+    CONTROL_SCHEMA_PRODUCTION_V79_V85.environment,
     ...args,
   ]));
 }
