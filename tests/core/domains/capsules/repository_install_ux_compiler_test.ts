@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import type { CapsuleCompatibilityReport } from "takosumi-contract/capsules";
-import type { RepositoryManifestDocument } from "takosumi-contract/repository-manifest";
+import type { RepositoryInstallUxInput, RepositoryManifestDocument } from "takosumi-contract/repository-manifest";
 import { parseRepositoryManifestText } from "../../../../contract/repository-manifest.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
 import {
   compileRepositoryInstallUx,
   DEFAULT_REPOSITORY_INSTALL_UX_ALLOWED_REQUIREMENT_KINDS,
+  repositoryModuleSecretNames,
 } from "../../../../core/domains/capsules/repository_install_ux_compiler.ts";
 import {
   collectRootModuleOutputDeclarations,
@@ -84,7 +85,7 @@ function report(
     rootModuleVariableDeclarations: [
       { name: "app_url", type: "string", hasDefault: true },
       { name: "project_name", type: "string", hasDefault: false },
-      { name: "push_token", type: "string", hasDefault: false },
+      { name: "push_token", type: "string", hasDefault: false, sensitive: true, ephemeral: true },
     ],
     rootModuleOutputs: [],
     createdAt: "2026-07-29T00:00:00.000Z",
@@ -120,6 +121,27 @@ function compile(
         }
       : { policy }),
   });
+}
+
+function withPushToken(
+  overrides: Partial<RepositoryInstallUxInput>,
+): RepositoryManifestDocument {
+  const module = document.install.modules["."]!;
+  return {
+    ...document,
+    install: {
+      ...document.install,
+      modules: {
+        ...document.install.modules,
+        ".": {
+          ...module,
+          inputs: module.inputs.map((input) => input.name === "push_token"
+            ? { ...input, ...overrides }
+            : input),
+        },
+      },
+    },
+  } as RepositoryManifestDocument;
 }
 
 describe("repository install UX compiler", () => {
@@ -533,10 +555,8 @@ describe("repository install UX compiler", () => {
       ],
       repositoryInstallUx: { status: "accepted" },
     });
-    expect(result.compiled.userVariableNames).toEqual([
-      "app_url",
-      "push_token",
-    ]);
+    expect(result.compiled.userVariableNames).toEqual(["app_url"]);
+    expect(result.compiled.moduleSecretNames).toEqual(["push_token"]);
   });
 
   test("rejects capsule_name-derived values as reviewed user input", () => {
@@ -976,7 +996,7 @@ describe("repository install UX compiler", () => {
         rootModuleVariableDeclarations: [
           { name: "app_url", type: "boolean", hasDefault: true },
           { name: "project_name", type: "string", hasDefault: false },
-          { name: "push_token", type: "string", hasDefault: false },
+          { name: "push_token", type: "string", hasDefault: false, sensitive: true, ephemeral: true },
         ],
       }),
     });
@@ -992,7 +1012,7 @@ describe("repository install UX compiler", () => {
         rootModuleVariableDeclarations: [
           { name: "app_url", type: "string", hasDefault: false },
           { name: "project_name", type: "string", hasDefault: false },
-          { name: "push_token", type: "string", hasDefault: false },
+          { name: "push_token", type: "string", hasDefault: false, sensitive: true, ephemeral: true },
         ],
       }),
     });
@@ -1015,6 +1035,146 @@ describe("repository install UX compiler", () => {
       "repository_install_ux_secret_materialization_required",
     );
     expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  test("derives only exact private module secret names from the selected module", () => {
+    expect(repositoryModuleSecretNames(document, report(), ".")).toEqual(["push_token"]);
+    expect(repositoryModuleSecretNames(document, report({ modulePath: "deploy/takoform" }), "."))
+      .toBeUndefined();
+    expect(repositoryModuleSecretNames(document, report(), " . ")).toBeUndefined();
+    expect(repositoryModuleSecretNames(document, report({
+      rootModuleVariableDeclarations: undefined,
+    }), ".")).toBeUndefined();
+    expect(repositoryModuleSecretNames(document, report({
+      rootModuleVariables: ["app_url", "project_name"],
+    }), ".")).toBeUndefined();
+
+    const result = compile({ reviewedVariables: { app_url: "" } });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.compiled.moduleSecretNames).toEqual(["push_token"]);
+    expect(result.compiled.variableMapping).not.toHaveProperty("push_token");
+    expect(JSON.stringify(result.compiled)).not.toContain("do-not-persist-this-token");
+  });
+
+  test("required secret input fails closed without exact HCL secrecy and type", () => {
+    const baseline = report().rootModuleVariableDeclarations!;
+    for (const push of [
+      { name: "push_token", type: "string" as const, hasDefault: false, sensitive: true },
+      { name: "push_token", type: "string" as const, hasDefault: false, ephemeral: true },
+      { name: "push_token", type: "string" as const, hasDefault: false, sensitive: null, ephemeral: true },
+      { name: "push_token", type: "number" as const, hasDefault: false, sensitive: true, ephemeral: true },
+      { name: "push_token", type: "string" as const, hasDefault: true, sensitive: true, ephemeral: true },
+    ]) {
+      const compatibilityReport = report({
+        rootModuleVariableDeclarations: baseline.map((item) => item.name === "push_token" ? push : item),
+      });
+      expect(repositoryModuleSecretNames(document, compatibilityReport, ".")).toBeUndefined();
+      expect(compile({ compatibilityReport })).toMatchObject({
+        ok: false,
+        diagnostic: { code: "repository_install_ux_secret_materialization_required" },
+      });
+    }
+    for (const manifest of [
+      withPushToken({ type: "number" }),
+      withPushToken({ source: { kind: "capsule_name" } }),
+      withPushToken({ role: "service_name" }),
+    ]) {
+      expect(repositoryModuleSecretNames(manifest, report(), ".")).toBeUndefined();
+    }
+  });
+
+  test("sensitive or ephemeral HCL variables cannot become ordinary install inputs", () => {
+    for (const extra of [{ sensitive: true }, { ephemeral: true }, { sensitive: null }, { ephemeral: null }]) {
+      const compatibilityReport = report({
+        rootModuleVariableDeclarations: report().rootModuleVariableDeclarations!.map((item) =>
+          item.name === "app_url" ? { ...item, ...extra } : item
+        ),
+      });
+      expect(compile({ compatibilityReport })).toMatchObject({
+        ok: false,
+        diagnostic: { code: "repository_install_ux_secret_materialization_required" },
+      });
+    }
+  });
+
+  test("secret names cannot alias ordinary inputs, host names, or requirement delivery", () => {
+    for (const name of ["app_url", "env", "__proto__", "constructor", "prototype"]) {
+      expect(repositoryModuleSecretNames(withPushToken({ name }), report(), "."))
+        .toBeUndefined();
+    }
+    const module = document.install.modules["."]!;
+    const delivered: RepositoryManifestDocument = {
+      ...document,
+      install: {
+        ...document.install,
+        modules: {
+          ...document.install.modules,
+          ".": {
+            ...module,
+            requires: [{ kind: "http.endpoint", deliver: { variables: { url: "push_token" } } }],
+          },
+        },
+      },
+    } as RepositoryManifestDocument;
+    expect(repositoryModuleSecretNames(delivered, report(), ".")).toBeUndefined();
+    expect(compile({ document: delivered })).toMatchObject({
+      ok: false,
+      diagnostic: { code: "repository_install_ux_secret_materialization_required" },
+    });
+  });
+
+  test("module secret declarations are bounded and sorted", () => {
+    const names = Array.from({ length: 65 }, (_, index) => `secret_${String(index).padStart(2, "0")}`);
+    const many: RepositoryManifestDocument = {
+      apiVersion: "takosumi.com/v1",
+      kind: "Repository",
+      install: { modules: { ".": { inputs: names.map((name) => ({
+        name,
+        source: { kind: "user" },
+        type: "string",
+        required: true,
+        secret: true,
+        label: { en: name },
+      })) } } },
+    };
+    const manyReport = report({
+      rootModuleVariables: names,
+      rootModuleVariableDeclarations: names.map((name) => ({
+        name, type: "string", hasDefault: false, sensitive: true, ephemeral: true,
+      })),
+    });
+    expect(repositoryModuleSecretNames(many, manyReport, ".")).toBeUndefined();
+    const supported: RepositoryManifestDocument = {
+      ...many,
+      install: { modules: { ".": { inputs: many.install.modules["."]!.inputs.slice(0, 64).reverse() } } },
+    };
+    expect(repositoryModuleSecretNames(supported, manyReport, ".")).toEqual(names.slice(0, 64));
+  });
+
+  test("optional secret fields without a private contract stay unoffered", () => {
+    const optional = withPushToken({ required: false });
+    const compatibilityReport = report({
+      rootModuleVariableDeclarations: report().rootModuleVariableDeclarations!.map((item) =>
+        item.name === "push_token" ? { ...item, hasDefault: true, sensitive: false, ephemeral: false } : item
+      ),
+    });
+    expect(repositoryModuleSecretNames(optional, compatibilityReport, ".")).toEqual([]);
+    const result = compile({ document: optional, compatibilityReport, reviewedVariables: { app_url: "" } });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.compiled.moduleSecretNames).toBeUndefined();
+    expect(result.compiled.variablePresentation.map((item) => item.name)).not.toContain("push_token");
+    expect(result.compiled.installExperience.features).toEqual([]);
+    expect(result.compiled.userVariableNames).toEqual(["app_url"]);
+    expect(compile({
+      document: optional,
+      compatibilityReport,
+      reviewedVariables: { push_token: "not-persisted" },
+    })).toMatchObject({
+      ok: false,
+      diagnostic: { code: "repository_install_ux_secret_materialization_required" },
+    });
   });
 
   test("rejects incomplete OIDC delivery and still validates ordinary targets", () => {
@@ -1063,7 +1223,7 @@ describe("repository install UX compiler", () => {
         rootModuleVariableDeclarations: [
           { name: "app_url", type: "number", hasDefault: true },
           { name: "project_name", type: "string", hasDefault: false },
-          { name: "push_token", type: "string", hasDefault: false },
+          { name: "push_token", type: "string", hasDefault: false, sensitive: true, ephemeral: true },
         ],
       }),
     });

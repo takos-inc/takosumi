@@ -1,6 +1,7 @@
 import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/storage/control-d1/store.ts";
 import { stableStringify } from "../../core/shared/runtime/digest.ts";
+import { frozenSource } from "../../core/domains/deploy-control/frozen_state_transfer.ts";
 import { createPrivateR2StateExportOperator, validatePrivateExportApproval, type PrivateStateExportApproval } from "./private-state-export.ts";
 
 export interface StateExportSessionReader {
@@ -45,6 +46,28 @@ export async function exportOwnedState(input: {
     let pinned: string | undefined;
     let confirmed: StateExportConsent | undefined;
     let sessionDeadline = 0;
+    const currentOwner = async (consent: StateExportConsent, currentConsent: boolean) => {
+      const approval = consent.approval;
+      const session = await sessions.readStateExportSession(new Request(original.url, { headers: original.headers, signal: request.signal }),
+        approval.workspaceId, approval.capsuleId);
+      if (!session || session.accountId !== consent.ownerAccountId || session.sessionProof !== consent.sessionProof ||
+        session.workspaceId !== approval.workspaceId || session.capsuleId !== approval.capsuleId ||
+        !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now() || request.signal.aborted) refuse();
+      if (currentConsent && stableStringify(await readCurrentConsent(approval.approvalRef, selectedTargetId)) !==
+        stableStringify(consent)) refuse();
+      const currentBindings = bindings ??= openBindings();
+      const store = createCloudflareD1OpenTofuControlStore(currentBindings.database, { schemaMode: "predeployed" });
+      const owners = new D1AppOwnershipStore(currentBindings.database, store);
+      const [storageRoot, owner] = await Promise.all([
+        store.getCapsuleStorageRoot(approval.capsuleId), owners.getOwnership(approval.capsuleId),
+      ]);
+      if (!owner || owner.ownerAccountId !== consent.ownerAccountId || owner.ownershipEpoch !== consent.ownershipEpoch ||
+        owner.capsuleId !== approval.capsuleId || !storageRoot || owner.storageRoot !== storageRoot ||
+        request.signal.aborted || session.expiresAt <= Date.now()) refuse();
+      await frozenSource(store, approval);
+      if (request.signal.aborted || session.expiresAt <= Date.now()) refuse();
+      return session.expiresAt;
+    };
     const operator = createPrivateR2StateExportOperator({
       selectedTargetId,
       openBindings() { return bindings ?? refuse(); },
@@ -58,30 +81,18 @@ export async function exportOwnedState(input: {
         const snapshot = stableStringify(consent);
         if (pinned !== undefined && pinned !== snapshot) refuse();
         pinned = snapshot;
-        const session = await sessions.readStateExportSession(new Request(original.url, { headers: original.headers }),
-          approval.workspaceId, approval.capsuleId);
-        if (!session || session.accountId !== consent.ownerAccountId || session.sessionProof !== consent.sessionProof ||
-          session.workspaceId !== approval.workspaceId || session.capsuleId !== approval.capsuleId ||
-          !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()) refuse();
-        bindings ??= openBindings();
-        const store = createCloudflareD1OpenTofuControlStore(bindings.database, { schemaMode: "predeployed" });
-        const owners = new D1AppOwnershipStore(bindings.database, store);
-        const live = await readCurrentConsent(ref, target);
-        if (!live || stableStringify(live) !== snapshot) refuse();
-        const storageRoot = await store.getCapsuleStorageRoot(approval.capsuleId);
-        const owner = await owners.getOwnership(approval.capsuleId);
-        if (!owner || owner.ownerAccountId !== consent.ownerAccountId || owner.ownershipEpoch !== consent.ownershipEpoch ||
-          owner.capsuleId !== approval.capsuleId || !storageRoot || owner.storageRoot !== storageRoot ||
-          session.expiresAt <= Date.now() || request.signal.aborted) refuse();
+        const deadline = await currentOwner(consent, true);
         confirmed = consent;
-        sessionDeadline = session.expiresAt;
+        sessionDeadline = deadline;
         return approval;
       },
     });
     const sealed = await operator.exportState({ approvalRef });
     if (!confirmed || request.signal.aborted || sessionDeadline <= Date.now() ||
+      await currentOwner(confirmed, true) <= Date.now() ||
       await release(confirmed) !== true || request.signal.aborted || sessionDeadline <= Date.now() ||
-      Date.parse(confirmed.approval.expiresAt) <= Date.now()) refuse();
+      Date.parse(confirmed.approval.expiresAt) <= Date.now() ||
+      await currentOwner(confirmed, false) <= Date.now()) refuse();
     return sealed;
   } catch { refuse(); }
 }

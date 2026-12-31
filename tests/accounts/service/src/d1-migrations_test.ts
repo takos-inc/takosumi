@@ -10,6 +10,7 @@ import {
   type D1AccountsMigrationPreparedStatement,
   loadD1AccountsMigrationCatalog,
   readD1AccountsMigrationState,
+  readD1AccountsV5WorkerMigrationStateBatch,
 } from "../../../../accounts/service/src/d1-migrations.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
 import {
@@ -229,6 +230,42 @@ test("the additive v5 Worker rejects legacy v3 and accepts exact v4/v5 Accounts 
       ).compatible,
     ).toBe(false);
   }
+});
+
+test("the live issuer v5 schema reader returns the serial evidence in one read-only batch and fails closed on missing ledger", async () => {
+  const catalog = await loadD1AccountsMigrationCatalog();
+  const backing = await databaseAtHead(5);
+  const serial = await readD1AccountsMigrationState(backing, catalog);
+  let batches = 0;
+  const batched: D1AccountsMigrationDatabase = {
+    prepare: (sql) => backing.prepare(sql),
+    batch: async (statements) => {
+      batches++;
+      return await backing.batch(statements);
+    },
+  };
+  expect(await readD1AccountsV5WorkerMigrationStateBatch(batched, catalog)).toEqual(serial);
+  expect(batches).toBe(1);
+
+  const badChecksum = await databaseAtHead(5);
+  await badChecksum.prepare(
+    "UPDATE takosumi_accounts_schema_migrations SET checksum = 'sha256:0000000000000000000000000000000000000000000000000000000000000000' WHERE version = 5",
+  ).run();
+  const badChecksumState = await readD1AccountsV5WorkerMigrationStateBatch(badChecksum, catalog);
+  expect(badChecksumState.issues).toContain("ledger_catalog_mismatch");
+
+  const missingLedger = await databaseAtHead(5);
+  await missingLedger.prepare("DROP TABLE takosumi_accounts_schema_migrations").run();
+  await expect(readD1AccountsV5WorkerMigrationStateBatch(missingLedger, catalog))
+    .rejects.toThrow("state_read_failed");
+
+  const brokenLedger = await databaseAtHead(5);
+  await brokenLedger.prepare("DROP TABLE takosumi_accounts_schema_migrations").run();
+  await brokenLedger.prepare(
+    "CREATE TABLE takosumi_accounts_schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+  ).run();
+  await expect(readD1AccountsV5WorkerMigrationStateBatch(brokenLedger, catalog))
+    .rejects.toThrow("state_read_failed");
 });
 
 test("the exact-v4 Worker rejects same-named tables and indexes with structural drift", async () => {

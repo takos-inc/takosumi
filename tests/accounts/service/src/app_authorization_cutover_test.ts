@@ -41,9 +41,10 @@ function reached(): never {
 
 function stubbed<T extends object>(target: T, names: readonly string[]): T {
   return new Proxy(target, {
-    get(object, property, receiver) {
+    get(object, property) {
       if (typeof property === "string" && names.includes(property)) return async () => reached();
-      const value = Reflect.get(object, property, receiver);
+      // Accessors such as uninstallGraceDays read private fields on the service.
+      const value = Reflect.get(object, property, object);
       return typeof value === "function" ? value.bind(object) : value;
     },
   });

@@ -9,6 +9,7 @@ import type {
   ConnectionUsageQuotaItem,
   ConnectionUsageSummary,
 } from "../../../lib/control-api-connections.ts";
+import { safeTakoformResumeUrl } from "takosumi-contract";
 import {
   budgetUsagePercent,
   formatBillingNumber,
@@ -16,11 +17,9 @@ import {
 } from "../../../lib/billing-format.ts";
 import {
   budgetHeadline,
-  connectionUsageInlineSummary,
+  isConnectionAllowance,
 } from "../../../lib/connection-usage-summary.ts";
 import { formatDate, formatDateTime, t } from "../../../i18n/index.ts";
-
-export { connectionUsageInlineSummary };
 
 function safeHttpsHref(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -42,10 +41,11 @@ function quotaPercent(item: ConnectionUsageQuotaItem): number | undefined {
   return Math.max(0, Math.min(100, Math.round((item.used / item.limit) * 100)));
 }
 
-function periodLabel(start?: string, end?: string) {
-  if (start && end) return t("conn.usage.period", { start: formatDate(start), end: formatDate(end) });
-  if (start) return t("conn.usage.periodStart", { start: formatDate(start) });
-  if (end) return t("conn.usage.periodEnd", { end: formatDate(end) });
+function periodLabel(start?: string, end?: string, budget = false) {
+  const key = budget ? "conn.usage.budgetPeriod" : "conn.usage.period";
+  if (start && end) return t(key, { start: formatDate(start), end: formatDate(end) });
+  if (start) return t(budget ? "conn.usage.budgetPeriodStart" : "conn.usage.periodStart", { start: formatDate(start) });
+  if (end) return t(budget ? "conn.usage.budgetPeriodEnd" : "conn.usage.periodEnd", { end: formatDate(end) });
   return undefined;
 }
 
@@ -64,21 +64,47 @@ export default function ConnectionUsageBlock(props: {
   readonly timestampInHeading?: boolean;
 }) {
   const manageHref = () => safeHttpsHref(props.usage.manageUrl);
+  const unavailableText = () => {
+    switch (props.usage.reason) {
+      case "unauthorized":
+      case "missing_credentials":
+        return t("conn.usage.accessRequired");
+      case "provider_unreachable":
+        return t("conn.usage.providerUnreachable");
+      default:
+        return t("conn.usage.unavailable");
+    }
+  };
+  const resumeHref = () => safeTakoformResumeUrl(props.usage.resumeUrl);
+  const resumeHost = () => {
+    const href = resumeHref();
+    return href ? new URL(href).hostname : undefined;
+  };
   const period = () => periodLabel(props.usage.periodStart, props.usage.periodEnd);
   const timestamp = () => !props.timestampInHeading && props.usage.asOf;
 
   return (
-    <Show when={props.usage.status !== "unsupported"}>
+    <Show when={props.usage.status !== "unsupported" || resumeHref()}>
       <div class="conn-usage-block" data-testid="connection-usage-summary">
         <Show
           when={props.usage.status === "available"}
           fallback={
             <div class="conn-usage-meta">
-              <span>{t("conn.usage.unavailable")}</span>
+              <Show when={props.usage.status === "unavailable"}>
+                <span>{unavailableText()}</span>
+              </Show>
               <Show when={manageHref()}>
                 {(href) => (
                   <a href={href()} target="_blank" rel="noopener noreferrer">
                     {t("conn.usage.manage")}
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </a>
+                )}
+              </Show>
+              <Show when={resumeHref()}>
+                {(href) => (
+                  <a href={href()} target="_blank" rel="noreferrer noopener">
+                    {t("conn.usage.resumeApps", { host: resumeHost() ?? "" })}
                     <ExternalLink size={12} aria-hidden="true" />
                   </a>
                 )}
@@ -89,14 +115,22 @@ export default function ConnectionUsageBlock(props: {
           <Show when={!props.usage.budgets?.length && !props.usage.quotas?.length}>
             <span class="conn-usage-meta">{t("conn.usage.noValues")}</span>
           </Show>
+          <Show when={props.usage.budgets?.some(isConnectionAllowance)}>
+            <p class="conn-usage-meta">{t("conn.usage.allowanceScope")}</p>
+          </Show>
           <For each={props.usage.budgets ?? []}>
             {(budget) => {
               const pct = () => budgetUsagePercent(budget);
-              const dates = () => periodLabel(budget.periodStart, budget.periodEnd);
+              const dates = () => periodLabel(budget.periodStart, budget.periodEnd, true);
+              const datesDiffer = () =>
+                budget.periodStart !== props.usage.periodStart ||
+                budget.periodEnd !== props.usage.periodEnd;
               return (
                 <>
                   <div class="conn-usage-head">
-                    <span>{budget.label || budget.asset}</span>
+                    <span>{isConnectionAllowance(budget)
+                      ? t("conn.usage.allowance", { asset: budget.label || budget.asset })
+                      : budget.label || budget.asset}</span>
                     <strong class="conn-usage-primary">{budgetHeadline(budget)}</strong>
                   </div>
                   <Show when={pct() !== undefined}>
@@ -110,11 +144,20 @@ export default function ConnectionUsageBlock(props: {
                   <Show when={budget.spent !== undefined && (budget.remaining !== undefined || budget.limit !== undefined)}>
                     <div class="conn-usage-meta">
                       <span>{budget.remaining !== undefined
-                        ? t("conn.usage.spent", { amount: formatUsageAmount(budget.spent, budget.asset) })
+                        ? t(budget.spentIsEstimate === true ? "conn.usage.monthlyEstimatedSpend" : "conn.usage.spent", {
+                            amount: formatUsageAmount(budget.spent, budget.asset),
+                          })
                         : t("conn.usage.limit", { amount: formatUsageAmount(budget.limit, budget.asset) })}</span>
                     </div>
                   </Show>
-                  <Show when={dates() && dates() !== period()}>
+                  <Show when={budget.held !== undefined}>
+                    <div class="conn-usage-meta">
+                      <span>{t("conn.usage.pendingReservation", {
+                        amount: formatUsageAmount(budget.held, budget.asset),
+                      })}</span>
+                    </div>
+                  </Show>
+                  <Show when={dates() && datesDiffer()}>
                     <span class="conn-usage-meta">{dates()}</span>
                   </Show>
                 </>
@@ -159,7 +202,7 @@ export default function ConnectionUsageBlock(props: {
               );
             }}
           </For>
-          <Show when={period() || timestamp() || manageHref()}>
+          <Show when={period() || timestamp() || manageHref() || resumeHref()}>
             <div class="conn-usage-meta">
               <Show when={period()}>
                 {(label) => <span>{label()}</span>}
@@ -171,6 +214,14 @@ export default function ConnectionUsageBlock(props: {
                 {(href) => (
                   <a href={href()} target="_blank" rel="noopener noreferrer">
                     {t("conn.usage.manage")}
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </a>
+                )}
+              </Show>
+              <Show when={resumeHref()}>
+                {(href) => (
+                  <a href={href()} target="_blank" rel="noreferrer noopener">
+                    {t("conn.usage.resumeApps", { host: resumeHost() ?? "" })}
                     <ExternalLink size={12} aria-hidden="true" />
                   </a>
                 )}

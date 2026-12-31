@@ -201,9 +201,8 @@ TAKOSUMI_ENABLED_RUNNER_PROFILES = "opentofu-default"
 # and every completed non-indeterminate dispatch explicitly destroys its
 # container. Keep this compatibility input at "0"; it is not a cross-Run cache.
 TAKOSUMI_RUNNER_KEEPALIVE_SECONDS = "0"
-# Provider binaries only; credentials, generated roots, plans, state, and
-# outputs remain run/ledger scoped. This path is inside the runner container.
-TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR = "/tmp/takosumi-provider-cache"
+# Native plugin caches are Run-local. A dedicated single-owner runner may
+# opt in to a private persistent TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR.
 # Lower zstd levels trade a slightly larger SourceSnapshot archive for faster
 # first install/source_sync. The runner validates the accepted range.
 TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL = "1"

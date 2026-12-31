@@ -5,11 +5,14 @@ import {
   fakeProviderVault, fixtureExecutionEvidence, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority, seedCapsuleModel,
 } from "../../helpers/deploy-control/model_fixture.ts";
 import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
+import { customerExecutorPin } from "../../../core/domains/deploy-control/connection_runner.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
 import { createDefaultRunnerProfiles, OpenTofuController, RUN_HEARTBEAT_STALE_MS, applyExpectedGuardFromPlanRun } from "../../../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
+import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../../core/domains/install-plans/source-reservation.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
-import { claimD1ConnectionLaunch, proposeD1CustomerRunner, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
+import { claimD1ConnectionLaunch, unlaunchedMutationRefusal, proposeD1CustomerRunner, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
+import { createD1CustomerRunnerRegistrationPort, withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { deployControlServiceOptions } from "../../../worker/src/deploy_control_seam.ts";
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
 
@@ -106,6 +109,67 @@ test("the Worker requires explicit selection and a fresh profile pin after rotat
   } as CloudflareWorkerEnv)).toThrow("conflicting");
 });
 
+test("a precomposed customer executor activates through exact D1 enrollment", async () => {
+  const { db, store, capsule, launches, registration, profileId } = await fixture();
+  const imagePolicy = { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest,
+    label: "Customer cloud", verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) };
+  const hostOption = { hostOptionId: profileId, destinationLabel: "My cloud", target,
+    profileId, imagePolicy, canRunInWorkspace: registration.host.canRunInWorkspace };
+  const gated = withD1CustomerRunnerEnrollment(db, hostOption, { ...registration,
+    host: { ...registration.host, imagePolicy,
+      launchVerifier: { profileId, imageDigest: target.imageDigest, verify: async () => true } } });
+  const composed = await d1ConnectionRunnerComposition(db, [gated]);
+  const runner = composed.executors!.get(target.executorId)!;
+  const profile = composed.profiles[0]!;
+  expect(customerExecutorPin(runner, profile)).toBe(target.imageDigest);
+  await expect(runner.connectionTarget!(profile, workspaceId)).rejects.toThrow("unavailable");
+  const gatedController = new OpenTofuController({ store,
+    appOwnership: new D1AppOwnershipStore(db, store), runnerProfiles: [...createDefaultRunnerProfiles(1), profile],
+    runnerExecutors: composed.executors, artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    vault: fakeProviderVault() as never, executionEvidenceAuthority: authority, enqueueRun: async () => {} });
+  expect((await gatedController.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toBeUndefined();
+  const port = createD1CustomerRunnerRegistrationPort(db, [hostOption]);
+  const option = (await port.list(ownerAccountId, workspaceId)).options[0]!;
+  const enrolled = await port.register({ subject: ownerAccountId, connectionId: connection.id,
+    hostOptionId: profileId, expectedConnectionRevision: option.expectedConnectionRevision,
+    workspaceId, acceptedCustomerComputeCost: true });
+  expect(await runner.connectionTarget!(profile, workspaceId)).toBe(connection.displayName);
+  expect((await gatedController.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toEqual({
+    [profileId]: connection.displayName });
+  const first = await gatedController.createCapsulePlan(capsule.id, { actor: ownerAccountId });
+  expect((await gatedController.runQueuedPlan(first.planRun.id))?.status).toBe("failed");
+  expect(launches).toEqual([first.planRun.id]);
+  expect(await port.remove({ subject: ownerAccountId, id: enrolled.registration.id, expectedRevision: 1 })).toBe(true);
+  await expect(runner.connectionTarget!(profile, workspaceId)).rejects.toThrow("unavailable");
+  expect((await gatedController.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toBeUndefined();
+});
+
+test("a warm isolate activates its pinned dormant executor after the customer adds a Connection", async () => {
+  const { db, store, registration, profileId } = await fixture();
+  await store.deleteConnection(connection.id);
+  const imagePolicy = { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest,
+    label: "Customer cloud", verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) };
+  const hostOption = { hostOptionId: profileId, destinationLabel: "My cloud", target,
+    profileId, imagePolicy, canRunInWorkspace: registration.host.canRunInWorkspace };
+  const gated = withD1CustomerRunnerEnrollment(db, hostOption, { ...registration,
+    host: { ...registration.host, imagePolicy,
+      launchVerifier: { profileId, imageDigest: target.imageDigest, verify: async () => true } } });
+  const composed = await d1ConnectionRunnerComposition(db, [gated]);
+  expect(composed.profiles[0]?.id).toBe(profileId);
+  const runner = composed.executors!.get(target.executorId)!;
+  expect(customerExecutorPin(runner, composed.profiles[0]!)).toBe(target.imageDigest);
+  await expect(runner.connectionTarget!(composed.profiles[0]!, workspaceId)).rejects.toThrow("unavailable");
+  await store.putConnection(connection);
+  const port = createD1CustomerRunnerRegistrationPort(db, [hostOption]);
+  const option = (await port.list(ownerAccountId, workspaceId)).options[0]!;
+  await port.register({ subject: ownerAccountId, connectionId: connection.id,
+    hostOptionId: profileId, expectedConnectionRevision: option.expectedConnectionRevision,
+    workspaceId, acceptedCustomerComputeCost: true });
+  expect(await runner.connectionTarget!(composed.profiles[0]!, workspaceId)).toBe(connection.displayName);
+  await store.putConnection({ ...connection, updatedAt: "2026-12-18T00:00:00Z" });
+  await expect(runner.connectionTarget!(composed.profiles[0]!, workspaceId)).rejects.toThrow("unavailable");
+});
+
 test("a Worker connection pins the OCI executor, never the relay bundle", async () => {
   const { db, registration, profileId } = await fixture();
   const swapped = { ...target, imageDigest: authority.runnerArtifact.digest };
@@ -158,10 +222,22 @@ test("D1 claims serialize competing Apply and Destroy and reject stale leases an
     }
     await expect(claimD1ConnectionLaunch(db, input, { runLease: {runId:"r",leaseToken:"old"} }, approval())).rejects.toThrow("not admitted");
     await expect(claimD1ConnectionLaunch(db, input, control, { ...approval(), spendingApproved: false })).rejects.toThrow("not admitted");
+    const refusal = await claimD1ConnectionLaunch(db, input, control, { ...approval(), spendingApproved: false })
+      .then(() => undefined, (error: unknown) => error);
+    const classify = (lease = "live") => unlaunchedMutationRefusal(db, input,
+      { runLease: { runId: "r", leaseToken: lease } }, refusal);
+    // No claim under the live lease proves that nothing reached the provider.
+    expect(await classify()).toMatchObject({ reason: "runner_mutation_not_dispatched" });
+    expect(await classify("old")).toBe(refusal);
+    expect(await unlaunchedMutationRefusal(db, { ...input, phase: "plan" }, control, refusal)).toBe(refusal);
+    const other = new Error("lost");
+    expect(await unlaunchedMutationRefusal(db, input, control, other)).toBe(other);
     const results = await Promise.allSettled([claim(), claim()]);
     const winners = results.filter(r => r.status === "fulfilled");
     expect(winners).toHaveLength(1);
     const recheck = winners[0]!.value;
+    // A redelivered Run may already have sent its work.
+    expect(await classify()).toBe(refusal);
     await recheck();
     await db.prepare("update runs set heartbeat_at=1 where id='r'").run();
     await expect(recheck()).rejects.toThrow("not admitted");
@@ -171,6 +247,273 @@ test("D1 claims serialize competing Apply and Destroy and reject stale leases an
     await expect(recheck()).rejects.toThrow("not admitted");
     await expect(claimD1ConnectionLaunch(db, input, control, { ...approval(), approvalId:"new" })).rejects.toThrow("not admitted");
   }
+});
+
+test("pre-app SourceSync consumes one customer connection approval without a Capsule", async () => {
+  const { db, profileId } = await fixture();
+  const planId = "gip_source_customer_12345678";
+  const sourceId = deterministicInstallSourceId(planId);
+  const ownerCapsuleId = deterministicInitialCapsuleId(planId);
+  const runId = "sync_customer_1";
+  const url = "https://example.test/team/app.git";
+  const source = { id: sourceId, workspaceId, ownerCapsuleId,
+    createdByInstallPlanId: planId, name: "App", url, defaultRef: "main",
+    defaultPath: ".", status: "active", autoSync: false,
+    createdAt: time, updatedAt: time };
+  const plan = { id: planId, workspaceId, actorSubject: ownerAccountId,
+    createdBy: ownerAccountId, operation: "install", mode: "attempt",
+    phase: "syncing_source", generation: 1, updatedAt: time,
+    sourceId, source: { name: "App", url, ref: "main", path: "." },
+    options: { runnerProfileId: profileId },
+    expiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const run = { id: runId, kind: "source_sync", status: "running", workspaceId,
+    sourceId, runnerProfileId: profileId, actorAccountId: ownerAccountId,
+    url, ref: "main", path: ".", archiveRef: "sources/customer/archive",
+    createdAt: time, updatedAt: time };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, ownerAccountId,
+      "hash", "digest", "syncing_source", 1,
+      // A retained D1 record may encode the integral generation as a JSON real.
+      JSON.stringify(plan).replace('"generation":1', '"generation":1.0'), time, time).run();
+  await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, "source_sync",
+      "running", "lease_sync", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "source_sync" as const, sourceId,
+    sourceUrl: url, sourceRef: "main", sourcePath: ".",
+    sourceArchiveRef: "sources/customer/archive",
+    capsuleId: ownerCapsuleId, planRunId: runId, runId, requestedBy: ownerAccountId,
+    profileId, connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_sync" } };
+  for (const change of [
+    { sourceId: "other" }, { capsuleId: "cap_other" }, { profileId: "other" },
+    { requestedBy: "other" }, { connectionRevision: "changed" },
+    { sourceUrl: "https://example.test/other.git" }, { sourceRef: "other" },
+    { sourcePath: "subtree" }, { sourceArchiveRef: "sources/other/archive" },
+    { computeProvider: "operator" as const },
+  ]) {
+    await expect(claimD1ConnectionLaunch(db, { ...invocation, ...change }, control, approval()))
+      .rejects.toThrow("not admitted");
+  }
+  await expect(claimD1ConnectionLaunch(db, invocation,
+    { runLease: { runId, leaseToken: "stale" } }, approval()))
+    .rejects.toThrow("not admitted");
+  await expect(claimD1ConnectionLaunch(db, invocation, control,
+    { ...approval(), spendingApproved: false }))
+    .rejects.toThrow("not admitted");
+  const attempts = await Promise.allSettled([
+    claimD1ConnectionLaunch(db, invocation, control, approval()),
+    claimD1ConnectionLaunch(db, invocation, control, approval()),
+  ]);
+  const winners = attempts.filter((attempt): attempt is PromiseFulfilledResult<() => Promise<void>> =>
+    attempt.status === "fulfilled");
+  expect(winners).toHaveLength(1);
+  const check = winners[0]!.value;
+  await check();
+  await expect(claimD1ConnectionLaunch(db, invocation, control, approval()))
+    .rejects.toThrow("not admitted");
+  expect((await db.prepare("select run_id from connection_runner_launches").all()).results)
+    .toEqual([{ run_id: runId }]);
+  // The dashboard reconciles while the task host is starting. The coordinator
+  // first claims a new generation, then records this exact run and refreshes idle expiry.
+  const updatedAt = new Date().toISOString();
+  const observed = { ...plan, generation: 2, updatedAt, sourceSyncRunId: runId,
+    expiresAt: new Date(Date.parse(updatedAt) + 86_400_000).toISOString() };
+  const update = async (record: unknown) => {
+    await db.prepare("update git_install_plans set record_json=?,generation=2,updated_at=? where id=?")
+      .bind(JSON.stringify(record), updatedAt, planId).run();
+  };
+  await update({ ...plan, generation: 2, updatedAt });
+  await check();
+  await update(observed);
+  await check();
+  for (const change of [
+    { sourceSyncRunId: "other" }, { sourceSyncRunId: null }, { generation: 1 },
+    { customerPreparationConsent: { registrationId: "new" } }, { sourceId: "changed" },
+    { options: { runnerProfileId: "other" } }, { expiresAt: time },
+    { expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString() },
+    { updatedAt: time }, { generation: 3 }, { generation: 1.5 },
+    { source: { ...plan.source, authConnectionId: "other" } },
+  ]) {
+    await update({ ...observed, ...change });
+    await expect(check()).rejects.toThrow("not admitted");
+  }
+  await update(observed);
+  await check();
+  // Multiple reconciliations can overlap a single cold start. The next
+  // lease has today's updatedAt and the previous completed poll's expiry.
+  const later = new Date(Date.parse(updatedAt) + 2_000).toISOString();
+  const held = { ...observed, generation: 3, updatedAt: later };
+  const setLease = async (record: typeof held, token: string | null, end: string | null) => {
+    await db.prepare(`update git_install_plans set record_json=?, generation=3, updated_at=?,
+      reconcile_lease_token=?, reconcile_lease_expires_at=? where id=?`)
+      .bind(JSON.stringify(record), later, token, end, planId).run();
+  };
+  const end = new Date(Date.parse(later) + 30_000).toISOString();
+  await setLease(held, "lease_next", end);
+  await check();
+  for (const change of [
+    { ...held, sourceSyncRunId: "someone-else" },
+    { ...held, expiresAt: new Date(Date.parse(later) + 86_401_000).toISOString() },
+    { ...held, source: { ...held.source, path: "another" } },
+  ]) {
+    await setLease(change, "lease_next", end);
+    await expect(check()).rejects.toThrow("not admitted");
+  }
+  await setLease(held, null, null);
+  await expect(check()).rejects.toThrow("not admitted");
+  await setLease({ ...held, expiresAt: new Date(Date.parse(later) + 86_400_000).toISOString() }, null, null);
+  await check();
+  await db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
+  await expect(check()).rejects.toThrow("not admitted");
+  await db.prepare("update connections set status='verified' where id=?").bind(connection.id).run();
+  await db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
+  await expect(check()).rejects.toThrow("not admitted");
+  await db.prepare("update git_install_plans set phase='syncing_source' where id=?").bind(planId).run();
+  await db.prepare("update sources set status='disabled' where id=?").bind(sourceId).run();
+  await expect(check()).rejects.toThrow("not admitted");
+});
+
+// Epoch 0 is every app that has never been transferred.
+for (const ownershipEpoch of [0, 1]) test(`app-owned SourceSync claim fences live owner and management epochs from ownership epoch ${ownershipEpoch}`, async () => {
+  const { db, capsule, profileId } = await fixture();
+  const sourceId = "src_owned_connection";
+  const runId = "sync_owned_connection";
+  const url = "https://example.test/team/owned.git";
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsule.id,
+    name: "Owned", url, defaultRef: "main", defaultPath: ".",
+    status: "active", autoSync: false, createdAt: time, updatedAt: time };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare("update capsules set source_id=?, ownership_epoch=? where id=?")
+    .bind(sourceId, ownershipEpoch, capsule.id).run();
+  await db.prepare("update capsules set management_epoch=0 where id=?").bind(capsule.id).run();
+  const run = { id: runId, kind: "source_sync", status: "running", workspaceId,
+    sourceId, runnerProfileId: profileId, actorAccountId: ownerAccountId,
+    ownershipEpoch, appManagementEpoch: 0, url, ref: "main", path: ".",
+    archiveRef: "sources/owned/archive", createdAt: time, updatedAt: time };
+  await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId,
+      "source_sync", "running", "lease_owned", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "source_sync" as const,
+    sourceUrl: url, sourceRef: "main", sourcePath: ".",
+    sourceArchiveRef: "sources/owned/archive",
+    sourceId, capsuleId: capsule.id, planRunId: runId, runId,
+    requestedBy: ownerAccountId, profileId, ownershipEpoch, appManagementEpoch: 0,
+    connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_owned" } };
+  const check = await claimD1ConnectionLaunch(db, invocation, control, approval());
+  await check();
+  await db.prepare("update capsules set management_epoch=1 where id=?").bind(capsule.id).run();
+  await expect(check()).rejects.toThrow("not admitted");
+});
+
+test("pre-app compatibility claim pins the physical lease, policy, archive and live installer", async () => {
+  const { db, profileId } = await fixture();
+  const planId = "gip_0123456789abcdef";
+  const sourceId = deterministicInstallSourceId(planId);
+  const capsuleId = deterministicInitialCapsuleId(planId);
+  const runId = "ccr_customer_1";
+  const snapshotId = "snap_customer_1";
+  const archiveRef = "sources/customer/compat.tar.zst";
+  const archiveDigest = "sha256:" + "c".repeat(64);
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
+    createdByInstallPlanId: planId, status: "active", url: "https://example.test/app.git" };
+  const snapshot = { id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest };
+  const plan = { id: planId, workspaceId, actorSubject: ownerAccountId, createdBy: ownerAccountId,
+    operation: "install", mode: "attempt", phase: "compiling_install", sourceId,
+    generation: 1, updatedAt: time, sourceSnapshotId: snapshotId,
+    options: { runnerProfileId: profileId }, expiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
+    sourceId, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
+    actorAccountId: ownerAccountId, ownerCapsuleId: capsuleId, sourceArchiveRef: archiveRef,
+    installPlanId: planId, modulePath: "infra", requireProviderMirror: true,
+    createdBy: `git-install-plan:${planId}:${runId.slice(4)}`,
+    allowedProviders: ["registry.terraform.io/hashicorp/random"] };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare(`insert into source_snapshots(id,source_id,record_json,fetched_at)
+    values (?,?,?,?)`).bind(snapshotId, sourceId, JSON.stringify(snapshot), time).run();
+  await db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, ownerAccountId, "hash", "digest",
+      "compiling_install", 1, JSON.stringify(plan), time, time).run();
+  await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, "compatibility_check",
+      "running", "lease_compat", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "compatibility_check" as const,
+    sourceId, sourceSnapshotId: snapshotId, sourceArchiveRef: archiveRef,
+    sourceArchiveDigest: archiveDigest, capsuleId, planRunId: runId, runId,
+    modulePath: "infra", requireProviderMirror: true,
+    allowedProviders: ["registry.terraform.io/hashicorp/random"], installPlanId: planId,
+    requestedBy: ownerAccountId, profileId, connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_compat" } };
+  for (const change of [
+    { sourceId: "other" }, { sourceSnapshotId: "other" }, { sourceArchiveRef: "other" },
+    { sourceArchiveDigest: "other" }, { modulePath: "other" },
+    { requireProviderMirror: false }, { allowedProviders: [] },
+    { installPlanId: "other" }, { profileId: "other" },
+  ]) {
+    await expect(claimD1ConnectionLaunch(db, { ...invocation, ...change }, control, approval()))
+      .rejects.toThrow("not admitted");
+  }
+  await expect(claimD1ConnectionLaunch(db, invocation,
+    { runLease: { runId, leaseToken: "stale" } }, approval())).rejects.toThrow("not admitted");
+  const check = await claimD1ConnectionLaunch(db, invocation, control, approval());
+  await check();
+  await expect(claimD1ConnectionLaunch(db, invocation, control, approval()))
+    .rejects.toThrow("not admitted");
+  const updatedAt = new Date().toISOString();
+  const observed = { ...plan, generation: 2, updatedAt,
+    expiresAt: new Date(Date.parse(updatedAt) + 86_400_000).toISOString() };
+  await db.prepare("update git_install_plans set generation=2,updated_at=?,record_json=? where id=?")
+    .bind(updatedAt, JSON.stringify(observed), planId).run();
+  await check();
+  for (const change of [{ sourceSnapshotId: "snap_replaced" }, { sourceSyncRunId: "other" },
+    { compatibilityCheckRunId: "other" }, { options: { runnerProfileId: "other" } }]) {
+    await db.prepare("update git_install_plans set record_json=? where id=?")
+      .bind(JSON.stringify({ ...observed, ...change }), planId).run();
+    await expect(check()).rejects.toThrow("not admitted");
+  }
+  await db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, sourceSnapshotId: "snap_replaced" }), planId).run();
+  await expect(check()).rejects.toThrow("not admitted");
+  await db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
+  await expect(check()).rejects.toThrow("not admitted");
+});
+
+// Epoch 0 is every app that has never been transferred.
+for (const ownershipEpoch of [0, 1]) test(`app-owned compatibility claim fences the current ownership epochs from ownership epoch ${ownershipEpoch}`, async () => {
+  const { db, capsule, profileId } = await fixture();
+  const sourceId = "src_compat_owned", snapshotId = "snap_compat_owned", runId = "ccr_owned";
+  const archiveRef = "apps/owned/source.tar.zst", archiveDigest = "sha256:" + "d".repeat(64);
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsule.id, status: "active" };
+  const snapshot = { id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest };
+  const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
+    sourceId, capsuleId: capsule.id, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
+    actorAccountId: ownerAccountId, ownerCapsuleId: capsule.id, sourceArchiveRef: archiveRef,
+    ownershipEpoch, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare(`insert into source_snapshots(id,source_id,record_json,fetched_at)
+    values (?,?,?,?)`).bind(snapshotId, sourceId, JSON.stringify(snapshot), time).run();
+  await db.prepare("update capsules set source_id=?, ownership_epoch=? where id=?")
+    .bind(sourceId, ownershipEpoch, capsule.id).run();
+  await db.prepare(`insert into runs(id,source_id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, capsule.id,
+      "compatibility_check", "running", "lease_owned_compat", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "compatibility_check" as const, sourceId,
+    sourceSnapshotId: snapshotId, sourceArchiveRef: archiveRef, sourceArchiveDigest: archiveDigest,
+    capsuleId: capsule.id, planRunId: runId, runId, requestedBy: ownerAccountId, profileId,
+    ownershipEpoch, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false,
+    connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_owned_compat" } };
+  const check = await claimD1ConnectionLaunch(db, invocation, control, approval());
+  await check();
+  await db.prepare("update capsules set management_epoch=2 where id=?").bind(capsule.id).run();
+  await expect(check()).rejects.toThrow("not admitted");
 });
 
 test("D1 rechecks the launch after the host is ready and before sending any Plan data", async () => {

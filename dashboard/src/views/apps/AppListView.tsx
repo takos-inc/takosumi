@@ -7,6 +7,7 @@ import {
   createSignal,
   createUniqueId,
   ErrorBoundary,
+  For,
   type JSX,
   lazy,
   Match,
@@ -23,20 +24,20 @@ import { A, useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchPar
 import { Inbox, MoreVertical, Plus, Search, Settings2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
-import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
+import { createHomeLibrary, readUnfinishedInstalls, type HomeApp, type UnfinishedInstall } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
 import IncomingOwnershipTransfers from "./IncomingOwnershipTransfers.tsx";
 import AppFace from "../../components/AppFace.tsx";
-import { resolveAppIcon } from "../../lib/app-face.ts";
+import { managedAppIcon } from "../../lib/app-face.ts";
 import { type AppState } from "../../lib/app-screens.ts";
-import { homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
+import { homeAppManagementOnly, homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
 import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
 import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
-import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
+import { HOME_RECOVERY_RETURN_FOCUS, HOME_RETURN_FOCUS, matchingHomeApp, matchingHomeRecovery, useTabBrowse } from "../../lib/tab-browse.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
@@ -81,14 +82,18 @@ const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey
 };
 
 export default function AppListView() {
-  return <Page title={t("apps.title")}>{() => <Inner />}</Page>;
+  return <Page title={t("apps.title")}>{(session) => <Inner subject={session().subject} />}</Page>;
 }
 
-function Inner() {
+function Inner(props: { readonly subject: string }) {
   const location = useLocation();
   const browse = useTabBrowse(location.state);
   const navigate = useNavigate();
   const homeFocus = (state: unknown): HomeFocus | undefined => matchingHomeApp(browse?.memory.homeApp, state);
+  const entry = location.state;
+  const recoveryReturn = browse?.historyStep
+    ? matchingHomeRecovery(browse.memory.homeRecovery, entry)
+    : undefined;
   // Browser Back revisits the original Home entry. The app's Home link
   // restores the same selection in launch mode, even after opening a section.
   // History carries only an opaque key, never the search term or app data.
@@ -116,9 +121,38 @@ function Inner() {
     event.preventDefault();
     navigate(link.pathname + link.search + link.hash, { state });
   }
-  const entry = location.state;
+  const recoveryHref = (row: UnfinishedInstall) =>
+    row.kind === "attempt" ? `/new?installPlan=${encodeURIComponent(row.id)}` : appPageHref(row.id);
+  function rememberRecoveryFocus(event: MouseEvent, row: UnfinishedInstall) {
+    if (!browse || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+      event.shiftKey || event.altKey) return;
+    const link = event.currentTarget;
+    const href = recoveryHref(row);
+    if (!(link instanceof HTMLAnchorElement) || link.target || link.origin !== window.location.origin ||
+      link.pathname + link.search + link.hash !== href) return;
+    const sameSession = currentSessionCheck();
+    const workspaceId = currentWorkspaceId();
+    const item = link.closest("li");
+    const key = randomUuid();
+    const state = { [HOME_RECOVERY_RETURN_FOCUS]: key };
+    try {
+      window.history.replaceState({ ...window.history.state, ...state }, "");
+    } catch {
+      // Keep the original anchor usable if the browser declines this entry.
+      return;
+    }
+    browse.memory.homeQuery = query();
+    browse.memory.homeRecovery = {
+      key, href, top: item?.getBoundingClientRect().top ?? 0,
+      isCurrent: () => sameSession() && workspaceId === currentWorkspaceId(),
+    };
+    event.preventDefault();
+    navigate(href, { state });
+  }
   const initialQuery = homeFocus(entry)?.query ??
-    (browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
+    (recoveryReturn
+      ? browse?.memory.homeQuery
+      : browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
   const { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(initialQuery);
@@ -344,6 +378,95 @@ function Inner() {
     onCleanup(() => cancelAnimationFrame(frame));
   });
   const managing = createMemo(() => searchParams.manage === "1");
+  const [recoveryWanted, setRecoveryWanted] = createSignal(recoveryReturn !== undefined);
+  const [recoveryRows, setRecoveryRows] = createSignal<readonly UnfinishedInstall[]>();
+  const [recoveryLoading, setRecoveryLoading] = createSignal(false);
+  const [recoveryFailed, setRecoveryFailed] = createSignal(false);
+  const [recoveryIncomplete, setRecoveryIncomplete] = createSignal(false);
+  const [recoveryReturnHandled, setRecoveryReturnHandled] = createSignal(false);
+  let recoverySection: HTMLElement | undefined;
+  let recoveryRead = 0;
+  let recoveryAbort: AbortController | undefined;
+  const loadRecoveries = async () => {
+    if (!managing() || recoveryLoading()) return;
+    recoveryAbort?.abort();
+    const controller = new AbortController();
+    recoveryAbort = controller;
+    const read = ++recoveryRead;
+    const session = currentSessionCheck();
+    const workspaceId = currentWorkspaceId();
+    const isCurrent = () => !controller.signal.aborted && recoveryRead === read &&
+      session() && workspaceId === currentWorkspaceId() && managing();
+    // Never keep rows from a prior session, Workspace or retry on screen while
+    // their current authority is being checked again.
+    setRecoveryRows(undefined);
+    setRecoveryFailed(false);
+    setRecoveryIncomplete(false);
+    setRecoveryLoading(true);
+    try {
+      const result = await readUnfinishedInstalls(props.subject, controller.signal, isCurrent);
+      if (isCurrent()) {
+        setRecoveryRows(result.rows);
+        setRecoveryIncomplete(result.incomplete);
+      }
+    } catch {
+      if (isCurrent()) setRecoveryFailed(true);
+    } finally {
+      if (isCurrent()) setRecoveryLoading(false);
+    }
+  };
+  const findRecoveries = () => {
+    setRecoveryWanted(true);
+    if (managing()) void loadRecoveries();
+    else setSearchParams({ manage: "1" }, { replace: true, scroll: false });
+  };
+  const consumeRecoveryReturn = () => {
+    setRecoveryReturnHandled(true);
+    if (browse && browse.memory.homeRecovery?.key === recoveryReturn?.key) browse.memory.homeRecovery = undefined;
+    const currentState = window.history.state;
+    if (recoveryReturn && currentState && typeof currentState === "object" &&
+      currentState[HOME_RECOVERY_RETURN_FOCUS] === recoveryReturn.key) {
+      const nextState = { ...(currentState as Record<string, unknown>) };
+      delete nextState[HOME_RECOVERY_RETURN_FOCUS];
+      try { window.history.replaceState(nextState, ""); } catch { /* The consumed in-memory key still prevents a second restore. */ }
+    }
+  };
+  const clearRecoveries = () => {
+    recoveryRead += 1;
+    recoveryAbort?.abort();
+    setRecoveryWanted(false);
+    setRecoveryRows(undefined);
+    setRecoveryLoading(false);
+    setRecoveryFailed(false);
+    setRecoveryIncomplete(false);
+    if (browse) browse.memory.homeRecovery = undefined;
+  };
+  createEffect(on(managing, (active) => {
+    if (!active) clearRecoveries();
+    else if (recoveryWanted()) void loadRecoveries();
+  }));
+  createEffect(on(currentWorkspaceId, clearRecoveries, { defer: true }));
+  onCleanup(() => recoveryAbort?.abort());
+  createEffect(() => {
+    if (!recoveryReturn || recoveryReturnHandled()) return;
+    onCleanup(onListInteraction(consumeRecoveryReturn));
+  });
+  createEffect(() => {
+    const visit = recoveryReturn;
+    if (!visit || recoveryReturnHandled() || !recoveryWanted() || recoveryLoading() ||
+      (!recoveryRows() && !recoveryFailed())) return;
+    // Match only links produced by the fresh, permission-checked response.
+    const target = Array.from(recoverySection?.querySelectorAll<HTMLAnchorElement>("li a[href]") ?? [])
+      .find((link) => link.origin === window.location.origin && link.pathname + link.search + link.hash === visit.href);
+    const action = target ?? recoverySection?.querySelector<HTMLButtonElement>(".av-recovery-heading button");
+    if (!action) { consumeRecoveryReturn(); return; }
+    const item = target?.closest<HTMLElement>("li") ?? action;
+    const frame = requestAnimationFrame(() => {
+      if (visit.isCurrent() && action.isConnected) restoreListFocus(action, visit.top, item);
+      consumeRecoveryReturn();
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
   let manageToggle: HTMLButtonElement | undefined;
   createEffect(() => {
     if (!managing()) return;
@@ -441,7 +564,7 @@ function Inner() {
               <div class="av-home-toolbar">
                 <button
                   ref={manageToggle}
-                  disabled={!managing() && !apps().length}
+                  disabled={!managing() && firstPagePending()}
                   type="button"
                   class="av-home-manage-toggle"
                   data-testid="home-manage-toggle"
@@ -532,7 +655,7 @@ function Inner() {
           <Match when={firstPage()}>
             <Show when={hasLibraryContent()} fallback={
               <Show when={home.loading} fallback={
-                <AppStartPanel hasToolbar={showSearch()} />
+                <AppStartPanel hasToolbar={showSearch()} onFindUnfinished={managing() ? undefined : findRecoveries} />
               }><HomeLauncherSkeleton /></Show>
             }>
               <Show when={firstPage()?.surfacesFailed || failedScreens() || retryingScreens() || retryingScreenIds().size > 0}>
@@ -578,6 +701,43 @@ function Inner() {
                 }}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
+            </Show>
+            <Show when={managing()}>
+              <section ref={recoverySection} class="av-recoveries" data-testid="home-unfinished-installs" aria-label={t("apps.unfinished.title")}>
+                <div class="av-recovery-heading">
+                  <Show when={recoveryRows() || recoveryFailed() || recoveryIncomplete()}>
+                    <h2 class="av-start-title">{t("apps.unfinished.title")}</h2>
+                  </Show>
+                  <Button type="button" variant="secondary" size="sm" busy={recoveryLoading()} onClick={findRecoveries}>
+                    {t(recoveryFailed() || recoveryIncomplete() ? "common.retry" : recoveryRows() ? "common.refresh" : "apps.unfinished.find")}
+                  </Button>
+                </div>
+                <Show when={recoveryLoading()}><p role="status">{t("common.loading")}</p></Show>
+                <Show when={recoveryFailed()}><p role="alert">{t("common.fetchFailedGeneric")}</p></Show>
+                <Show when={recoveryIncomplete()}><p role="status">{t("apps.unfinished.incomplete")}</p></Show>
+                <Show when={!recoveryLoading() && !recoveryFailed() ? recoveryRows() : undefined}>
+                  {(rows) => <Show when={rows().length > 0} fallback={recoveryIncomplete() ? undefined : <p role="status">{t("apps.unfinished.empty")}</p>}>
+                    <ul>
+                      <For each={rows()}>{(row) => <li>
+                        <span><bdi>{row.name}</bdi> · {t(row.kind === "attempt"
+                          ? row.state === "failed" ? "apps.unfinished.failed"
+                            : row.state === "waiting" ? "apps.unfinished.paused"
+                              : row.state === "expired" ? "apps.unfinished.expired" : "apps.unfinished.managementChanged"
+                          : row.state === "needs_attention" ? "apps.state.needsAttention" : "apps.state.installing")}</span>{" "}
+                        <Button href={recoveryHref(row)} variant="secondary" size="sm"
+                          onClick={(event) => rememberRecoveryFocus(event, row)}
+                          aria-label={`${t(row.kind === "attempt"
+                            ? row.action === "start_again" ? "apps.unfinished.startAgain" : "installStore.continue"
+                            : "common.details")}: ${row.name}`}>
+                          {t(row.kind === "attempt"
+                            ? row.action === "start_again" ? "apps.unfinished.startAgain" : "installStore.continue"
+                            : "common.details")}
+                        </Button>
+                      </li>}</For>
+                    </ul>
+                  </Show>}
+                </Show>
+              </section>
             </Show>
           </Match>
         </Switch>
@@ -762,22 +922,35 @@ function HomeAppTile(props: {
   readonly onNavigate: (event: MouseEvent) => void;
 }) {
   const name = () => props.name;
-  const icon = createMemo(() => {
-    const surface = props.app.surfaces[0];
-    return surface ? resolveAppIcon(surface.icon, surface.url) : {};
-  });
+  const managementOnly = () => {
+    return homeAppManagementOnly({
+      state: props.app.state,
+      primaryAction: props.app.primaryAction,
+      role: props.app.role,
+      registeredScreenCount: props.app.registeredScreenCount,
+      screenReadComplete: !props.app.screensFailed && props.app.screenReadComplete === true,
+    });
+  };
+  const icon = createMemo(() => managedAppIcon(props.app.surfaces, props.app.iconUrl));
   const mark = () => {
     if (props.app.state === "uninstalling" && props.app.uninstallScheduled) {
       return { label: "apps.state.uninstallScheduled" as MessageKey, kind: "warn" as MarkKind };
     }
     switch (props.app.attention) {
       case "removal": return { label: "apps.state.removalBlocked" as const, kind: "alert" };
-      case "connection": return { label: "apps.state.reconnect" as const, kind: "alert" };
+      case "review": return { label: "apps.state.review" as const, kind: "info" };
+      case "connection": return { label: "apps.state.reconnect" as const, kind: "warn" };
       case "link": return { label: "apps.state.checkLink" as const, kind: "alert" };
       case "screen": return { label: "apps.state.checkScreen" as const, kind: "alert" };
+      case "sign_in": return { label: "apps.state.signInChanged" as const, kind: "alert" };
       case "update": return route() && !manageMode() ? undefined : STATE_MARK.needs_attention;
     }
-    return STATE_MARK[props.app.state];
+    return STATE_MARK[props.app.state] ?? (managementOnly()
+      ? { label: "apps.state.settingsAndHistory", kind: "quiet" }
+      : !route() && props.app.state === "ready"
+        ? { label: props.app.screenReadComplete && !props.app.screensFailed
+          ? "apps.state.noScreen" as const : "apps.state.screenPending" as const, kind: "quiet" as MarkKind }
+        : undefined);
   };
   const shared = () => props.app.role === "member";
   const owner = () => props.app.ownerDisplayName?.trim();
@@ -790,10 +963,11 @@ function HomeAppTile(props: {
     const surface = homeAppOpens(props.app) ? props.app.surfaces[0] : undefined;
     return surface ? screenOpenRoute(props.app.id, surface) : undefined;
   });
-  const pageHref = () =>
-    props.app.state === "needs_attention"
-      ? appPageHref(props.app.id, "attention")
-      : appPageHref(props.app.id);
+  // An alert on the tile can deep-link to recovery. An explicit request
+  // for settings must still open the overview, even after a failed removal.
+  const pageHref = () => appPageHref(props.app.id);
+  const statusHref = () => props.app.state === "needs_attention"
+    ? appPageHref(props.app.id, "attention") : pageHref();
   const uninstallHref = () => `${appPageHref(props.app.id)}?action=uninstall#danger`;
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
@@ -902,7 +1076,7 @@ function HomeAppTile(props: {
           class="av-tile"
           ref={tileLink}
           classList={{ "av-tile-waiting": homeAppWaiting(props.app) && props.app.state !== "needs_attention" }}
-          href={manageMode() ? pageHref() : anchor()?.href ?? pageHref()}
+          href={manageMode() ? pageHref() : anchor()?.href ?? statusHref()}
           target={manageMode() ? undefined : anchor()?.target}
           rel={manageMode() ? undefined : anchor()?.rel}
           data-open-route={manageMode() ? undefined : route()?.kind}
@@ -957,7 +1131,7 @@ function HomeAppTile(props: {
               emojiClass="av-tile-emoji"
               monogramClass="av-tile-mono"
               name={name()}
-              iconUrl={props.app.iconUrl ?? icon().imageSrc}
+              iconUrl={icon().imageSrc}
               emoji={icon().emoji}
             />
             <Show when={manageMode() || props.opening}>
@@ -987,7 +1161,7 @@ function HomeAppTile(props: {
           </span>
         </a>
         <Show when={props.app.attention === "update" && route() && !manageMode()}>
-          <a class="av-tile-state av-tile-state-alert" href={pageHref()} onClick={props.onNavigate}>
+          <a class="av-tile-state av-tile-state-alert" href={statusHref()} onClick={props.onNavigate}>
             {t("apps.state.checkUpdate")}
           </a>
         </Show>
@@ -1065,7 +1239,7 @@ function HomeAppTile(props: {
   );
 }
 
-function AppStartPanel(props: { readonly hasToolbar: boolean }) {
+function AppStartPanel(props: { readonly hasToolbar: boolean; readonly onFindUnfinished?: () => void }) {
   const title = () => t("apps.start.titleEmpty");
   return (
     <section class="av-start" aria-label={t("apps.start.aria")}>
@@ -1082,6 +1256,9 @@ function AppStartPanel(props: { readonly hasToolbar: boolean }) {
           </a>
         </Show>
         <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
+        <Show when={props.onFindUnfinished}>
+          {(find) => <Button type="button" variant="secondary" onClick={find()}>{t("apps.unfinished.find")}</Button>}
+        </Show>
       </div>
     </section>
   );

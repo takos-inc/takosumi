@@ -14,7 +14,7 @@ export function pendingInstallChoices(
   installed: readonly { readonly capsuleId: string; readonly state: string }[],
 ) {
   if (!rows.length || !installed.length) return rows;
-  return rows.filter(row => row.stage === "review" || row.stage === "failed" || !row.capsuleId ||
+  return rows.filter(row => row.stage === "setup" || row.stage === "review" || row.stage === "failed" || !row.capsuleId ||
     !installed.some(app => app.capsuleId === row.capsuleId && app.state === "installed"));
 }
 

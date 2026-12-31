@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { startRunnerHttpServer } from "../../runner/entrypoint.ts";
 import { mutationRequestDigest } from "../../runner/lib/run_completion.ts";
 import { digestBytes } from "../../runner/lib/util.ts";
+import { selectOpenTofuToolchain } from "../../runner/lib/version_selection.ts";
 import {
   acquireRunRootOwnership,
   adoptRunRootOwnershipFromStdin,
@@ -157,7 +158,7 @@ if (mode !== "--worker-mirror-v1-supervisor" &&
         "takosumi.local-mutation-preparation@v2",
       );
 
-      const successRequest = await applyRequest(successRunId, "plan-bytes-success");
+      const successRequest = await applyRequest(successRunId, "plan-bytes-success", fakeBin);
       const successResult = await runWorkerMirrorV1Apply(
         base,
         successRunId,
@@ -182,7 +183,7 @@ if (mode !== "--worker-mirror-v1-supervisor" &&
       expect((await postV1Apply(base, successRunId, successRequest, successResult.token)).status)
         .toBe(409);
 
-      const failedRequest = await applyRequest(failedRunId, "plan-bytes-failed");
+      const failedRequest = await applyRequest(failedRunId, "plan-bytes-failed", fakeBin);
       const failedResult = await runWorkerMirrorV1Apply(
         base,
         failedRunId,
@@ -208,7 +209,7 @@ if (mode !== "--worker-mirror-v1-supervisor" &&
 
       // The reservation is consumed before apply preflight. A digest mismatch
       // creates an unknown/indeterminate outcome, not a retryable v2 claim.
-      const unknownRequest = await applyRequest(unknownRunId, "wrong-plan-digest-bytes");
+      const unknownRequest = await applyRequest(unknownRunId, "wrong-plan-digest-bytes", fakeBin);
       const unknownResult = await runWorkerMirrorV1Apply(
         base,
         unknownRunId,
@@ -258,7 +259,8 @@ function newRunId(label: string): string {
   return `v1v2_${label}_${crypto.randomUUID().replaceAll("-", "")}`;
 }
 
-async function applyRequest(runId: string, planBytes: string) {
+async function applyRequest(runId: string, planBytes: string, fakeBin: string) {
+  const selected = await selectOpenTofuToolchain({ requirements: [] });
   const bytes = new TextEncoder().encode(planBytes);
   return {
     request: {
@@ -277,6 +279,8 @@ async function applyRequest(runId: string, planBytes: string) {
         kind: "runner-local",
         ref: `runner-local://${runId}/tfplan`,
         digest: await digestBytes(bytes),
+        tofuVersion: selected.version,
+        tofuSha256: await digestBytes(await readFile(join(fakeBin, "tofu"))),
       },
       runnerProfile: { id: "worker-mirror-v1-fixture", allowedProviders: [] },
       variables: {},
@@ -400,6 +404,7 @@ async function runSupervisorFixture(runRoot: string, portFile: string): Promise<
       process.execPath,
       [
         "--no-env-file",
+        "--preload", join(import.meta.dir, "toolchain_fixture_preload.ts"),
         import.meta.path,
         "--worker-mirror-v1-http-child",
         runRoot,

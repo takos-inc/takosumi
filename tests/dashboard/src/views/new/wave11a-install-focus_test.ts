@@ -139,12 +139,17 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
   test("AppInstallPage preserves duplicate-install safety guard on form submit, surfaces installedApps.loading busy feedback, and adds Retry busy guards", () => {
     const page = readNewView("AppInstallPage.tsx");
 
-    // #install-start-form submits install() without opting into separateFrom; only "Install as a separate app" passes relatedIds().
+    // An ordinary submit cannot opt into a separate install or bypass the priced action.
     const formIdx = page.indexOf('id="install-start-form"');
     expect(formIdx).toBeGreaterThan(0);
-    const formHeader = page.slice(formIdx, formIdx + 240);
-    expect(formHeader).toContain("install();");
-    expect(formHeader).not.toContain("install(related()");
+    const formEnd = page.indexOf("<Show", formIdx);
+    expect(formEnd).toBeGreaterThan(formIdx);
+    const formHeader = page.slice(formIdx, formEnd);
+    expect(formHeader).toContain("event.preventDefault();");
+    expect(formHeader).toContain("if (!activeExecutionOffer()) install();");
+    expect(formHeader).not.toContain("relatedIds()");
+    expect(page).toContain("if (separateFrom !== relatedIds()) return;");
+    expect(page).toContain("consent.separateFrom !== separateFrom");
 
     // Install start buttons surface installedApps.loading in busy.
     expect(page).toContain('busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}');

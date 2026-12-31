@@ -1,6 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { installedAppSourceUrl, matchingInstalledApps, type InstalledAppSummary } from "../../contract/installed-apps.ts";
 
+import { repositoryExampleTitle } from "../../contract/install-experience.ts";
+
+test("example titles distinguish samples without publishing private source paths", () => {
+  const expected = { en: "project example", ja: "project のサンプル" };
+  expect(repositoryExampleTitle("project", ".", "examples/private-component")).toEqual(expected);
+  expect(repositoryExampleTitle("project", "samples", "internal/worker")).toEqual(expected);
+  expect(repositoryExampleTitle("project", "examples/private-component", ".")).toEqual(expected);
+  for (const path of [".", "examples", "deploy/takoform", "live/examples/demo", "examples/../admin", "/examples/name"]) {
+    expect(repositoryExampleTitle("project", ".", path)).toBeUndefined();
+  }
+});
+
 const source = { url: "https://git.example.test/team/app.git", path: "deploy/app" };
 function app(id: string, overrides: Partial<InstalledAppSummary> = {}): InstalledAppSummary {
   return { capsuleId: id, name: id, state: "installed", installedFrom: source, ...overrides };

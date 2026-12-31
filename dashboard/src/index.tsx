@@ -326,22 +326,14 @@ function App() {
           provider OAuth helper callback opens /connections with its result query.
           The all-apps list is ホーム, so /apps lands there; an app's
           own page is /apps/:id. */}
-      <Route path="/home" component={() => <Navigate href="/" />} />
-      <Route path="/apps" component={() => <Navigate href="/" />} />
-      <Route path="/workloads" component={() => <Navigate href="/" />} />
-      <Route path="/runs" component={() => <Navigate href="/" />} />
-      <Route path="/activity" component={() => <Navigate href="/" />} />
-      <Route path="/graph" component={() => <Navigate href="/" />} />
-      <Route path="/sources" component={() => <Navigate href="/" />} />
-      <Route path="/services" component={() => <Navigate href="/" />} />
-      <Route path="/capsules" component={() => <Navigate href="/" />} />
-      <Route path="/apps/:id/:tab" component={RedirectLegacyAppPage} />
-      <Route path="/workloads/:id" component={RedirectLegacyAppPage} />
-      <Route path="/workloads/:id/:tab" component={RedirectLegacyAppPage} />
-      <Route path="/services/:id" component={RedirectLegacyAppPage} />
-      <Route path="/services/:id/:tab" component={RedirectLegacyAppPage} />
-      <Route path="/capsules/:id" component={RedirectLegacyAppPage} />
-      <Route path="/capsules/:id/:tab" component={RedirectLegacyAppPage} />
+      <Route
+        path={["/home", "/apps", "/workloads", "/runs", "/activity", "/graph", "/sources", "/services", "/capsules"]}
+        component={() => <Navigate href="/" />}
+      />
+      <Route
+        path={["/apps/:id/:tab", "/workloads/:id", "/workloads/:id/:tab", "/services/:id", "/services/:id/:tab", "/capsules/:id", "/capsules/:id/:tab"]}
+        component={RedirectLegacyAppPage}
+      />
       <Route
         path={[
           "/settings", "/settings/account", "/settings/manage",

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import type {
   OpenTofuApplyJob,
   OpenTofuPlanJob,
@@ -13,7 +14,7 @@ import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control
 import { CloudflareD1OpenTofuControlStore } from "../../../../worker/src/d1_opentofu_store.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
-import type { PlanResourceChange } from "@takosumi/internal/deploy-control-api";
+import type { InitialInstallCreateScope, PlanResourceChange } from "@takosumi/internal/deploy-control-api";
 import type { ShowbackRating } from "takosumi-contract/billing";
 import type { InstallConfigLifecycleAction, SourceBuildConfig } from "takosumi-contract/install-configs";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
@@ -22,7 +23,7 @@ import { SourcesService } from "../../../../core/domains/sources/mod.ts";
 import { fakeProviderVault, FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE, FIXTURE_CLOUDFLARE_PROVIDER,
   FIXTURE_EXECUTION_EVIDENCE_AUTHORITY, fixtureExecutionEvidence, seedCapsuleModel,
   seedProviderConnections } from "../../../helpers/deploy-control/model_fixture.ts";
-import { initialInstallApplyInputsAreSideEffectFree } from "../../../../core/domains/deploy-control/run-engine/prepared_plan_inputs.ts";
+import { initialInstallInputsMatchReview } from "../../../../core/domains/deploy-control/run-engine/prepared_plan_inputs.ts";
 import { initialInstallBillingProvesZero } from "../../../../core/domains/deploy-control/run-engine/run_engine.ts";
 import type { PlanRun } from "../../../../core/domains/deploy-control/store.ts";
 import type { JsonValue } from "takosumi-contract";
@@ -34,16 +35,26 @@ const PLAN = "plan_0123456789abcdef";
 const TIME = "2026-06-06T00:00:00.000Z";
 const PLAN_DIGEST = `sha256:${"a".repeat(64)}`;
 const LOCK_DIGEST = `sha256:${"b".repeat(64)}`;
+const SOURCE_COMMIT = "abcdef0123456789abcdef0123456789abcdef01";
+const CONNECTION_ID = "conn_fixture_ws_install_cloudflare";
+const CREATE_SCOPE: InitialInstallCreateScope & { sourceSnapshotId: string } = {
+  runnerProfileId: "opentofu-default",
+  sourceCommit: SOURCE_COMMIT,
+  sourceSnapshotId: "snap_install",
+  connectionId: CONNECTION_ID,
+  allowedResources: [{ providerSource: FIXTURE_CLOUDFLARE_PROVIDER, type: "cloudflare_record" }],
+  maxAdditions: 2,
+};
 
-test("initial install input allowlist rejects extra values, authority, commands, and prior state", () => {
+test("initial install input allowlist rejects extra values, authority, commands, and prior state", async () => {
   const base: PlanRunInputs = { planRunId: PLAN, variables: {} };
-  expect(initialInstallApplyInputsAreSideEffectFree(base)).toBe(true);
+  expect(await initialInstallInputsMatchReview(base)).toBe(true);
   const launch = {
     key: "launch", name: "app.launcher",
     spec: { type: "app.launcher", version: "1", document: {}, access: { visibility: "public" } },
   } as const;
   const screen = { installConfigId: "cfg_install", blueprints: [launch], blueprintsDigest: PLAN_DIGEST };
-  expect(initialInstallApplyInputsAreSideEffectFree({
+  expect(await initialInstallInputsMatchReview({
     ...base, moduleVariableMaterializationDigest: PLAN_DIGEST, interfaceMaterialization: screen,
   })).toBe(true);
   const granted = {
@@ -64,8 +75,82 @@ test("initial install input allowlist rejects extra values, authority, commands,
     { ...base, lifecycleActions: [{} as InstallConfigLifecycleAction] },
   ];
   for (const inputs of rejected) {
-    expect(initialInstallApplyInputsAreSideEffectFree(inputs)).toBe(false);
+    expect(await initialInstallInputsMatchReview(inputs)).toBe(false);
   }
+});
+
+test("bounded creation permits only the owner's workspace ui.open with no credential delivery", async () => {
+  const binding = {
+    key: "open", subjectRef: { kind: "Principal", id: OWNER },
+    permissions: ["ui.open"], delivery: { type: "none" },
+  } as const;
+  const blueprint = {
+    key: "launch", name: "app.launcher",
+    spec: { type: "interface.ui.surface", version: "1", document: { launcher: true },
+      access: { visibility: "workspace" } },
+    bindings: [binding],
+  } as const;
+  const input = (value: unknown) => ({ planRunId: PLAN, variables: {}, interfaceMaterialization: {
+    installConfigId: "cfg_install", blueprints: [value], blueprintsDigest: PLAN_DIGEST,
+  } }) as PlanRunInputs;
+  expect(await initialInstallInputsMatchReview(input(blueprint))).toBe(false);
+  expect(await initialInstallInputsMatchReview(input(blueprint), OWNER)).toBe(true);
+  for (const invalid of [
+    { ...blueprint, bindings: [{ ...binding, subjectRef: { kind: "Principal", id: "other" } }] },
+    { ...blueprint, bindings: [{ ...binding, permissions: ["ui.inspect"] }] },
+    { ...blueprint, bindings: [{ ...binding, delivery: { type: "oauth2" } }] },
+    { ...blueprint, spec: { ...blueprint.spec, access: { visibility: "public" } } },
+    { ...blueprint, spec: { ...blueprint.spec, access: { visibility: "workspace", policyRef: "extra" } } },
+  ]) expect(await initialInstallInputsMatchReview(input(invalid), OWNER)).toBe(false);
+});
+
+test("a reviewed MCP binding is specific to one installer, output and exact OAuth permission", async () => {
+  const metadata = { name: "notes.mcp", title: "Notes" };
+  const binding = { key: "installer", subjectRef: { kind: "Principal", id: OWNER },
+    permissions: ["mcp.invoke"], delivery: { type: "oauth2" } };
+  const spec = {
+    type: "mcp.server", version: "2025-11-25",
+    document: { transport: "streamable-http", display: { title: metadata.title } },
+    inputs: { endpoint: { source: "capsule_output", outputName: "notes_service_address" } },
+    access: { visibility: "workspace", resourceUriInput: "endpoint" },
+  };
+  const definition = { key: "mcp", name: metadata.name, spec };
+  const blueprint = { ...definition, bindings: [binding] };
+  const review = { definitionDigest: await stableJsonDigest(definition) };
+  const input = (...blueprints: unknown[]) => ({ planRunId: PLAN, variables: {}, interfaceMaterialization: {
+    installConfigId: "cfg_install", blueprints, blueprintsDigest: PLAN_DIGEST,
+  } }) as PlanRunInputs;
+  expect(await initialInstallInputsMatchReview(input(blueprint), OWNER, review)).toBe(true);
+  expect(await initialInstallInputsMatchReview(input(blueprint), OWNER)).toBe(false);
+  expect(await initialInstallInputsMatchReview(input(blueprint), "other", review)).toBe(false);
+  expect(await initialInstallInputsMatchReview(input(blueprint), undefined, review)).toBe(false);
+  expect(await initialInstallInputsMatchReview(input(blueprint), OWNER, { definitionDigest: "sha256:" + "f".repeat(64) })).toBe(false);
+  expect(await initialInstallInputsMatchReview(input(blueprint, blueprint), OWNER, review)).toBe(false);
+  const literal = { ...definition, spec: { ...spec, inputs: { endpoint: { source: "literal", value: "https://other.example" } } } };
+  expect(await initialInstallInputsMatchReview(input({ ...literal, bindings: [binding] }), OWNER,
+    { definitionDigest: await stableJsonDigest(literal) })).toBe(false);
+  const renamed = { ...definition, spec: { ...spec, inputs: {
+    endpoint: { ...spec.inputs.endpoint, outputName: "different_service_address" },
+  } } };
+  const changed = input({ ...renamed, bindings: [binding] });
+  expect(await initialInstallInputsMatchReview(changed, OWNER, review)).toBe(false);
+  expect(await initialInstallInputsMatchReview(changed, OWNER, { definitionDigest: await stableJsonDigest(renamed) })).toBe(true);
+  expect(await initialInstallInputsMatchReview(input(), OWNER, review)).toBe(false);
+  expect(await initialInstallInputsMatchReview({ planRunId: PLAN, variables: {} }, OWNER, review)).toBe(false);
+  for (const invalid of [
+    { ...blueprint, name: "other.mcp" }, { ...blueprint, key: "other" },
+    { ...blueprint, spec: { ...spec, version: "next" } },
+    { ...blueprint, spec: { ...spec, access: { ...spec.access, visibility: "public" } } },
+    { ...blueprint, spec: { ...spec, access: { ...spec.access, policyRef: "extra" } } },
+    { ...blueprint, spec: { ...spec, inputs: { endpoint: { source: "literal", value: "https://other.example" } } } },
+    { ...blueprint, spec: { ...spec, inputs: { endpoint: { source: "output", outputName: "notes_service_address", outputType: "url" } } } },
+    { ...blueprint, spec: { ...spec, inputs: { endpoint: { ...spec.inputs.endpoint, outputName: "other" } } } },
+    { ...blueprint, bindings: [binding, binding] },
+    ...[{ subjectRef: { kind: "Capsule", id: OWNER } }, { subjectRef: { kind: "Principal", id: "other" } },
+      { subject: { source: "installing_principal" } }, { permissions: ["mcp.invoke", "other"] },
+      { delivery: { type: "none" } }, { delivery: { type: "oauth2", audience: "other" } }]
+      .map(change => ({ ...blueprint, bindings: [{ ...binding, ...change }] })),
+  ]) expect(await initialInstallInputsMatchReview(input(invalid), OWNER, review)).toBe(false);
 });
 
 class InstallRunner implements OpenTofuRunner {
@@ -80,6 +165,7 @@ class InstallRunner implements OpenTofuRunner {
       planArtifact: { kind: "runner-local", ref: "runner-local://plan/tfplan", digest: PLAN_DIGEST,
         contentType: "application/vnd.opentofu.plan" },
       providerLockDigest: LOCK_DIGEST,
+      sourceCommit: SOURCE_COMMIT,
       requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER],
       providerInstallation: [FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE],
       ...(this.summary ? { summary: this.summary } : {}),
@@ -107,6 +193,7 @@ async function fixture(options: {
   readonly showback?: boolean;
   readonly sourceBuild?: SourceBuildConfig;
   readonly lifecycleActions?: readonly InstallConfigLifecycleAction[];
+  readonly authorizedCreate?: InitialInstallCreateScope & { readonly sourceSnapshotId: string };
 } = {}, adapter: "memory" | "d1" | "postgres" = "memory") {
   const pg = adapter === "postgres" ? await PGliteSqlClient.create() : undefined;
   const d1 = adapter === "d1" ? new SqliteFakeD1() : undefined;
@@ -161,7 +248,8 @@ async function fixture(options: {
     actor: OWNER, actorOwnershipEpoch: 3,
   }, {
     requireInitialState: true, sourceSnapshotId: "snap_install", planRunId: PLAN,
-    initialInstall: { attemptId: ATTEMPT, ownerAccountId: OWNER, ownershipEpoch: 3, managementEpoch: 2 },
+    initialInstall: { attemptId: ATTEMPT, ownerAccountId: OWNER, ownershipEpoch: 3, managementEpoch: 2,
+      ...(options.authorizedCreate ? { authorizedCreate: options.authorizedCreate } : {}) },
   });
   return { store, ownership, controller, createController, runner, start, close: async () => await pg?.close() };
 }
@@ -217,9 +305,62 @@ test("initial install backgrounds only an exact empty/no-op plan at rated zero",
   expect(runner.applyCalls).toBe(1);
 });
 
+test("bounded first-install creation uses the existing single Apply reservation", async () => {
+  const { store, runner, start } = await fixture({
+    authorizedCreate: CREATE_SCOPE,
+    summary: { add: 2, change: 0, destroy: 0 },
+    changes: ["app", "domain"].map((name) => ({
+      address: `cloudflare_record.${name}`, type: "cloudflare_record",
+      providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"],
+    })),
+  });
+  const response = await start();
+  const saved = await store.getPlanRun(response.planRun.id);
+  expect(saved?.appliedApplyRunId).toBeString();
+  expect(saved?.pendingAutoApplyRunId).toBeUndefined();
+  expect(runner.applyCalls).toBe(1);
+});
+
+for (const [name, scope, summary, changes] of [
+  ["other source", { ...CREATE_SCOPE, sourceCommit: "f".repeat(40) }, { add: 1, change: 0, destroy: 0 },
+    [{ address: "cloudflare_record.app", type: "cloudflare_record", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"] }]],
+  ["other connection", { ...CREATE_SCOPE, connectionId: "conn_other" }, { add: 1, change: 0, destroy: 0 },
+    [{ address: "cloudflare_record.app", type: "cloudflare_record", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"] }]],
+  ["missing detail", CREATE_SCOPE, { add: 1, change: 0, destroy: 0 }, []],
+  ["unlisted type", CREATE_SCOPE, { add: 1, change: 0, destroy: 0 },
+    [{ address: "cloudflare_worker.app", type: "cloudflare_worker", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"] }]],
+  ["moved resource", CREATE_SCOPE, { add: 1, change: 0, destroy: 0 },
+    [{ address: "cloudflare_record.app", type: "cloudflare_record", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"], moved: true }]],
+  ["imported resource", CREATE_SCOPE, { add: 1, change: 0, destroy: 0 },
+    [{ address: "cloudflare_record.app", type: "cloudflare_record", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"], importing: true }]],
+  ["replacement", CREATE_SCOPE, { add: 1, change: 0, destroy: 0 },
+    [{ address: "cloudflare_record.app", type: "cloudflare_record", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["delete", "create"] }]],
+  ["unverified detail", CREATE_SCOPE, { add: 1, change: 0, destroy: 0 },
+    [{ address: "cloudflare_record.app", type: "cloudflare_record", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"], unverified: true }]],
+  ["duplicate address", CREATE_SCOPE, { add: 2, change: 0, destroy: 0 },
+    ["app", "app"].map((name) => ({ address: `cloudflare_record.${name}`, type: "cloudflare_record", providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"] }))],
+] as const) {
+  test(`bounded first-install creation refuses ${name}`, async () => {
+    const { store, runner, start } = await fixture({ authorizedCreate: scope, summary, changes });
+    if (name === "other source") {
+      await expect(start()).rejects.toMatchObject({ code: "failed_precondition" });
+    } else {
+      const response = await start();
+      expect((await store.getPlanRun(response.planRun.id))?.appliedApplyRunId).toBeUndefined();
+    }
+    expect(runner.applyCalls).toBe(0);
+  });
+}
+
 for (const adapter of ["d1", "postgres"] as const) {
-  test(`initial install rechecks owner epoch before using its reserved Apply (${adapter})`, async () => {
-    const { store, ownership, controller, runner, start, close } = await fixture({ changes: [] }, adapter);
+  for (const create of [false, true]) {
+  test(`initial install rechecks owner epoch before using its reserved Apply (${adapter}, create=${create})`, async () => {
+    const { store, ownership, controller, runner, start, close } = await fixture(create ? {
+      authorizedCreate: CREATE_SCOPE,
+      summary: { add: 1, change: 0, destroy: 0 },
+      changes: [{ address: "cloudflare_record.app", type: "cloudflare_record",
+        providerSource: FIXTURE_CLOUDFLARE_PROVIDER, actions: ["create"] }],
+    } : { changes: [] }, adapter);
     const reached = Promise.withResolvers<string>();
     const release = Promise.withResolvers<void>();
     const transition = store.transitionRun.bind(store);
@@ -251,6 +392,7 @@ for (const adapter of ["d1", "postgres"] as const) {
       await close();
     }
   });
+  }
 }
 
 for (const extra of ["sourceBuild", "lifecycleActions"] as const) {

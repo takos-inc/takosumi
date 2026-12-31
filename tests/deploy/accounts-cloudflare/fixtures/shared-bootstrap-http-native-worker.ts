@@ -29,6 +29,7 @@ function classify(lane: Lane, sql: string): string {
   return "control_other";
 }
 function countedDatabase(database: D1Database, lane: Lane, env: FixtureEnv): D1Database {
+  let preparedRunnerProfile = false;
   return new Proxy(database, {
     get(target, property) {
       if (property === "prepare") return (sql: string) => {
@@ -38,9 +39,12 @@ function countedDatabase(database: D1Database, lane: Lane, env: FixtureEnv): D1D
           active[lane].classes[key] = (active[lane].classes[key] ?? 0) + 1;
         }
         const statement = Reflect.apply(target.prepare, target, [sql]);
-        // Test-only real network barrier after the outer predeployed schema
-        // check, inside the cold Control initializer. No SQL/guard is replaced.
-        if (lane !== "control" || !env.FIXTURE_GATE_URL || !active || active.control.prepared !== 8 || gateEntered) return statement;
+        // Pause at the first maintenance check after seeding runner_profiles,
+        // inside the original cold initializer. The number of schema queries
+        // before it can change. Never substitute a result for the real check.
+        if (lane !== "control" || !env.FIXTURE_GATE_URL || !active || gateEntered) return statement;
+        if (/^\s*insert\s+into\s+"?runner_profiles"?(?:\s|\()/iu.test(sql)) preparedRunnerProfile = true;
+        if (!preparedRunnerProfile || !/\bfrom\s+_takosumi_control_schema_maintenance\b/iu.test(sql)) return statement;
         gateEntered = true;
         const waitForGate = async () => { const response = await fetch(env.FIXTURE_GATE_URL!); await response.arrayBuffer(); gateFinished = true; };
         let originalFlight: Promise<void> | undefined;

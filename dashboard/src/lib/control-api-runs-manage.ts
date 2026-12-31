@@ -102,6 +102,7 @@ export async function planCapsule(
     readonly compatibilityReportId?: string;
     readonly requireInitialState?: true;
     readonly initialRetryKey?: string;
+    readonly approvalHeader?: string;
     readonly timeoutMs?: number;
     readonly isCurrent?: () => boolean;
   } = {},
@@ -123,7 +124,10 @@ export async function planCapsule(
         method: "POST",
         signal: controller?.signal,
         isCurrent: options.isCurrent,
-        ...(retry ? { headers: { "idempotency-key": initialRetryKey } } : {}),
+        ...(retry || options.approvalHeader ? { headers: {
+          ...(retry ? { "idempotency-key": initialRetryKey } : {}),
+          ...(options.approvalHeader ? { "X-Takosumi-Execution-Approval": options.approvalHeader } : {}),
+        } } : {}),
         body: {
           ...(options.compatibilityReportId
             ? { compatibilityReportId: options.compatibilityReportId }
@@ -150,11 +154,11 @@ export async function planCapsule(
 
 export async function destroyPlanCapsule(
   capsuleId: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "headers"> = {},
 ): Promise<unknown> {
   return await controlFetch<unknown>(
     `${BASE}/capsules/${encodeURIComponent(capsuleId)}/destroy-plan`,
-    { method: "POST", isCurrent: options.isCurrent },
+    { method: "POST", isCurrent: options.isCurrent, headers: options.headers },
   );
 }
 

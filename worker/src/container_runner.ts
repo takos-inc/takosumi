@@ -46,7 +46,7 @@ import {
   assertRunExecutionEvidence,
   type RunExecutionEvidence,
 } from "takosumi-contract/runs";
-import { normalizePlanResourceScope } from "takosumi-contract";
+import { readRunnerPlanChanges } from "../../core/shared/runner_plan_changes.ts";
 import {
   canonicalProviderSource,
   isOpenTofuBuiltinProviderSource,
@@ -412,7 +412,7 @@ export class CloudflareContainerOpenTofuRunner
       result,
       job.planRun.id,
     );
-    const planResourceChanges = planResourceChangesFromContainerResult(result);
+    const planResourceChanges = readRunnerPlanChanges(result.planResourceChanges);
     const plannedOutputs = plannedOutputsFromContainerResult(result);
     return {
       planDigest,
@@ -531,7 +531,7 @@ export class CloudflareContainerOpenTofuRunner
   ): Promise<OpenTofuApplyResult> {
     const result = await this.#runContainer(
       "apply",
-      job.privateRunFiles?.length
+      this.env.TAKOSUMI_EXECUTION_HOST || job.privateRunFiles?.length
         ? job.applyRun.id
         : runnerRunIdFromPlanArtifact(job.planArtifact) ?? job.planRun.id,
       job,
@@ -562,7 +562,7 @@ export class CloudflareContainerOpenTofuRunner
   ): Promise<OpenTofuDestroyResult> {
     const result = await this.#runContainer(
       "destroy",
-      job.privateRunFiles?.length
+      this.env.TAKOSUMI_EXECUTION_HOST || job.privateRunFiles?.length
         ? job.applyRun.id
         : runnerRunIdFromPlanArtifact(job.planArtifact) ?? job.planRun.id,
       job,
@@ -897,6 +897,7 @@ export class CloudflareContainerOpenTofuRunner
 
   async readCapsuleSourceFiles(
     job: OpenTofuCapsuleSourceFilesJob,
+    control?: RunExecutionControl,
   ): Promise<readonly OpenTofuCapsuleSourceFile[]> {
     const maxDurationMs = quotaMaxDurationMs(this.env);
     const baseTimeoutMs = compatibilityCheckTimeoutMs(this.env);
@@ -904,7 +905,7 @@ export class CloudflareContainerOpenTofuRunner
       maxDurationMs !== undefined
         ? Math.min(baseTimeoutMs, maxDurationMs)
         : baseTimeoutMs;
-    const deadlineAt = clampRunDeadline(undefined, Date.now(), maxDurationMs);
+    const deadlineAt = clampRunDeadline(control?.deadlineAt, Date.now(), maxDurationMs);
     // Older images refuse an unknown action before any init can run.
     const result = await this.#runContainer(
       job.requireProviderMirror
@@ -925,6 +926,9 @@ export class CloudflareContainerOpenTofuRunner
       },
       {
         ...(job.workspaceId ? { workspaceId: job.workspaceId } : {}),
+        ...(job.ownerCapsuleId ? { capsuleId: job.ownerCapsuleId } : {}),
+        ...(control?.runLease ? { runLease: control.runLease } : {}),
+        ...(control?.signal ? { signal: control.signal } : {}),
         timeoutMs,
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       },
@@ -963,6 +967,7 @@ export class CloudflareContainerOpenTofuRunner
     // an OpenTofu Runner container, eliminating container-spawn exhaustion DoS.
     return await resolvePublicHttpsStableSemverTag({
       url: job.url,
+      ...(job.currentCommit ? { currentCommit: job.currentCommit } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
     });
@@ -1130,6 +1135,7 @@ export class CloudflareContainerOpenTofuRunner
           ...(options.capsuleId ? { capsuleId: options.capsuleId } : {}),
           runId,
           action,
+          ...(options.runLease ? { runLease: options.runLease } : {}),
           ...(controller ? { signal: controller.signal } : {}),
           ...(effectiveDeadlineAt !== undefined ? { deadlineAt: effectiveDeadlineAt } : {}),
         });
@@ -1853,38 +1859,6 @@ function isIsoLikeDate(value: string): boolean {
   );
 }
 
-function planResourceChangesFromContainerResult(
-  result: Record<string, unknown>,
-): OpenTofuPlanResult["planResourceChanges"] | undefined {
-  const value = result.planResourceChanges;
-  if (!Array.isArray(value)) return undefined;
-  const rows = value.flatMap((entry) => {
-    if (!isRecord(entry)) return [];
-    const address = stringFromRecord(entry, "address");
-    const type = stringFromRecord(entry, "type");
-    const actions = stringArrayFromRecord(entry, "actions");
-    if (!address || !type || !actions) return [];
-    const providerSource = stringFromRecord(entry, "providerSource");
-    const scope = recordFromRecord(entry, "scope");
-    const projectedScope = normalizePlanResourceScope(scope);
-    return [
-      {
-        address,
-        type,
-        actions,
-        ...(providerSource ? { providerSource } : {}),
-        ...(entry.importing === true ? { importing: true as const } : {}),
-        ...(projectedScope ? { scope: projectedScope } : {}),
-      },
-    ];
-  });
-  // An explicit list is kept as reported, including an empty one: a Plan with
-  // no resource changes (an output-only module, its destroy, a refresh-only
-  // Plan) is known-empty, not unknown. Only a list with rows that could not be
-  // read is unknown, so the policy layers fail closed on it.
-  return rows.length === value.length ? rows : undefined;
-}
-
 function plannedOutputsFromContainerResult(
   result: Record<string, unknown>,
 ): OpenTofuPlanResult["plannedOutputs"] | undefined {
@@ -1935,10 +1909,23 @@ function planArtifactFromContainerResult(
   if (digest !== planDigest) {
     throw new Error("runner plan artifact digest does not match planDigest");
   }
+  const tofuVersion = stringFromRecord(artifact, "tofuVersion");
+  const tofuSha256 = stringFromRecord(artifact, "tofuSha256");
+  if (
+    (tofuVersion === undefined) !== (tofuSha256 === undefined) ||
+    (tofuVersion !== undefined &&
+      !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(tofuVersion)) ||
+    (tofuSha256 !== undefined && !/^sha256:[0-9a-f]{64}$/u.test(tofuSha256))
+  ) {
+    throw new Error("runner plan artifact OpenTofu executable identity is invalid");
+  }
   return {
     kind,
     ref,
     digest,
+    ...(tofuVersion && tofuSha256
+      ? { tofuVersion, tofuSha256: tofuSha256 as `sha256:${string}` }
+      : {}),
     ...(stringFromRecord(artifact, "contentType")
       ? { contentType: stringFromRecord(artifact, "contentType") }
       : {}),

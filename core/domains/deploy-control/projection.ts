@@ -63,6 +63,7 @@ export function publicPlanRun(planRun: PlanRun): PublicPlanRun {
   const {
     runnerAssignment: _runnerAssignment,
     executionInputsDigest: _executionInputsDigest,
+    protectedModuleInputs: _protectedModuleInputs,
     rollbackInstallConfig: _rollbackInstallConfig,
     providerLockArtifact: _providerLockArtifact,
     pendingAutoApplyRunId: _pendingAutoApplyRunId,
@@ -307,10 +308,28 @@ export function normalizePlanArtifact(input: {
       "planArtifact.digest must match planDigest",
     );
   }
+  if (
+    (input.artifact.tofuVersion === undefined) !==
+      (input.artifact.tofuSha256 === undefined) ||
+    (input.artifact.tofuVersion !== undefined &&
+      !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(
+        input.artifact.tofuVersion,
+      )) ||
+    (input.artifact.tofuSha256 !== undefined &&
+      !/^sha256:[0-9a-f]{64}$/u.test(input.artifact.tofuSha256))
+  ) {
+    throw new OpenTofuControllerError(
+      "failed_precondition",
+      "planArtifact OpenTofu executable identity is invalid",
+    );
+  }
   return {
     kind: input.artifact.kind || "runner-local",
     ref: input.artifact.ref,
     digest: input.artifact.digest,
+    ...(input.artifact.tofuVersion && input.artifact.tofuSha256
+      ? { tofuVersion: input.artifact.tofuVersion, tofuSha256: input.artifact.tofuSha256 }
+      : {}),
     ...(input.artifact.contentType
       ? { contentType: input.artifact.contentType }
       : {}),

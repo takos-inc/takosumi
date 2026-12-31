@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { handlePlatformSharedAuthControlRequest, type CloudflareWorkerEnv } from "../../../deploy/platform/worker.ts";
+import { appExecutionFixture, capsuleId, readyInitialRetry } from "../../helpers/deploy-control/app_execution_review_fixture.ts";
 import {
   EXTERNAL_OIDC_SESSION_COOKIE,
   EXTERNAL_OIDC_TX_COOKIE,
@@ -8,6 +10,7 @@ import {
   resolveExternalOidcConfig,
 } from "../../../worker/src/external_oidc_rp.ts";
 import {
+  authenticateSharedAuthRequest,
   handleSharedAuthAccountBoundaryRequest,
   handleSharedAuthRouteRequest,
   sharedAuthRequestFailure,
@@ -80,29 +83,144 @@ async function signIdToken(
   return `${h}.${p}.${base64Url(new Uint8Array(sig))}`;
 }
 
+/** Exercise the actual header boundary between the RP and Accounts. */
+async function verifyPaidRetry(cookie: string, env: SharedAuthEnvironment) {
+  const subject = "tsub_alice_01";
+  const f = await appExecutionFixture(false, "operator", subject);
+  const url = PROD_ORIGIN + "/api/v1/capsules/" + capsuleId + "/retry-initial-plan";
+  await readyInitialRetry(f);
+  const send = async (approval?: string, origin = PROD_ORIGIN, preview = false) => {
+    const response = await handlePlatformSharedAuthControlRequest(new Request(preview ? url + "-review" : url, {
+      method: "POST",
+      headers: {
+        cookie, origin, "content-type": "application/json", "idempotency-key": "retry:fixture",
+        "x-takosumi-platform-subject": "untrusted", "x-takosumi-internal-actor": "untrusted",
+        ...(approval ? { "X-Takosumi-Execution-Approval": approval } : {}),
+      },
+      body: JSON.stringify({ compatibilityReportId: "caprep_selected" }),
+    }), env as CloudflareWorkerEnv, { store: f.accounts, resolveOperations: async () => f.operations });
+    return response!;
+  };
+  expect((await send(undefined, "https://other.example.test", true)).status).toBe(403);
+  const preview = await send(undefined, PROD_ORIGIN, true);
+  expect(preview.status).toBe(200);
+  expect(preview.headers.get("cache-control")).toContain("no-store");
+  const { executionReview } = await preview.json();
+  expect(executionReview).toMatchObject({ action: "retry-initial", capsuleId, computeProvider: "operator" });
+  expect(f.approvals).toHaveLength(0);
+  const offer = await send();
+  expect(offer.status).toBe(409);
+  const { error } = await offer.json();
+  expect(error.code).toBe("app_execution_review_required");
+  expect(error.details.executionReview.action).toBe("retry-initial");
+  const id = executionReview.reviewId;
+  expect((await send("confirm:" + id, "https://other.example.test")).status).toBe(403);
+  expect((await (await send("confirm:bad")).json()).error.code).toBe("app_execution_review_changed");
+  expect(f.approvals).toHaveLength(0);
+  await send("confirm:" + id);
+  expect(f.approvals).toHaveLength(1);
+  expect(f.approvals[0]).toMatchObject({
+    actor: subject, reviewId: id, action: "retry-initial", capsuleId,
+  });
+}
+
 describe("external OIDC RP mode (no env.HOSTED)", () => {
   beforeEach(() => {
     clearExternalOidcJwksCache();
   });
 
-  test("completes PKCE login -> callback -> verified __Host- session -> logout without env.HOSTED", async () => {
-    const nowMs = 1_766_600_000_000;
+  test("staging RP requests the same minimum identity scopes", async () => {
+    const stageOrigin = "https://app-staging.takosumi.com";
+    const stageIssuer = "https://auth-staging.takos.jp";
+    const config = resolveExternalOidcConfig(baseEnv({
+      TAKOSUMI_ENVIRONMENT: "staging",
+      TAKOSUMI_SHARED_AUTH_ORIGIN: stageOrigin,
+      TAKOSUMI_SHARED_AUTH_ISSUER: stageIssuer,
+      TAKOSUMI_SHARED_AUTH_CLIENT_ID: "takosumi-hosted-staging-v1",
+      TAKOSUMI_ACCOUNTS_ISSUER: stageIssuer,
+    }));
+    const response = await handleExternalOidcRoute(new Request(`${stageOrigin}/auth/oidc/login`), config);
+    expect(response?.status).toBe(302);
+    const authorize = new URL(response!.headers.get("location")!);
+    expect(authorize.origin).toBe(stageIssuer);
+    expect(authorize.searchParams.get("scope")).toBe("openid email");
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+  });
+
+  const browserLogin = {
+    accept: "application/vnd.takosumi.hosted-browser-login+json",
+    "sec-fetch-site": "same-origin",
+  };
+
+  test("only the dashboard fetch negotiates a JSON login destination after admission", async () => {
+    const login = PROD_ORIGIN + "/auth/oidc/login?return=%2Faccount";
+    let starts = 0;
+    const env = baseEnv({
+      HOSTED_OIDC_LOGIN_IP_RATE_LIMITER: {
+        limit: async () => ({ success: ++starts === 1 }),
+      },
+    });
+    const start = () => handleSharedAuthRouteRequest(new Request(login, { headers: browserLogin }), env);
+    const first = await start();
+    expect(first?.status).toBe(200);
+    expect(first?.headers.get("location")).toBeNull();
+    expect(first?.headers.get("cache-control")).toBe("no-store");
+    expect(first?.headers.getSetCookie()).toHaveLength(1);
+    expect(first?.headers.getSetCookie()[0]).toContain("HttpOnly; Secure; SameSite=Lax");
+    expect(Object.keys(await first!.json())).toEqual(["location"]);
+    const limited = await start();
+    expect(limited?.status).toBe(429);
+    expect(limited?.headers.getSetCookie()).toHaveLength(0);
+    expect(limited?.headers.has("location")).toBe(false);
+    expect(starts).toBe(2);
+    for (const init of [
+      { headers: { accept: browserLogin.accept } },
+      { headers: { ...browserLogin, accept: "application/json" } },
+      { headers: { ...browserLogin, "sec-fetch-site": "cross-site" } },
+      { headers: { ...browserLogin, origin: "https://other.example" } },
+      { headers: { ...browserLogin, "sec-fetch-mode": "navigate" } },
+      { headers: browserLogin, method: "HEAD" },
+    ]) {
+      const document = await handleSharedAuthRouteRequest(new Request(login, init), baseEnv());
+      expect(document?.status).toBe(302);
+      expect(document?.headers.get("location")?.startsWith(PROD_ISSUER + "/oauth/authorize?")).toBe(true);
+      expect(document?.headers.get("cache-control")).toBe("no-store");
+      expect(document?.body).toBeNull();
+    }
+  });
+
+  test.each(["document", "dashboard"])("completes %s PKCE login -> callback -> verified __Host- session -> logout without env.HOSTED", async (client) => {
+    const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
     const { privateKey, publicJwk } = await generateSigningKeyPair("kid-1");
     const config = resolveExternalOidcConfig(baseEnv());
 
-    // 1. Login redirect mints PKCE S256 challenge + encrypted tx cookie
+    // Both representations use the same cookie, callback and PKCE verifier.
+    const fromDashboard = client === "dashboard";
+    const returnTo = fromDashboard
+      ? "/new?git=https%3A%2F%2Fexample.org%2Fapp.git&path=deploy%2Ftofu"
+      : "/apps/hello";
     const loginRes = (await handleExternalOidcRoute(
-      new Request(`${PROD_ORIGIN}/auth/oidc/login?return=%2Fapps%2Fhello`),
+      new Request(`${PROD_ORIGIN}/auth/oidc/login?return=${encodeURIComponent(returnTo)}`, {
+        headers: fromDashboard ? { ...browserLogin, origin: PROD_ORIGIN } : {},
+      }),
       config,
       { now: () => nowMs },
     ))!;
-    expect(loginRes.status).toBe(302);
-    const authorizeUrl = new URL(loginRes.headers.get("location")!);
+    expect(loginRes.status).toBe(fromDashboard ? 200 : 302);
+    expect(loginRes.headers.get("cache-control")).toBe("no-store");
+    if (fromDashboard) {
+      expect(loginRes.headers.get("content-type")).toContain("application/json");
+      expect(loginRes.headers.has("location")).toBe(false);
+    }
+    const authorizeUrl = new URL(fromDashboard
+      ? (await loginRes.json()).location
+      : loginRes.headers.get("location")!);
     expect(authorizeUrl.origin).toBe(PROD_ISSUER);
     expect(authorizeUrl.pathname).toBe("/oauth/authorize");
     expect(authorizeUrl.searchParams.get("client_id")).toBe(PROD_CLIENT_ID);
     expect(authorizeUrl.searchParams.get("redirect_uri")).toBe(`${PROD_ORIGIN}/auth/oidc/callback`);
+    expect(authorizeUrl.searchParams.get("scope")).toBe("openid email");
     expect(authorizeUrl.searchParams.get("code_challenge_method")).toBe("S256");
     const state = authorizeUrl.searchParams.get("state")!;
     const nonce = authorizeUrl.searchParams.get("nonce")!;
@@ -130,6 +248,7 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
             iss: PROD_ISSUER,
             aud: PROD_CLIENT_ID,
             sub: "tsub_alice_01",
+            sid: `hsid_${"a".repeat(43)}`,
             email: "alice@example.test",
             email_verified: true,
             nonce,
@@ -153,7 +272,7 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       { fetchImpl, now: () => nowMs },
     ))!;
     expect(callbackRes.status).toBe(302);
-    expect(callbackRes.headers.get("location")).toBe(`${PROD_ORIGIN}/apps/hello`);
+    expect(callbackRes.headers.get("location")).toBe(PROD_ORIGIN + returnTo);
     expect(seenAuthHeader).toBe(`Basic ${btoa(`${encodeURIComponent(PROD_CLIENT_ID)}:${encodeURIComponent(CLIENT_SECRET)}`)}`);
     const sessionCookie = extractCookie(callbackRes, EXTERNAL_OIDC_SESSION_COOKIE)!;
     expect(sessionCookie).toBeTruthy();
@@ -165,15 +284,29 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       { now: () => nowMs },
     ))!;
     expect(sessionRes.status).toBe(200);
-    expect(await sessionRes.json()).toEqual({
-      authenticated: true,
-      accountId: "tsub_alice_01",
-      email: "alice@example.test",
-      emailVerified: true,
-      expiresAt: nowMs + 3 * 24 * 60 * 60 * 1000,
-    });
+    expect(sessionRes.headers.get("cache-control")).toBe("no-store");
+    expect(await sessionRes.json()).toEqual({ authenticated: true });
+    expect(await authenticateExternalOidcRequest(
+      new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: sessionCookie } }),
+      config,
+      nowMs,
+    )).toEqual({ kind: "authenticated", accountId: "tsub_alice_01", sid: `hsid_${"a".repeat(43)}`, email: "alice@example.test", emailVerified: true });
 
     const tampered = `${sessionCookie.slice(0, -4)}AAAA`;
+    const tamperedHealth = (await handleExternalOidcRoute(
+      new Request(`${PROD_ORIGIN}/auth/oidc/session`, { headers: { cookie: tampered } }),
+      config,
+      { now: () => nowMs },
+    ))!;
+    expect(tamperedHealth.status).toBe(401);
+    expect(await tamperedHealth.json()).toEqual({ authenticated: false });
+    const signedOutHealth = (await handleExternalOidcRoute(
+      new Request(`${PROD_ORIGIN}/auth/oidc/session`),
+      config,
+      { now: () => nowMs },
+    ))!;
+    expect(signedOutHealth.status).toBe(401);
+    expect(await signedOutHealth.json()).toEqual({ authenticated: false });
     expect(
       await authenticateExternalOidcRequest(
         new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: tampered } }),
@@ -191,19 +324,91 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       ),
     ).toEqual({ kind: "unauthenticated" });
 
-    // 4. Logout clears both cookies
+    // 4. A sealed RP session is current only while its issuer grant remains
+    // current. A missing private status binding is unavailable, not accepted.
+    const statusCalls: unknown[] = [];
+    let grantCurrent = true;
+    const binding = {
+      async isHostedGrantCurrent(input: unknown) { statusCalls.push(input); return grantCurrent; },
+      async revokeHostedGrantForSession(input: unknown) { statusCalls.push(input); grantCurrent = false; return true; },
+      async issueForHostedSession() { return undefined; },
+    };
+    const protectedRequest = new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: sessionCookie } });
+    expect(await authenticateSharedAuthRequest(protectedRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }))).toMatchObject({ kind: "authenticated", accountId: "tsub_alice_01" });
+    expect(statusCalls).toEqual([{ subject: "tsub_alice_01", sid: `hsid_${"a".repeat(43)}` }]);
+    const sessionRequest = new Request(`${PROD_ORIGIN}/auth/oidc/session`, { headers: { cookie: sessionCookie } });
+    expect((await handleSharedAuthRouteRequest(sessionRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding })))?.status).toBe(200);
+    expect(await authenticateSharedAuthRequest(protectedRequest, baseEnv())).toMatchObject({ kind: "unavailable" });
+    grantCurrent = false;
+    expect(await authenticateSharedAuthRequest(protectedRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }))).toEqual({ kind: "unauthenticated" });
+    expect((await handleSharedAuthRouteRequest(sessionRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding })))?.status).toBe(401);
+    grantCurrent = true;
+
+    await verifyPaidRetry(sessionCookie, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }));
+
+    // 5. Logout revokes only the exact sealed grant before clearing cookies.
+    const wrongOrigin = await handleSharedAuthRouteRequest(new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
+      method: "POST", headers: { origin: "https://evil.example.test", cookie: sessionCookie },
+    }), baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }));
+    expect(wrongOrigin?.status).toBe(403);
+    const noRevoke = await handleExternalOidcRoute(new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
+      method: "POST", headers: { origin: PROD_ORIGIN, cookie: sessionCookie },
+    }), config, { now: () => nowMs });
+    expect(noRevoke?.status).toBe(503);
+    expect(noRevoke?.headers.getSetCookie()).toEqual([]);
     const logoutRes = (await handleExternalOidcRoute(
       new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
         method: "POST",
         headers: { origin: PROD_ORIGIN, cookie: sessionCookie },
       }),
       config,
-      { now: () => nowMs },
+      { now: () => nowMs, revokeHostedGrant: binding.revokeHostedGrantForSession },
     ))!;
     expect(logoutRes.status).toBe(200);
     const setCookies = logoutRes.headers.getSetCookie();
     expect(setCookies.some((c) => c.startsWith(`${EXTERNAL_OIDC_SESSION_COOKIE}=;`) && c.includes("Max-Age=0"))).toBe(true);
     expect(setCookies.some((c) => c.startsWith(`${EXTERNAL_OIDC_TX_COOKIE}=;`) && c.includes("Max-Age=0"))).toBe(true);
+    expect(statusCalls.at(-1)).toEqual({ subject: "tsub_alice_01", sid: `hsid_${"a".repeat(43)}` });
+  });
+
+  test("an old sid-less sealed RP cookie cannot authorize management but can sign out locally", async () => {
+    const nowMs = Date.now(), nowSec = Math.floor(nowMs / 1000);
+    const { privateKey, publicJwk } = await generateSigningKeyPair("legacy-kid");
+    const config = resolveExternalOidcConfig(baseEnv());
+    const login = (await handleExternalOidcRoute(new Request(`${PROD_ORIGIN}/auth/oidc/login`), config, { now: () => nowMs }))!;
+    const authorize = new URL(login.headers.get("location")!);
+    const state = authorize.searchParams.get("state")!, nonce = authorize.searchParams.get("nonce")!;
+    const txCookie = extractCookie(login, EXTERNAL_OIDC_TX_COOKIE)!;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === `${PROD_ISSUER}/oauth/jwks`) return Response.json({ keys: [publicJwk] });
+      if (url === `${PROD_ISSUER}/oauth/token`) return Response.json({ id_token: await signIdToken(privateKey,
+        { alg: "ES256", typ: "JWT", kid: "legacy-kid" },
+        { iss: PROD_ISSUER, aud: PROD_CLIENT_ID, sub: "tsub_legacy", nonce, iat: nowSec, exp: nowSec + 300 }) });
+      throw new Error("unexpected legacy issuer fetch");
+    };
+    const callback = (await handleExternalOidcRoute(new Request(`${PROD_ORIGIN}/auth/oidc/callback?code=legacy&state=${state}`, {
+      headers: { cookie: txCookie },
+    }), config, { now: () => nowMs, fetchImpl }))!;
+    expect(callback.status).toBe(302);
+    const sessionCookie = extractCookie(callback, EXTERNAL_OIDC_SESSION_COOKIE)!;
+    let statusCalls = 0, revokeCalls = 0;
+    const binding = {
+      async isHostedGrantCurrent() { statusCalls++; return true; },
+      async revokeHostedGrantForSession() { revokeCalls++; return true; },
+      async issueForHostedSession() { return undefined; },
+    };
+    const env = baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding });
+    expect(await authenticateSharedAuthRequest(new Request(`${PROD_ORIGIN}/api/v1/apps`, {
+      headers: { cookie: sessionCookie },
+    }), env)).toEqual({ kind: "unauthenticated" });
+    expect(statusCalls).toBe(0);
+    const logout = await handleSharedAuthRouteRequest(new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
+      method: "POST", headers: { origin: PROD_ORIGIN, cookie: sessionCookie },
+    }), env);
+    expect(logout?.status).toBe(200);
+    expect(revokeCalls).toBe(0);
+    expect(logout?.headers.getSetCookie().some((cookie) => cookie.startsWith(`${EXTERNAL_OIDC_SESSION_COOKIE}=;`))).toBe(true);
   });
 
   test("rejects wrong state, bad nonce, wrong aud/iss, and bad signature", async () => {

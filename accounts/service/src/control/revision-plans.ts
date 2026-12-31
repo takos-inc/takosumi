@@ -1,6 +1,9 @@
 import type {
   CreateGitRevisionPlanRequest,
+  GitInstallCustomerExecutionConsent,
   GitInstallPlanDiagnostic,
+  GitRevisionOperatorReviewAcknowledgment,
+  OperatorInstallExecutionReview,
   GitRevisionPlan,
   GitRevisionPlanResponse,
 } from "takosumi-contract";
@@ -22,6 +25,15 @@ import type {
 } from "takosumi-contract/sources";
 
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
+import { IMMUTABLE_COMMIT, sameGitName } from "./git-source-identity.ts";
+import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
+import {
+  revisionCompatibilityEvidence,
+  revisionSourceEvidence,
+  type RevisionCompatibilityEvidence,
+  type RevisionSourceEvidence,
+} from "../../../../core/domains/install-plans/revision-evidence.ts";
+import { deterministicPlanRunId } from "../../../../core/domains/install-plans/source-reservation.ts";
 import {
   OpenTofuControllerError,
   structuredErrorReason,
@@ -30,9 +42,13 @@ import { evaluateCompatibilityReportAgainstPolicy } from "../../../../core/domai
 import {
   activeGitRevisionPreparation,
   GIT_INSTALL_PLAN_RECONCILE_LEASE_MS,
+  GIT_INSTALL_PREPARATION_WINDOW_MS,
   publicGitInstallPlan,
   type StoredGitInstallPlan,
 } from "../../../../core/domains/install-plans/store.ts";
+import {
+  CAPSULE_UPDATE_HELD_MESSAGE, CAPSULE_UPDATE_HELD_REASON,
+} from "../../../../core/domains/deploy-control/capsule_update_hold.ts";
 import type { InstallPlanCompatibilityCheckRequest } from "../../../../core/domains/sources/mod.ts";
 import type { ControlPlaneOperations } from "../control-operations.ts";
 import {
@@ -44,10 +60,20 @@ import {
 import {
   requireWorkspaceAccess,
   type ControlDispatchContext,
+  type InstallPreparationInput,
+  type InstallPreparationStatus,
 } from "./shared.ts";
-import { revisionComputeProvider } from "./install-plans.ts";
+import { currentOperatorExecutionReviewFor, revisionComputeProvider, sourceSyncFailure } from "./install-plans.ts";
+import {
+  customerConsentMatches,
+  parseCustomerExecutionConsent,
+} from "./customer-runner-consent.ts";
+import {
+  operatorAppProfile, currentAppCustomerAdmission, executionReviewError, type AppCustomerAdmission,
+} from "./app-runner-selection.ts";
 import { requireResourceAccess } from "./app-authorization.ts";
-import { declaredRepositoryManifestModulePath } from "./repo-owned-install-config.ts";
+import { declaredRepositoryManifestModulePath, remapRepositoryManifestModule } from "./repo-owned-install-config.ts";
+import { repositoryModuleSecretNames } from "../../../../core/domains/capsules/repository_install_ux_compiler.ts";
 import { readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import {
   parsePlanIdempotencyKey,
@@ -58,7 +84,7 @@ const MAX_DIAGNOSTIC_CODE = 64;
 const MAX_DIAGNOSTIC_REASON = 128;
 const MAX_DIAGNOSTIC_MESSAGE = 256;
 const DIAGNOSTIC_TOKEN = /^[A-Za-z][A-Za-z0-9._:-]*$/u;
-const IMMUTABLE_COMMIT = /^[0-9a-f]{40}$/iu;
+const PRICE_REVIEW_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 /** The terminal answer when the target is exactly what the app already runs. */
 const ALREADY_CURRENT: GitInstallPlanDiagnostic = {
@@ -75,13 +101,119 @@ type StoredGitRevisionPlan = StoredGitInstallPlan & {
   readonly installConfigId: string;
 };
 
+async function currentRevisionOperatorReview(
+  operations: ControlPlaneOperations, actorAccountId: string, workspaceId: string,
+  capsuleId: string, runnerProfileId: string, coordinatorPlanId?: string,
+): Promise<OperatorInstallExecutionReview> {
+  const profile = await operatorAppProfile(operations, actorAccountId, workspaceId, runnerProfileId);
+  if (!profile.operator || !profile.available) {
+    return { status: "unavailable" };
+  }
+  return currentOperatorExecutionReviewFor(operations, {
+    stage: "revision", accountId: actorAccountId, workspaceId, capsuleId, runnerProfileId,
+    ...(coordinatorPlanId ? { installPlanId: coordinatorPlanId } : {}),
+  });
+}
+
+async function assertRevisionCustomerConsentForNewWork(
+  plan: StoredGitRevisionPlan, operations: ControlPlaneOperations,
+): Promise<void> {
+  const capsule = await operations.capsules.getCapsule(plan.capsuleId);
+  const installConfig = await operations.capsules.getInstallConfig(plan.installConfigId);
+  const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+  const operator = await operatorAppProfile(operations, plan.actorSubject, plan.workspaceId, runnerProfileId);
+  if (operator.operator || plan.operatorRevisionApproval || plan.runnerComputeProvider === "operator") {
+    const accepted = plan.operatorRevisionApproval;
+    if (!accepted || accepted.runnerProfileId !== runnerProfileId ||
+      accepted.capsuleId !== plan.capsuleId || plan.actorSubject !== plan.createdBy) {
+      throw permanent("paid_execution_review_required", "Review operator execution before updating this app.");
+    }
+    const review = await currentRevisionOperatorReview(operations, plan.actorSubject, plan.workspaceId,
+      plan.capsuleId, runnerProfileId, plan.id);
+    if (review.status !== "ready" || review.priceReviewId !== accepted.priceReviewId) {
+      throw permanent("paid_execution_review_changed", "The reviewed revision execution is no longer available.");
+    }
+    if (plan.customerPreparationConsent || plan.customerApprovalRequired) {
+      throw permanent("paid_execution_review_changed", "The revision execution payer changed.");
+    }
+    return;
+  }
+  let selection: AppCustomerAdmission;
+  try {
+    selection = await currentAppCustomerAdmission(operations, plan.actorSubject,
+      capsule, runnerProfileId);
+  } catch {
+    throw new Error("The registered customer execution destination is unavailable.");
+  }
+  const consent = plan.customerPreparationConsent;
+  if (selection.kind === "unmetered") {
+    if (consent || plan.customerApprovalRequired) {
+      throw permanent("customer_execution_consent_changed", "The registered execution destination changed.");
+    }
+    return;
+  }
+  if (!consent || consent.phase !== "revision" || plan.customerApprovalRequired !== true ||
+    consent.actorAccountId !== plan.actorSubject || consent.workspaceId !== plan.workspaceId ||
+    consent.runnerProfileId !== selection.runnerProfileId || consent.scope !== selection.scope) {
+    throw permanent("customer_execution_consent_required", "Confirm the customer cloud cost before updating this app.");
+  }
+  if (plan.options.runnerProfileId !== consent.runnerProfileId ||
+    !plan.expiresAt || !(Date.parse(plan.expiresAt) > Date.now())) {
+    throw permanent("customer_execution_consent_expired", "Review this version again before starting new work.");
+  }
+  if (!customerConsentMatches({ ...consent, acceptedCustomerComputeCost: true },
+    selection.admission, selection.runnerProfileId, undefined)) {
+    throw permanent("customer_execution_consent_changed", "The registered execution destination changed.");
+  }
+}
+
+async function revisionCustomerExecutionContext(ctx: ControlDispatchContext, capsule: Capsule): Promise<Response> {
+  const installConfig = await ctx.operations.capsules.getInstallConfig(capsule.installConfigId);
+  const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+  try {
+    const operator = await operatorAppProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
+    const defaultOperator = installConfig.runnerId === undefined &&
+      ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, capsule.workspaceId) === "operator";
+    if (operator.operator || defaultOperator) {
+      const owner = await ctx.operations.appOwnership?.getOwnership(capsule.id);
+      if (owner?.ownerAccountId !== ctx.session.subject || owner.managementState !== "active" ||
+        ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+        ctx.session.appIds !== undefined) {
+        return errorJson("forbidden", "The app owner must review this execution.", 403, ctx.request);
+      }
+      const review = await currentRevisionOperatorReview(ctx.operations, ctx.session.subject,
+        capsule.workspaceId, capsule.id, runnerProfileId);
+      return json({ runnerProfileId, customerApprovalRequired: false,
+        operatorExecutionReview: { ...review, runnerProfileId, capsuleId: capsule.id } },
+      200, { "cache-control": "no-store" });
+    }
+    const selection = await currentAppCustomerAdmission(ctx.operations, ctx.session.subject, capsule, runnerProfileId);
+    if (selection.kind === "unmetered") {
+      return json({ runnerProfileId, customerApprovalRequired: false }, 200, { "cache-control": "no-store" });
+    }
+    if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined || ctx.session.appIds !== undefined) {
+      return errorJson("forbidden", "The app owner must confirm this customer execution.", 403, ctx.request);
+    }
+    const { admission } = selection;
+    return json({ runnerProfileId, customerApprovalRequired: true,
+      customerExecutionDestination: {
+        registrationId: admission.registrationId, registrationRevision: admission.registrationRevision,
+        connectionId: admission.connectionId, connectionRevision: admission.connectionRevision,
+        destinationLabel: admission.destinationLabel,
+      } }, 200, { "cache-control": "no-store" });
+  } catch {
+    return errorJson("runner_registration_unavailable", "Reload the current execution destination.", 503, ctx.request);
+  }
+}
+
 /** POST /api/v1/capsules/:capsuleId/revision-plans. */
 export async function handleCapsuleRevisionPlans(
   ctx: ControlDispatchContext,
   capsule: Capsule,
   method: string,
 ): Promise<Response> {
-  if (method !== "POST") return methodNotAllowed("POST");
+  if (method === "GET") return revisionCustomerExecutionContext(ctx, capsule);
+  if (method !== "POST") return methodNotAllowed("GET, POST");
   const key = parsePlanIdempotencyKey(ctx.request.headers.get("idempotency-key"));
   if (!key) return planIdempotencyKeyRequiredResponse(ctx.request);
   const body = await readJsonObject(ctx.request);
@@ -103,9 +235,12 @@ export async function handleCapsuleRevisionPlans(
     );
   }
   const normalizedRequest = {
+    ...(request.prepareInBackground ? { prepareInBackground: true } : {}),
     operation: "revision" as const,
     capsuleId: capsule.id,
     ref: request.ref,
+    ...(request.customerExecutionConsent ? { customerExecutionConsent: request.customerExecutionConsent } : {}),
+    ...(request.operatorRevisionReview ? { operatorRevisionReview: request.operatorRevisionReview } : {}),
   };
   // Request identity is immutable input bookkeeping, not mutable preparation.
   // Observe an exact idempotency scope before capturing Workspace management
@@ -125,7 +260,7 @@ export async function handleCapsuleRevisionPlans(
       existing.requestDigest === requestDigest &&
       isStoredGitRevisionPlan(existing)
     ) {
-      return revisionPlanJson(existing);
+      return revisionPlanJson(existing, 200, await revisionPreparationStatus(ctx, existing));
     }
     return errorJson(
       "idempotency_conflict",
@@ -180,6 +315,12 @@ export async function handleCapsuleRevisionPlans(
       ctx.request,
     );
   }
+  // Answer an exact commit before asking for a cost review or preparing it.
+  if (IMMUTABLE_COMMIT.test(request.ref) &&
+    await ctx.operations.isCapsuleUpdateHeld?.(capsule.id, request.ref)) {
+    return errorJson("failed_precondition", CAPSULE_UPDATE_HELD_MESSAGE, 409, ctx.request, {},
+      { reason: CAPSULE_UPDATE_HELD_REASON });
+  }
   // Repository install UX pins its reviewed snapshot until the first Apply.
   // The canonical Plan controller rejects a different pin during that time.
   if (
@@ -195,6 +336,72 @@ export async function handleCapsuleRevisionPlans(
       { reason: "revision_requires_applied_state" },
     );
   }
+  const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+  const compute = await revisionComputeProvider(ctx, capsule.workspaceId, installConfig.runnerId);
+  let operatorProfile;
+  try {
+    operatorProfile = await operatorAppProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
+  } catch {
+    return errorJson("runner_host_unavailable", "Reload the current execution destination.", 503, ctx.request);
+  }
+  let operatorRevisionApproval: StoredGitInstallPlan["operatorRevisionApproval"];
+  if (operatorProfile.operator || compute === "operator") {
+    const accepted = request.operatorRevisionReview;
+    if (request.customerExecutionConsent || !accepted || accepted.runnerProfileId !== runnerProfileId ||
+      accepted.capsuleId !== capsule.id || ctx.session.credential !== "session" ||
+      ctx.session.workspaceId !== undefined || ctx.session.appIds !== undefined) {
+      return errorJson("paid_execution_review_required", "Review the current revision execution before updating.", 409, ctx.request);
+    }
+    const owner = await ctx.operations.appOwnership?.getOwnership(capsule.id);
+    if (owner?.ownerAccountId !== ctx.session.subject || owner.managementState !== "active") {
+      return errorJson("forbidden", "Only the current app owner can confirm this execution.", 403, ctx.request);
+    }
+    const review = await currentRevisionOperatorReview(ctx.operations, ctx.session.subject,
+      capsule.workspaceId, capsule.id, runnerProfileId);
+    if (review.status !== "ready") return executionReviewError(ctx, review);
+    if (accepted.priceReviewId !== review.priceReviewId) {
+      return errorJson("paid_execution_review_changed", "Review the current revision execution again.", 409, ctx.request);
+    }
+    operatorRevisionApproval = { runnerProfileId, priceReviewId: review.priceReviewId, capsuleId: capsule.id,
+      ...(request.prepareInBackground && ctx.session.requireCurrentMembership === true &&
+        ctx.session.requiredAccess === "write" && ctx.session.federatedGrantSid &&
+        ctx.session.reauthorizeBearer && ctx.session.installPreparation
+        ? { prepareInBackground: true as const } : {}) };
+  } else if (request.operatorRevisionReview) {
+    return errorJson("paid_execution_review_not_applicable", "The reviewed operator execution does not match this app.", 409, ctx.request);
+  }
+  let customerSelection: AppCustomerAdmission | undefined;
+  if (!operatorRevisionApproval) {
+    try {
+      customerSelection = await currentAppCustomerAdmission(ctx.operations, ctx.session.subject,
+        capsule, runnerProfileId);
+    } catch {
+      return errorJson("runner_registration_unavailable", "Reload the current execution destination.", 503, ctx.request);
+    }
+  }
+  let customerPreparationConsent: StoredGitInstallPlan["customerPreparationConsent"];
+  if (customerSelection?.kind === "required") {
+    if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+      ctx.session.appIds !== undefined || !request.customerExecutionConsent) {
+      return errorJson("customer_execution_consent_required",
+        "Confirm the external cloud execution cost before updating this app.", 409, ctx.request);
+    }
+    if (!customerConsentMatches(request.customerExecutionConsent, customerSelection.admission,
+      customerSelection.runnerProfileId, undefined)) {
+      return errorJson("customer_execution_consent_changed",
+        "The registered execution destination changed.", 409, ctx.request);
+    }
+    customerPreparationConsent = { phase: "revision", scope: customerSelection.scope,
+      actorAccountId: ctx.session.subject, workspaceId: capsule.workspaceId,
+      runnerProfileId: customerSelection.runnerProfileId,
+      registrationId: customerSelection.admission.registrationId,
+      registrationRevision: customerSelection.admission.registrationRevision,
+      connectionId: customerSelection.admission.connectionId,
+      connectionRevision: customerSelection.admission.connectionRevision };
+  } else if (request.customerExecutionConsent) {
+    return errorJson("customer_execution_consent_not_applicable",
+      "This app does not use a registered customer Runner.", 409, ctx.request);
+  }
   const adoptedSourceRevision =
     await ctx.operations.getCapsuleAdoptedSourceRevision(capsule.id);
   if (capsule.currentStateVersionId && !adoptedSourceRevision) {
@@ -209,9 +416,11 @@ export async function handleCapsuleRevisionPlans(
   const capsuleExecutionAuthorityEpoch =
     await ctx.operations.capsules.getCapsuleExecutionAuthorityEpoch(capsule.id);
   const now = new Date().toISOString();
-  const compute = await revisionComputeProvider(ctx, capsule.workspaceId, installConfig.runnerId);
   const plan: StoredGitRevisionPlan = {
     ...(compute ? { runnerComputeProvider: compute } : {}),
+    ...(operatorRevisionApproval ? { operatorRevisionApproval, runnerComputeProvider: "operator" as const } : {}),
+    ...(customerPreparationConsent ? { customerPreparationConsent,
+      customerApprovalRequired: true as const, runnerComputeProvider: "customer" as const } : {}),
     id: revisionPlanId(),
     workspaceId: capsule.workspaceId,
     createdBy: ctx.session.subject,
@@ -234,7 +443,13 @@ export async function handleCapsuleRevisionPlans(
       name: capsule.name,
       environment: capsule.environment,
     },
-    options: {},
+    // Pin the app's saved destination, never the actor's current default.
+    // The D1 writer and the isolated execution owner both verify these
+    // fields for each launch. Reconcile and replay cannot renew approval.
+    options: customerPreparationConsent ? { runnerProfileId: customerPreparationConsent.runnerProfileId } : {},
+    ...(customerPreparationConsent
+      ? { expiresAt: new Date(Date.parse(now) + GIT_INSTALL_PREPARATION_WINDOW_MS).toISOString() }
+      : {}),
     revision: {
       targetRef: request.ref,
       base: {
@@ -282,10 +497,27 @@ export async function handleCapsuleRevisionPlans(
       ctx.request,
     );
   }
-  return revisionPlanJson(
-    result.plan,
-    result.status === "created" ? 201 : 200,
-  );
+  // Only a newly committed, exact, user-reviewed version can wake an owner.
+  // Replays and GETs can observe that job but cannot start or resume it.
+  let preparation: InstallPreparationStatus;
+  if (result.status === "created" && result.plan.operatorRevisionApproval?.prepareInBackground) {
+    preparation = "unknown";
+    if (result.plan.id === plan.id && result.plan.createdAt === plan.createdAt &&
+      result.plan.requestDigest === plan.requestDigest && result.plan.actorSubject === ctx.session.subject &&
+      result.plan.capsuleId === capsule.id && ctx.session.installPreparation &&
+      await ctx.session.reauthorizeBearer?.() === "current") {
+      try {
+        preparation = await ctx.session.installPreparation.start({
+          installPlanId: plan.id, requestDigest: plan.requestDigest, createdAt: plan.createdAt,
+        }) ?? "unknown";
+      } catch {
+        // An unanswered handoff may already be durable. Do not dispatch again.
+      }
+    }
+  } else {
+    preparation = await revisionPreparationStatus(ctx, result.plan);
+  }
+  return revisionPlanJson(result.plan, result.status === "created" ? 201 : 200, preparation);
 }
 
 /** GET/POST /api/v1/revision-plans/:id[/reconcile]. */
@@ -317,13 +549,99 @@ export async function handleRevisionPlans(
 
   if (segments.length === 2) {
     if (method !== "GET") return methodNotAllowed("GET");
-    return revisionPlanJson(stored);
+    return revisionPlanJson(stored, 200, await revisionPreparationStatus(ctx, stored));
   }
   if (segments.length === 3 && segments[2] === "reconcile") {
     if (method !== "POST") return methodNotAllowed("POST");
+    const preparation = await revisionPreparationStatus(ctx, stored);
+    if (preparation === "active" || preparation === "unknown")
+      return revisionPlanJson(stored, 202, preparation);
     return await reconcileRevisionPlan(ctx, stored);
   }
   return undefined;
+}
+
+/** A background revision may prepare a review only. Applying it always
+ * requires the ordinary, separately authorized Run operation. A lost response
+ * is not permission to repeat the preceding step. */
+export async function advanceReviewedRevisionPreparation(
+  ctx: ControlDispatchContext, input: InstallPreparationInput,
+): Promise<"pending" | "finished" | "paused" | "unknown"> {
+  const { session, operations, request } = ctx;
+  const created = Date.parse(input.createdAt);
+  const current = () => Number.isSafeInteger(created) && Date.now() >= created &&
+    Date.now() < created + GIT_INSTALL_PREPARATION_WINDOW_MS;
+  if (!/^grp_[0-9a-f]{16}$/u.test(input.installPlanId) || !current() ||
+    session.credential !== "session" || session.requireCurrentMembership !== true ||
+    session.requiredAccess !== "write" || !session.reauthorizeBearer ||
+    session.workspaceId !== undefined || session.appIds !== undefined ||
+    request.method !== "POST" || request.body !== null || request.headers.has("cookie") ||
+    request.headers.has("authorization") || request.url !== ctx.url.href || ctx.url.search !== "" ||
+    ctx.url.pathname !== "/api/v1/revision-plans/" + input.installPlanId ||
+    await session.reauthorizeBearer() !== "current") return "paused";
+  const plan = await operations.gitInstallPlans.get(input.installPlanId);
+  if (!plan || !isStoredGitRevisionPlan(plan) || plan.id !== input.installPlanId ||
+    plan.operatorRevisionApproval?.prepareInBackground !== true ||
+    plan.operatorRevisionApproval.capsuleId !== plan.capsuleId || !plan.workspaceManagementAuthority ||
+    plan.runnerComputeProvider !== "operator" || plan.customerPreparationConsent ||
+    plan.customerApprovalRequired || plan.delegateCapsuleId || plan.creationAttempted ||
+    plan.requestDigest !== input.requestDigest || plan.createdAt !== input.createdAt ||
+    plan.createdBy !== session.subject || plan.actorSubject !== session.subject) return "paused";
+  if (plan.phase === "reviewable" || plan.phase === "failed") return "finished";
+  if (plan.phase !== "syncing_source" && plan.phase !== "analyzing_compatibility" &&
+      plan.phase !== "planning") return "paused";
+  try {
+    const [authority, owner, epoch] = await Promise.all([
+      operations.workspaces.captureManagementAuthority(plan.workspaceId),
+      operations.appOwnership?.getOwnership(plan.capsuleId),
+      operations.capsules.getCapsuleExecutionAuthorityEpoch(plan.capsuleId),
+    ]);
+    if (authority.managementState !== "active" ||
+        authority.managementEpoch !== plan.workspaceManagementAuthority.managementEpoch ||
+        !owner || owner.managementState !== "active" || owner.ownerAccountId !== session.subject ||
+        !Number.isSafeInteger(epoch) || epoch !== plan.capsuleExecutionAuthorityEpoch) return "paused";
+    const access = await requireResourceAccess({ operations, store: ctx.store, session,
+      workspaceId: plan.workspaceId, capsuleId: plan.capsuleId, action: "update" });
+    if (!access.ok || await session.reauthorizeBearer() !== "current" || !current()) return "paused";
+    // The existing coordinator verifies the source, epochs, destination and
+    // frozen price again at every boundary which could start new work.
+    const result = await reconcileRevisionPlan(ctx, plan);
+    if (result.status !== 200 || await session.reauthorizeBearer() !== "current") return "unknown";
+    const updated = await operations.gitInstallPlans.get(plan.id);
+    if (!updated || !isStoredGitRevisionPlan(updated) || updated.id !== plan.id ||
+      updated.createdAt !== input.createdAt || updated.requestDigest !== input.requestDigest ||
+      updated.actorSubject !== session.subject || updated.capsuleId !== plan.capsuleId ||
+      updated.workspaceId !== plan.workspaceId || updated.generation <= plan.generation ||
+      updated.operatorRevisionApproval?.prepareInBackground !== true) return "unknown";
+    if (updated.phase === "failed" || updated.phase === "reviewable") return "finished";
+    return current() && (updated.phase === "syncing_source" || updated.phase === "analyzing_compatibility" ||
+      updated.phase === "planning") ? "pending" : "paused";
+  } catch {
+    return "unknown";
+  }
+}
+
+async function revisionPreparationStatus(
+  ctx: ControlDispatchContext, plan: StoredGitRevisionPlan,
+): Promise<InstallPreparationStatus> {
+  if (!plan.operatorRevisionApproval?.prepareInBackground || plan.phase === "failed" ||
+    plan.phase === "reviewable" ||
+    Date.now() >= Date.parse(plan.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS +
+      GIT_INSTALL_PLAN_RECONCILE_LEASE_MS) return undefined;
+  const { session } = ctx;
+  if (session.credential !== "session" || session.subject !== plan.actorSubject ||
+    session.subject !== plan.createdBy || !session.federatedGrantSid ||
+    !session.reauthorizeBearer || session.requireCurrentMembership !== true ||
+    !session.installPreparation || session.workspaceId !== undefined || session.appIds !== undefined)
+    return "unknown";
+  try {
+    if (await session.reauthorizeBearer() !== "current") return "unknown";
+    const status = await session.installPreparation.status(plan.id);
+    if (await session.reauthorizeBearer() !== "current") return "unknown";
+    return status === "active" || status === "paused" ? status : "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 async function reconcileRevisionPlan(
@@ -488,6 +806,8 @@ function permanentRevisionControllerOutcome(
         message:
           "The initial install review pins a different SourceSnapshot. Apply that Plan before revising.",
       };
+    case CAPSULE_UPDATE_HELD_REASON:
+      return { code: CAPSULE_UPDATE_HELD_REASON, message: CAPSULE_UPDATE_HELD_MESSAGE };
     case "re_adoption_target_changed":
       return {
         code: "re_adoption_target_changed",
@@ -613,17 +933,20 @@ async function advanceRevisionSource(
       const applied = await successfulApplyForTarget(plan, identity, plan.revision.targetRef, operations);
       if (applied) return await alreadyCurrentRevision(plan, identity, applied, operations);
     }
-    sync = await createRevisionSourceSync(plan, evidence, operations);
+    let existing: SourceSyncRun | undefined;
+    try { existing = await operations.getSourceSyncRun(evidence.runId); }
+    catch (error) {
+      if (!(error instanceof OpenTofuControllerError) || error.code !== "not_found") throw error;
+    }
+    if (!existing) await assertRevisionCustomerConsentForNewWork(plan, operations);
+    sync = existing ?? await createRevisionSourceSync(plan, evidence, identity.installConfig.runnerId, operations);
   }
-  assertSourceSyncMatches(sync, plan, identity.source, evidence);
+  assertSourceSyncMatches(sync, plan, identity.source, identity.installConfig.runnerId, evidence);
   if (sync.status === "queued" || sync.status === "running") {
     return progressed(plan, { sourceSyncRunId: sync.id });
   }
   if (sync.status === "failed") {
-    return failedPlan(plan, {
-      code: "source_sync_failed",
-      message: "The canonical revision Source sync failed.",
-    });
+    return failedPlan(plan, sourceSyncFailure(sync));
   }
   const snapshot = await sourceSnapshotById(
     operations,
@@ -631,6 +954,10 @@ async function advanceRevisionSource(
     sync.snapshotId!,
   );
   assertRevisionSnapshotMatches(snapshot, plan, sync);
+  // A held version stops here, before any compatibility work.
+  if (await operations.isCapsuleUpdateHeld?.(plan.capsuleId, snapshot.resolvedCommit)) {
+    throw permanent(CAPSULE_UPDATE_HELD_REASON, CAPSULE_UPDATE_HELD_MESSAGE);
+  }
   // A branch or tag that still resolves to the applied commit has nothing
   // newer. A different ref to the same commit is a lane change and is
   // planned like any other version.
@@ -669,6 +996,7 @@ async function prepareRevisionCompatibility(
 async function createRevisionSourceSync(
   plan: StoredGitRevisionPlan,
   evidence: RevisionSourceEvidence,
+  runnerProfileId: string | undefined,
   operations: ControlPlaneOperations,
 ): Promise<SourceSyncRun> {
   try {
@@ -683,6 +1011,8 @@ async function createRevisionSourceSync(
             path: plan.source.path,
             runId: evidence.runId,
             snapshotId: evidence.snapshotId,
+            coordinatorPlanId: plan.id,
+            ...(runnerProfileId ? { runnerProfileId } : {}),
           },
         },
         plan.workspaceManagementAuthority,
@@ -724,7 +1054,8 @@ async function analyzeRevisionCompatibility(
   );
   if (plan.sourceSyncRunId) {
     const sync = await operations.getSourceSyncRun(plan.sourceSyncRunId);
-    assertSourceSyncMatches(sync, plan, identity.source, await revisionSourceEvidence(plan));
+    assertSourceSyncMatches(sync, plan, identity.source, identity.installConfig.runnerId,
+      await revisionSourceEvidence(plan));
     assertRevisionSnapshotMatches(snapshot, plan, sync);
   } else if (!identity.savedReAdoption || snapshot.id !== plan.sourceSnapshotId) {
     throw permanent("source_snapshot_scope_mismatch", "The revision has no exact saved SourceSnapshot.");
@@ -749,14 +1080,52 @@ async function analyzeRevisionCompatibility(
       createdBy: evidence.createdBy,
     },
   };
-  const compatibility = await operations.createSourceCompatibilityCheck(
-    identity.source.id,
-    request,
-    {
-      kind: "captured",
-      authority: plan.workspaceManagementAuthority ?? null,
-    },
-  );
+  let existingCheck: Run | undefined;
+  try { existingCheck = await operations.getRun(evidence.runId); }
+  catch (error) {
+    if (!(error instanceof OpenTofuControllerError) || error.code !== "not_found") throw error;
+  }
+  if (existingCheck?.status === "running") {
+    await assertPendingRevisionCompatibilityRun(existingCheck, plan, identity, snapshot, evidence, operations);
+    // The original execution still owns its Run lease. A second call would
+    // mint a different lease token and could turn an otherwise healthy check
+    // into a permanent identity conflict. Leave the coordinator pending.
+    return plan;
+  }
+  if (!existingCheck) await assertRevisionCustomerConsentForNewWork(plan, operations);
+  let compatibility: CapsuleCompatibilityReportResponse;
+  try {
+    compatibility = await operations.createSourceCompatibilityCheck(
+      identity.source.id,
+      request,
+      {
+        kind: "captured",
+        authority: plan.workspaceManagementAuthority ?? null,
+      },
+    );
+  } catch (error) {
+    const reason = structuredErrorReason(error);
+    if (reason !== "compatibility_evidence_identity_conflict" &&
+      reason !== "compatibility_evidence_incomplete") throw error;
+    // The first read may have raced an original admission. Re-read its exact
+    // deterministic row before classifying this as a permanent conflict.
+    let raced: Run | undefined;
+    try { raced = await operations.getRun(evidence.runId); }
+    catch (readError) {
+      if (!(readError instanceof OpenTofuControllerError) || readError.code !== "not_found") throw readError;
+    }
+    if (raced?.status === "running") {
+      await assertPendingRevisionCompatibilityRun(raced, plan, identity, snapshot, evidence, operations);
+      return plan;
+    }
+    if (raced) {
+      await assertPendingRevisionCompatibilityRun(raced, plan, identity, snapshot, evidence, operations);
+      return plan;
+    }
+    // A conflict without authoritative readback is uncertain, not proof of a
+    // different identity. Keep the same coordinator and do not mint another.
+    throw new Error("Revision compatibility evidence could not be read back.");
+  }
   assertRevisionCompatibilityMatches({
     compatibility,
     plan,
@@ -782,7 +1151,95 @@ async function analyzeRevisionCompatibility(
         "The target revision is not runnable under this Capsule's compatibility policy.",
     });
   }
+  // Do not spend a Plan execution discovering that a new protected input
+  // cannot yet be delivered. Keep the exact reviewed revision for owner input.
+  const manifest = snapshot.repositoryManifest;
+  const manifestPath = declaredRepositoryManifestModulePath(snapshot, identity.modulePath);
+  const currentSecrets = identity.installConfig.moduleSecretNames;
+  if (manifest?.status === "present" && manifestPath) {
+    const entries = manifest.document.install.modules[manifestPath]!.inputs;
+    if (currentSecrets?.length || entries.some((entry) => entry.required && entry.secret)) {
+      const targetSecrets = repositoryModuleSecretNames(
+        remapRepositoryManifestModule(manifest.document, manifestPath, identity.modulePath),
+        compatibility.report,
+        identity.modulePath,
+      );
+      if (!targetSecrets?.length || (currentSecrets && (targetSecrets.length !== currentSecrets.length ||
+        targetSecrets.some((name, index) => name !== currentSecrets[index])))) {
+        return failedPlan(plan, {
+          code: "revision_protected_input_changed",
+          message: "The new version changes the protected input contract. Keep the running version until the configuration is reviewed.",
+        });
+      }
+      if (!currentSecrets || await operations.capsules.canReuseModuleSecretForOwner?.(
+        plan.capsuleId, plan.createdBy,
+      ) !== true) {
+        return failedPlan(plan, {
+          code: "revision_protected_input_required",
+          message: "The app owner must enter the protected settings required by this version.",
+        });
+      }
+    }
+  } else if (currentSecrets?.length) {
+    return failedPlan(plan, {
+      code: "revision_protected_input_changed",
+      message: "The new version no longer declares the protected inputs for this app.",
+    });
+  }
   return progressed(plan, { phase: "planning" });
+}
+
+function assertRevisionCompatibilityRunScope(
+  run: Run,
+  plan: StoredGitRevisionPlan,
+  snapshot: SourceSnapshot,
+  evidence: RevisionCompatibilityEvidence,
+): void {
+  if (run.id !== evidence.runId || run.workspaceId !== plan.workspaceId ||
+    run.sourceId !== plan.sourceId || run.capsuleId !== plan.capsuleId ||
+    run.type !== "compatibility_check" || run.sourceSnapshotId !== snapshot.id ||
+    run.createdBy !== evidence.createdBy ||
+    (run.compatibilityReportId !== undefined && run.compatibilityReportId !== evidence.reportId)) {
+    throw permanent("compatibility_evidence_identity_conflict",
+      "The deterministic compatibility evidence is bound to a different revision.");
+  }
+}
+
+async function assertPendingRevisionCompatibilityRun(
+  run: Run,
+  plan: StoredGitRevisionPlan,
+  identity: RevisionIdentity,
+  snapshot: SourceSnapshot,
+  evidence: RevisionCompatibilityEvidence,
+  operations: ControlPlaneOperations,
+): Promise<void> {
+  assertRevisionCompatibilityRunScope(run, plan, snapshot, evidence);
+  const runnerProfileId = identity.installConfig.runnerId;
+  if (run.runnerProfileId !== runnerProfileId ||
+    (runnerProfileId === undefined &&
+      (run.actorAccountId !== undefined || run.ownerCapsuleId !== undefined ||
+        run.ownershipEpoch !== undefined || run.appManagementEpoch !== undefined)) ||
+    (runnerProfileId !== undefined &&
+      (run.ownerCapsuleId !== plan.capsuleId ||
+        run.sourceArchiveRef !== snapshot.archiveRef ||
+        run.modulePath === undefined ||
+        normalizeCompatibilityReportModulePath(run.modulePath) !== identity.modulePath ||
+        run.installPlanId !== undefined)) ||
+    (runnerProfileId === undefined && run.modulePath !== undefined &&
+      normalizeCompatibilityReportModulePath(run.modulePath) !== identity.modulePath)) {
+    throw permanent("compatibility_evidence_identity_conflict",
+      "The running compatibility execution is bound to a different revision.");
+  }
+  if (runnerProfileId !== undefined) {
+    const owner = await operations.appOwnership?.getOwnership(plan.capsuleId);
+    if (!owner || owner.managementState !== "active" ||
+      owner.ownerAccountId !== plan.createdBy || run.actorAccountId !== owner.ownerAccountId ||
+      run.ownershipEpoch !== owner.ownershipEpoch ||
+      run.appManagementEpoch !== owner.managementEpoch) {
+      throw permanent("compatibility_evidence_identity_conflict",
+        "The running compatibility execution authority changed.");
+    }
+  }
 }
 
 async function createOrObserveRevisionPlanRun(
@@ -801,6 +1258,7 @@ async function createOrObserveRevisionPlanRun(
   }
   const observedExistingRun = run !== undefined;
   if (!run) {
+    await assertRevisionCustomerConsentForNewWork(plan, operations);
     const created = await operations.createCapsulePlan(plan.capsuleId, {
       sourceSnapshotId: plan.sourceSnapshotId,
       compatibilityReportId: plan.compatibilityReportId,
@@ -808,7 +1266,7 @@ async function createOrObserveRevisionPlanRun(
       expectedWorkspaceManagementAuthority:
         plan.workspaceManagementAuthority,
       actor: plan.createdBy,
-      origin: { kind: "revision", ref: plan.revision.targetRef },
+      origin: { kind: "revision", ref: plan.revision.targetRef, coordinatorPlanId: plan.id },
     });
     run = await operations.getRun(created.planRun.id);
   }
@@ -1079,81 +1537,11 @@ function isAdoptedRevision(
   );
 }
 
-/** Ref names compare exactly; full commit ids compare without case. */
-export function sameGitName(left: string, right: string): boolean {
-  return (
-    left === right ||
-    (IMMUTABLE_COMMIT.test(left) &&
-      IMMUTABLE_COMMIT.test(right) &&
-      left.toLowerCase() === right.toLowerCase())
-  );
-}
-
-interface RevisionSourceEvidence {
-  readonly requestDigest: string;
-  readonly runId: string;
-  readonly snapshotId: string;
-}
-
-async function revisionSourceEvidence(
-  plan: StoredGitRevisionPlan,
-): Promise<RevisionSourceEvidence> {
-  const requestDigest = await stableJsonDigest({
-    kind: "git_revision_source_sync_v1",
-    revisionPlanId: plan.id,
-    revisionRequestDigest: plan.requestDigest,
-    workspaceId: plan.workspaceId,
-    capsuleId: plan.capsuleId,
-    sourceId: plan.sourceId,
-    targetRef: plan.revision.targetRef,
-    sourcePath: plan.source.path,
-    base: plan.revision.base,
-  });
-  const suffix = digestSuffix(requestDigest);
-  return {
-    requestDigest,
-    runId: `ssr_${suffix}`,
-    snapshotId: `snap_${suffix}`,
-  };
-}
-
-interface RevisionCompatibilityEvidence {
-  readonly requestDigest: string;
-  readonly runId: string;
-  readonly reportId: string;
-  readonly createdBy: string;
-}
-
-async function revisionCompatibilityEvidence(
-  plan: StoredGitRevisionPlan,
-  snapshot: SourceSnapshot,
-): Promise<RevisionCompatibilityEvidence> {
-  const requestDigest = await stableJsonDigest({
-    kind: "git_revision_plan_compatibility_v1",
-    revisionPlanId: plan.id,
-    revisionRequestDigest: plan.requestDigest,
-    workspaceId: plan.workspaceId,
-    capsuleId: plan.capsuleId,
-    sourceId: plan.sourceId,
-    sourceSnapshotId: snapshot.id,
-    sourceSnapshotDigest: snapshot.archiveDigest,
-    installConfigId: plan.installConfigId,
-    installConfigDigest: plan.revision.base.installConfigDigest,
-    modulePath: plan.installModulePath,
-  });
-  const suffix = digestSuffix(requestDigest);
-  return {
-    requestDigest,
-    runId: `ccr_${suffix}`,
-    reportId: `caprep_${suffix}`,
-    createdBy: `git-revision-plan:${plan.id}:${suffix}`,
-  };
-}
-
 function assertSourceSyncMatches(
   sync: SourceSyncRun,
   plan: StoredGitRevisionPlan,
   source: Source,
+  runnerProfileId: string | undefined,
   evidence: RevisionSourceEvidence,
 ): void {
   if (
@@ -1161,10 +1549,13 @@ function assertSourceSyncMatches(
     (sync.requestedSnapshotId ?? sync.snapshotId) !== evidence.snapshotId ||
     sync.workspaceId !== plan.workspaceId ||
     sync.sourceId !== plan.sourceId ||
+    (plan.customerPreparationConsent !== undefined && sync.coordinatorPlanId !== plan.id) ||
     sync.url !== source.url ||
     sync.ref !== plan.revision.targetRef ||
     sync.path !== plan.source.path ||
-    sync.intent !== "manual_plan"
+    sync.intent !== "manual_plan" ||
+    (runnerProfileId !== undefined && sync.runnerProfileId !== runnerProfileId &&
+      (sync.runnerProfileId !== undefined || sync.status === "queued" || sync.status === "running"))
   ) {
     throw permanent(
       "source_sync_identity_conflict",
@@ -1259,6 +1650,8 @@ function assertRevisionRunMatches(
     run.compatibilityReportId !== plan.compatibilityReportId ||
     run.baseStateGeneration !== plan.revision.base.capsuleStateGeneration ||
     run.type !== "plan" ||
+    (plan.customerPreparationConsent !== undefined &&
+      (run.origin?.kind !== "revision" || run.origin.coordinatorPlanId !== plan.id)) ||
     !actorMatches
   ) {
     throw permanent(
@@ -1297,9 +1690,32 @@ async function sourceSnapshotById(
 function parseCreateRevisionRequest(
   body: Record<string, unknown>,
 ): CreateGitRevisionPlanRequest | undefined {
-  if (Object.keys(body).length !== 1 || !("ref" in body)) return undefined;
+  if (Object.keys(body).some((key) => key !== "ref" && key !== "customerExecutionConsent" &&
+      key !== "operatorRevisionReview" && key !== "prepareInBackground") ||
+    ("prepareInBackground" in body && (body.prepareInBackground !== true ||
+      !body.operatorRevisionReview || body.customerExecutionConsent !== undefined)) ||
+    !("ref" in body)) return undefined;
   const ref = safeGitRef(body.ref);
-  return ref ? { ref } : undefined;
+  const customerExecutionConsent = body.customerExecutionConsent === undefined
+    ? undefined : parseCustomerExecutionConsent(body.customerExecutionConsent);
+  const operatorRevisionReview = body.operatorRevisionReview === undefined
+    ? undefined : parseOperatorRevisionReview(body.operatorRevisionReview);
+  return ref && (body.customerExecutionConsent === undefined || customerExecutionConsent) &&
+      (body.operatorRevisionReview === undefined || operatorRevisionReview)
+    ? { ref, ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
+      ...(operatorRevisionReview ? { operatorRevisionReview } : {}),
+      ...(body.prepareInBackground ? { prepareInBackground: true as const } : {}) } : undefined;
+}
+
+function parseOperatorRevisionReview(value: unknown): GitRevisionOperatorReviewAcknowledgment | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const fields = value as Record<string, unknown>;
+  if (Object.keys(fields).some((key) => !["runnerProfileId", "capsuleId", "payer", "priceReviewId", "acknowledged"].includes(key)) ||
+    typeof fields.runnerProfileId !== "string" || !fields.runnerProfileId ||
+    typeof fields.capsuleId !== "string" || !fields.capsuleId ||
+    fields.payer !== "operator" || fields.acknowledged !== true ||
+    typeof fields.priceReviewId !== "string" || !PRICE_REVIEW_ID.test(fields.priceReviewId)) return undefined;
+  return fields as unknown as GitRevisionOperatorReviewAcknowledgment;
 }
 
 function safeGitRef(value: unknown): string | undefined {
@@ -1427,12 +1843,14 @@ function permanent(code: string, message: string): PermanentRevisionPlanError {
 function revisionPlanJson(
   stored: StoredGitRevisionPlan,
   status = 200,
+  backgroundPreparation?: InstallPreparationStatus,
 ): Response {
   const publicPlan = publicGitInstallPlan(stored);
   if (!isPublicGitRevisionPlan(publicPlan)) {
     throw new TypeError("invalid Git revision plan projection");
   }
-  return json(revisionPlanResponse(publicPlan), status, {
+  return json({ ...revisionPlanResponse(publicPlan),
+    ...(backgroundPreparation ? { backgroundPreparation } : {}) }, status, {
     "cache-control": "no-store",
   });
 }
@@ -1472,13 +1890,4 @@ function revisionPlanResponse(plan: GitRevisionPlan): GitRevisionPlanResponse {
 
 function revisionPlanId(): string {
   return `grp_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-}
-
-function deterministicPlanRunId(planId: string): string {
-  const suffix = planId.replace(/[^A-Za-z0-9]/gu, "").slice(-16);
-  return `plan_${suffix.padStart(16, "0")}`;
-}
-
-function digestSuffix(digest: string): string {
-  return digest.replace(/^sha256:/u, "").slice(0, 16);
 }

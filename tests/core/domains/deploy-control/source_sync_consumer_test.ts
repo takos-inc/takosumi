@@ -9,6 +9,7 @@ import {
   type OpenTofuSourceSyncJob,
   type OpenTofuSourceSyncResult,
   OpenTofuRunnerExecutionError,
+  OpenTofuControllerError,
 } from "../../../../core/domains/deploy-control/mod.ts";
 import {
   InMemoryOpenTofuControlStore,
@@ -17,6 +18,11 @@ import {
   type CommitSourceSyncSuccessResult,
 } from "../../../../core/domains/deploy-control/store.ts";
 import { SourcesService } from "../../../../core/domains/sources/mod.ts";
+import {
+  SOURCE_SYNC_GUIDANCE_REASONS,
+  sourceSyncPublicErrorCode,
+} from "../../../../core/domains/sources/source_sync_diagnostics.ts";
+import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import {
   PhaseMintBundle,
   StaticSecretConnectionVault,
@@ -223,6 +229,7 @@ function build(
     readonly store?: OpenTofuControlStore;
     readonly seedWorkspace?: boolean;
     readonly vault?: StaticSecretConnectionVault;
+    readonly alternateRunner?: StubRunner;
   } = {},
 ) {
   const store = options.store ?? new InMemoryOpenTofuControlStore();
@@ -268,6 +275,16 @@ function build(
     sourcesService,
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
     runner: runner as never,
+    ...(options.alternateRunner ? {
+      runnerExecutors: new Map([["opentofu.alternate", options.alternateRunner as never]]),
+      runnerProfiles: [
+        ...createDefaultRunnerProfiles(1_000),
+        { ...createDefaultRunnerProfiles(1_000)[0]!, id: "opentofu-alternate", name: "Alternate Runner",
+          executorId: "opentofu.alternate",
+          stateBackend: { kind: "operator-managed" as const, ref: "state://takosumi/alternate",
+            lock: { kind: "operator" as const, ref: "lock://takosumi/alternate" } } },
+      ],
+    } : {}),
     now: options.now ?? (() => 1_000),
     ...(options.runRenewalIntervalMs !== undefined
       ? { runRenewalIntervalMs: options.runRenewalIntervalMs }
@@ -275,6 +292,33 @@ function build(
   });
   return { store, vault, sourcesService, runner, controller };
 }
+
+test("source sync dispatch uses the pinned execution profile and never falls back to default", async () => {
+  const alternateRunner = new StubRunner();
+  const { store, sourcesService, runner, controller } = build({ alternateRunner });
+  await controller.listRunnerProfiles();
+  const { source } = await sourcesService.createSource({
+    workspaceId: "workspace_1", name: "profile-target", url: "https://github.com/acme/repo.git",
+    defaultRef: "main",
+  });
+  const management = await store.getWorkspaceManagement(source.workspaceId);
+  expect(management?.managementState).toBe("active");
+  const run: SourceSyncRun = {
+    id: "ssr_profiletarget01", kind: "source_sync", workspaceId: source.workspaceId, sourceId: source.id,
+    runnerProfileId: "opentofu-alternate", actorAccountId: "user_1",
+    url: source.url, ref: source.defaultRef, path: source.defaultPath,
+    archiveRef: `workspaces/${source.workspaceId}/sources/${source.id}/snapshots/snap_profiletarget01/source.tar.zst`,
+    intent: "manual_plan", status: "queued", createdAt: TEST_TIME, updatedAt: TEST_TIME,
+    snapshotId: "snap_profiletarget01",
+  };
+  expect((await store.beginSourceSyncRun(run, management!)).status).toBe("created");
+  await controller.runQueuedSourceSync(run.id);
+  expect((await store.getSourceSyncRun(run.id))?.status).toBe("succeeded");
+  expect(runner.calls).toHaveLength(0);
+  expect(alternateRunner.calls).toHaveLength(1);
+  expect(alternateRunner.calls[0]?.runnerProfileId).toBe("opentofu-alternate");
+  expect(alternateRunner.calls[0]?.runnerProfile?.id).toBe("opentofu-alternate");
+});
 
 function sourceSnapshot(over: Partial<SourceSnapshot> = {}): SourceSnapshot {
   return {
@@ -1171,6 +1215,7 @@ test("source_sync consumer reuses an unchanged SourceSnapshot archive", async ()
       archiveRef: previousArchiveKey,
       archiveDigest: previousDigest,
       archiveSizeBytes: 2048,
+      repositoryModules: { status: "ready", scopePath: ".", modules: [] },
     });
     runner.result = {
       resolvedCommit: job.reuseSnapshot!.resolvedCommit,
@@ -1517,6 +1562,7 @@ test("source_sync consumer recomputes modules before reusing a same-Source pinne
       archiveRef: previousArchiveKey,
       archiveDigest: previousDigest,
       archiveSizeBytes: 2048,
+      repositoryModules: { status: "invalid", scopePath: ".", reason: "scan_failed" },
     });
     runner.result = {
       resolvedCommit: pinnedCommit,
@@ -1630,6 +1676,7 @@ test("source_sync consumer refreshes invalid manifest metadata before same-Sourc
       archiveRef: previousArchiveKey,
       archiveDigest: previousDigest,
       archiveSizeBytes: 2048,
+      repositoryModules: { status: "ready", scopePath: ".", modules: [] },
     });
     runner.result = {
       resolvedCommit: pinnedCommit,
@@ -1807,7 +1854,7 @@ test("source_sync consumer rejects a reused archive outside the requested snapsh
 
   const failed = await store.getSourceSyncRun(run.id);
   expect(failed?.status).toBe("failed");
-  expect(failed?.error).toContain("SourceSnapshot boundary");
+  expect(failed?.error).toBe("Source sync failed before producing a snapshot.");
   const snapshots = await store.listSourceSnapshots(source.id);
   expect(snapshots).toHaveLength(1);
   expect(snapshots[0]?.fetchedByRunId).toBe("ssr_prev");
@@ -1903,7 +1950,7 @@ test("source_sync consumer never mints a git token for a Source on a foreign hos
   expect(runner.calls).toHaveLength(0);
   const failed = await store.getSourceSyncRun(run.id);
   expect(failed?.status).toBe("failed");
-  expect(failed?.error).toBe("credential driver failed");
+  expect(failed?.error).toBe("The Runner could not complete Source sync.");
   expect(JSON.stringify(failed)).not.toContain("ghp_super_secret");
 });
 
@@ -1924,7 +1971,7 @@ test("source_sync consumer terminally fails same-lease settlement drift without 
   });
   const finished = await store.getSourceSyncRun(run.id);
   expect(finished?.status).toBe("failed");
-  expect(finished?.error).toContain("SourceSync settlement observations changed");
+  expect(finished?.error).toBe("Source sync failed before producing a snapshot.");
   expect(await store.listSourceSnapshots(source.id)).toHaveLength(0);
   expect((await store.getSource(source.id))?.lastSeenCommit).toBeUndefined();
   expect((await store.listActivityEvents("workspace_1", { limit: 100 }))
@@ -1948,7 +1995,7 @@ test("source_sync consumer records the run failed when the runner errors", async
   });
   const finished = await store.getSourceSyncRun(run.id);
   expect(finished?.status).toBe("failed");
-  expect(finished?.error).toContain("runner exploded");
+  expect(finished?.error).toBe("Source sync failed before producing a snapshot.");
   expect(await store.listSourceSnapshots(source.id)).toHaveLength(0);
 });
 
@@ -1980,9 +2027,61 @@ test("source_sync consumer persists a structured source ref-not-found code witho
   const failed = await store.getSourceSyncRun(run.id);
   expect(failed?.status).toBe("failed");
   expect(failed?.errorCode).toBe("source_ref_not_found");
-  expect(failed?.error).toBe("runner failure (source_ref_not_found)");
+  expect(failed?.error).toBe("The requested Git revision could not be resolved.");
   expect(JSON.stringify(failed)).not.toContain(secret);
   expect(await store.listSourceSnapshots(source.id)).toHaveLength(0);
+});
+
+test("source_sync preserves trusted setup guidance without provider detail", async () => {
+  const { store, sourcesService, runner, controller } = build();
+  const privateDetail = "private-provider-account-identity";
+  runner.onSourceSync = async () => {
+    throw new OpenTofuControllerError("failed_precondition", privateDetail, {
+      reason: "runner_payment_method_required",
+    });
+  };
+  const { source } = await sourcesService.createSource({
+    workspaceId: "workspace_1", name: "repo", url: "https://github.com/acme/repo.git",
+  });
+  const { run } = await controller.createSourceSync(source.id);
+  await controller.dispatchQueuedRun({ action: "source_sync", runId: run.id, workspaceId: "workspace_1" });
+  const failed = await store.getSourceSyncRun(run.id);
+  expect(failed?.status).toBe("failed");
+  expect(failed?.errorCode).toBe("runner_payment_method_required");
+  expect(JSON.stringify(failed)).not.toContain(privateDetail);
+});
+
+test("source_sync ignores guest-supplied payment reason", async () => {
+  const { store, sourcesService, runner, controller } = build();
+  const privateDetail = "guest-controlled-payment-prompt";
+  runner.onSourceSync = async () => {
+    throw new OpenTofuRunnerExecutionError(privateDetail, { reason: "payment_required" });
+  };
+  const { source } = await sourcesService.createSource({
+    workspaceId: "workspace_1", name: "repo", url: "https://github.com/acme/repo.git",
+  });
+  const { run } = await controller.createSourceSync(source.id);
+  await controller.dispatchQueuedRun({ action: "source_sync", runId: run.id, workspaceId: "workspace_1" });
+  const failed = await store.getSourceSyncRun(run.id);
+  expect(failed?.status).toBe("failed");
+  expect(failed?.errorCode).toBe("source_sync_failed");
+  expect(JSON.stringify(failed)).not.toContain(privateDetail);
+});
+
+test("source_sync setup reasons require trusted control provenance", () => {
+  const launch = { reason: "runner_launch_not_admitted" };
+  expect(sourceSyncPublicErrorCode(new OpenTofuControllerError("failed_precondition", "private", launch)))
+    .toBe("runner_rejected");
+  expect(sourceSyncPublicErrorCode(new OpenTofuRunnerExecutionError("guest", launch))).toBe("source_sync_failed");
+  for (const reason of SOURCE_SYNC_GUIDANCE_REASONS) {
+    expect(sourceSyncPublicErrorCode(new OpenTofuControllerError("failed_precondition", "private", { reason })))
+      .toBe(reason);
+    expect(sourceSyncPublicErrorCode(new OpenTofuRunnerExecutionError("guest", { reason })))
+      .toBe("source_sync_failed");
+  }
+  expect(sourceSyncPublicErrorCode(new OpenTofuControllerError("failed_precondition", "private", {
+    reason: "unknown_future_payment_reason",
+  }))).toBe("source_sync_failed");
 });
 
 test("source_sync retry-exhausted backstop marks a queued run failed", async () => {

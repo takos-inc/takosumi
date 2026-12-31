@@ -5,6 +5,7 @@ import { en } from "../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
 import {
   canCompleteUninstall,
+  confirmsCapsuleRemoval,
   isUninstallInProgress,
   isUninstallMissingWorkspace,
   isUninstallPolicyBlocked,
@@ -16,6 +17,23 @@ const flowSource = readFileSync(
 );
 
 describe("AppUninstallFlow fail-closed state guards ([P1-2])", () => {
+  test("a removal response completes only for the confirmed destroyed capsule in the same workspace", () => {
+    const expected = { id: "cap_1", workspaceId: "ws_1" };
+    expect(confirmsCapsuleRemoval({
+      capsule: { ...expected, status: "destroyed" },
+    }, expected)).toBe(true);
+    expect(confirmsCapsuleRemoval({
+      capsule: { ...expected, status: "uninstalled" },
+    }, expected)).toBe(false);
+    expect(confirmsCapsuleRemoval({
+      capsule: { id: "cap_other", workspaceId: "ws_1", status: "destroyed" },
+    }, expected)).toBe(false);
+    expect(confirmsCapsuleRemoval({
+      capsule: { id: "cap_1", workspaceId: "ws_other", status: "destroyed" },
+    }, expected)).toBe(false);
+    expect(confirmsCapsuleRemoval({ abandoned: true }, expected)).toBe(false);
+  });
+
   test("isUninstallPolicyBlocked fails closed on warn, deny, and undefined policyStatus at waiting_approval or succeeded", () => {
     for (const status of ["waiting_approval", "succeeded"] as const) {
       for (const policyStatus of ["deny", "warn", undefined] as const) {

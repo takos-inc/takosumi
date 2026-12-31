@@ -82,6 +82,61 @@ export interface CapsulePreDestroyExport {
   readonly at: string;
 }
 
+/** The specific app action for which the owner reviewed execution costs. */
+export type AppExecutionAction =
+  | "retry-initial" | "plan" | "configuration" | "rollback" | "destroy-plan" | "uninstall" | "remove-now";
+
+/**
+ * Private, value-free evidence minted by the control service. Never accept
+ * this record from an HTTP body or return it from a public Run / Capsule.
+ */
+export type AppExecutionApproval = {
+  readonly reviewId: string;
+  readonly action: AppExecutionAction;
+  /** Exact pre-existing idempotency identity for retry, rollback or immediate deletion. */
+  readonly idempotentPlanRunId?: string;
+  /** One check of this archive followed by its one matching configuration Plan. */
+  readonly configuration?: {
+    readonly targetInstallConfigId: string;
+    readonly sourceSnapshotId: string;
+    readonly modulePath: string;
+    readonly compatibilityRunId: string;
+    readonly planRunId: string;
+  };
+  readonly operation: "create" | "update" | "destroy";
+  readonly actor: string;
+  readonly workspaceId: string;
+  readonly workspaceManagementEpoch: number;
+  readonly capsuleId: string;
+  readonly ownershipEpoch: number;
+  readonly appManagementEpoch: number;
+  readonly runnerProfileId: string;
+  readonly baseStateGeneration: number;
+  readonly currentStateVersionId: string | null;
+} & (
+  | { readonly computeProvider: "operator"; readonly priceReviewId: string }
+  | {
+    readonly computeProvider: "customer";
+    readonly registrationId: string;
+    readonly registrationRevision: number;
+    readonly connectionId: string;
+    readonly connectionRevision: `sha256:${string}`;
+  }
+);
+
+/** Internal scheduling provenance. Never expose grant references in public reads. */
+export interface CapsuleUninstallRequester {
+  readonly appExecutionApproval?: AppExecutionApproval;
+  readonly subject: string;
+  /** Server-captured management decision; absent retains the legacy Workspace decision. */
+  readonly managementAuthority?: "workspace" | "app" | "app-and-workspace";
+  /** Required for app authority so an old reservation cannot adopt a later owner epoch. */
+  readonly appOwnershipEpoch?: number;
+  readonly grant?:
+    | { readonly kind: "personal-access-token"; readonly tokenId: string }
+    | { readonly kind: "oauth-access-token"; readonly tokenHash: string };
+}
+
 /**
  * One two-stage uninstall request and its progress. The Capsule row is the
  * authority: every step is a compare-and-set on `revision`, so a cancel and the
@@ -94,18 +149,6 @@ export interface CapsulePreDestroyExport {
  *   blocked before any teardown was dispatched.
  * - `cancelled`: retained as evidence until the next uninstall replaces it.
  */
-/** Internal scheduling provenance. Never expose grant references in public reads. */
-export interface CapsuleUninstallRequester {
-  readonly subject: string;
-  /** Server-captured management decision; absent retains the legacy Workspace decision. */
-  readonly managementAuthority?: "workspace" | "app" | "app-and-workspace";
-  /** Required for app authority so an old reservation cannot adopt a later owner epoch. */
-  readonly appOwnershipEpoch?: number;
-  readonly grant?:
-    | { readonly kind: "personal-access-token"; readonly tokenId: string }
-    | { readonly kind: "oauth-access-token"; readonly tokenHash: string };
-}
-
 export interface CapsuleUninstall {
   readonly id: string;
   readonly revision: number;
@@ -445,6 +488,18 @@ export interface CapsuleRootModuleVariableDeclaration {
   readonly name: string;
   readonly type: "string" | "number" | "boolean" | "json" | "unknown";
   readonly hasDefault: boolean;
+  /** Absent on legacy reports or when undeclared; null means not statically provable. */
+  readonly sensitive?: boolean | null;
+  /** Absent on legacy reports or when undeclared; null means not statically provable. */
+  readonly ephemeral?: boolean | null;
+}
+
+/** Omitted HCL flags default to false. null means the scanner could not prove a constant. */
+export function rootVariableRequiresProtection(
+  declaration: CapsuleRootModuleVariableDeclaration,
+): boolean {
+  return declaration.sensitive === true || declaration.sensitive === null ||
+    declaration.ephemeral === true || declaration.ephemeral === null;
 }
 
 export interface CapsuleCompatibilityReport {
@@ -686,6 +741,8 @@ export type CapsuleAppAction = (typeof CAPSULE_APP_ACTIONS)[number];
  *   openable (a dead-lettered materialization).
  * - `uninstall_scheduled`: warning only; the app will be destroyed at
  *   `uninstall.scheduled.deleteAfter` unless cancelled.
+ * - `oidc_issuer_mismatch`: a live app's Takosumi-managed OIDC client is
+ *   registered with an issuer different from the trusted app-login issuer.
  */
 export const CAPSULE_APP_PROBLEM_CODES = [
   "connection_unavailable",
@@ -702,6 +759,7 @@ export const CAPSULE_APP_PROBLEM_CODES = [
   "drift_detected",
   "interface_link_approval_pending",
   "uninstall_scheduled",
+  "oidc_issuer_mismatch",
 ] as const;
 export type CapsuleAppProblemCode = (typeof CAPSULE_APP_PROBLEM_CODES)[number];
 
@@ -871,6 +929,8 @@ export interface CapsuleAppVersion {
   readonly repository?: {
     readonly url: string;
     readonly defaultRef: string;
+    /** Public metadata-only stable-tag lookup is safe without starting a Run. */
+    readonly publicStableLookup?: true;
   };
   /** The version the current successful apply adopted. */
   readonly current?: {
@@ -948,14 +1008,20 @@ export interface CapsuleAppProgress {
 }
 
 export interface CapsuleAppUninstall {
+  /**
+   * Owner-only hint for management removal. The latest matching destroy
+   * stopped before provider dispatch. Earlier operations may have reached
+   * the cloud. The server rechecks the reviewed attempt before detaching.
+   */
+  readonly undispatchedDestroyRunId?: string;
   /** Current consumers affected if this provider is removed. */
   readonly impact: { readonly usedBy: readonly CapsuleAppLink[] };
   /**
    * What a new uninstall request does now: `scheduled` keeps resources and
    * data for `graceDays` first, `discard` drops a never-applied app at once,
-   * and `none` means no default uninstall is available (already destroyed, or
-   * the host has no scheduled uninstall; an explicit immediate destroy plan
-   * remains possible).
+   * and `none` means no default uninstall is available. A host without
+   * scheduling can still offer immediate removal. A state conflict requires
+   * reconciliation before either removal or discard can be offered.
    */
   readonly mode: "scheduled" | "discard" | "none";
   /** Whole days a scheduled uninstall waits; present when `mode` is `scheduled`. */
@@ -1001,6 +1067,7 @@ export interface CapsuleAppUninstall {
 /** Parts of the view the control plane could not read for this response. */
 export type CapsuleAppIncompleteSection =
   | "display"
+  | "identity"
   | "screens"
   | "version"
   | "links"
@@ -1009,6 +1076,8 @@ export type CapsuleAppIncompleteSection =
 /** Body of `GET /api/v1/capsules/:capsuleId/app`. Value-free; no secrets. */
 export interface CapsuleAppView {
   readonly kind: typeof CAPSULE_APP_VIEW_KIND;
+  /** Owner-only detail hint. Editing requires fresh app and snapshot authority. */
+  readonly hasModuleSecrets?: true;
   readonly capsuleId: string;
   readonly workspaceId: string;
   /** Browser session's role on an owned, non-destroyed app. Null means no app role. Older servers omit it. */
@@ -1025,6 +1094,14 @@ export interface CapsuleAppView {
   readonly primaryAction: CapsuleAppAction;
   /** Ordered by {@link CAPSULE_APP_PROBLEM_CODES} priority. */
   readonly problems: readonly CapsuleAppProblem[];
+  /** Owner-only display hint for an app with no launcher. Relative to the
+   * repository root, distinct from the Git checkout directory in version.current.path. */
+  readonly configuredModulePath?: string;
+  /** Owner-only guidance. This public origin is not an app login link. */
+  readonly signInRecovery?: {
+    readonly status: "mismatch" | "unverified";
+    readonly currentLoginOrigin?: string;
+  };
   /** Every launchable screen, in display order. */
   readonly screens: readonly CapsuleAppScreen[];
   readonly links: CapsuleAppLinks;

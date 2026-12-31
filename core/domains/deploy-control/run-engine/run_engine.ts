@@ -15,7 +15,7 @@ import type { CommittedApplyReceiptCommand, CommittedApplyReceiptProbeCommand } 
  * source surfaces. Method bodies are moved byte-for-byte.
  */
 import { scheduledUninstallAuthorizationFailure, UNINSTALL_AUTHORIZATION_REASONS } from "../../capsules/uninstall_authorization.ts";
-import { hasValidDerivedTargetSeal, pendingRepositoryReAdoptionReceipt } from "../../capsules/repository_re_adoption.ts";
+import { pendingRepositoryReAdoptionReceipt } from "../../capsules/repository_re_adoption.ts";
 import { redactedInstallConfigVariableMapping } from "../../capsules/public_install_config.ts";
 import {
   planScopeSelectors,
@@ -68,10 +68,14 @@ import {
   type PrivateRunFileRefreshOwner,
 } from "../../../shared/private_run_file_refresh.ts";
 import type {
+  AppExecutionApproval,
   CapsuleCompatibilityReport,
   CapsuleProviderRequirement,
+  CapsuleRootModuleVariableDeclaration,
   CapsuleRootProviderRequirement,
 } from "takosumi-contract/capsules";
+import { normalizeCompatibilityReportModulePath, rootVariableRequiresProtection } from "takosumi-contract/capsules";
+import { appExecutionPlanRunId, assertAppExecutionApproval, runnerVisibleCapsule, runnerVisiblePlanRun } from "../app_execution_approval.ts";
 import {
   capsuleScopeRef,
 } from "takosumi-contract/capsules";
@@ -120,9 +124,12 @@ import {
 } from "takosumi-policy";
 import {
   generateOpenTofuChildModuleRoot,
+  MODULE_SECRET_VARIABLE,
+  moduleSecretKeys,
   type RootProviderBinding,
   type RootProviderRequirement,
 } from "takosumi-rootgen";
+import type { ModuleSecretMaterial, ModuleSecretScope } from "../module_secret_material.ts";
 import {
   stableJsonDigest,
   stableStringify,
@@ -146,12 +153,14 @@ import type { RecordActivityInput } from "../../activity/mod.ts";
 import type { SourcesService } from "../../sources/mod.ts";
 import {
   collectRootModuleOutputDeclarations,
+  collectRootModuleVariableDeclarations,
   collectRootModuleVariableNames,
 } from "../../sources/capsule_compatibility.ts";
 import type { ObservabilitySink } from "../../observability/mod.ts";
 import { CapsuleQuery, requireCapsule } from "../capsule_query.ts";
 import {
   capsuleRunRuntimeSafetyMatches,
+  unconfirmedDestroySettlesAt,
   committedOutputProjectionStateMatches,
   readPersistedProviderPartialDestroyPlan,
 } from "../run_credential_context.ts";
@@ -212,6 +221,7 @@ import { planRunAwaitsApproval, projectApplyRun, projectPlanRun, projectSourceSy
 import {
   applyOperatorAllowedProvidersToProfile,
   applyOperatorProviderPolicyCeiling,
+  policyForTrustedCustomerCompute,
   canonicalProviderAddress,
   compactLayeredPolicy,
   effectiveProviderPolicy,
@@ -308,6 +318,7 @@ import type {
   CapsuleModuleVariableMaterialization,
   CapsuleModuleVariableMaterializer,
 } from "../module_variable_materializer.ts";
+import { assertCapsuleVersionChangeNotHeld, type CapsuleUpdateHold } from "../capsule_update_hold.ts";
 import {
   createCapsuleInterfaceMaterializationIntent,
   pinCapsuleInterfaceBlueprints,
@@ -373,7 +384,6 @@ import {
   RUN_HEARTBEAT_STALE_MS,
 } from "../run_lifecycle.ts";
 import {
-  defaultProviderMirrorRequiredForProfile,
   executionEvidenceAuthoritiesEqual,
 } from "../runner_profiles.ts";
 import { releaseAuthorityForRunner } from "../runner_authority.ts";
@@ -384,10 +394,10 @@ import {
 import { readFailedFirstApplyCleanupEvidence } from "./failed_first_apply_cleanup_evidence.ts";
 import {
   assertPlanHasNoRetiredDependencies,
-  initialInstallApplyInputsAreSideEffectFree,
+  initialInstallInputsMatchReview,
   moduleDispatchFromInputs,
   requirePreparedPlanRunInputs,
-  verifiedRollbackInstallConfig,
+  resolveAppliedPlanInstallConfig,
 } from "./prepared_plan_inputs.ts";
 import {
   applyRunMatchesStateVersion,
@@ -481,10 +491,15 @@ export interface GenericRootPlanContext {
    * sensitive input wiring is attached to exactly one of them.
    */
   readonly resolvedProviderBindings?: readonly ResolvedCapsuleProviderBinding[];
+  /** Exact original input names and owner of the sealed child-module material. */
+  readonly moduleSecretScope?: ModuleSecretScope;
+  readonly protectedDeclarations?: readonly CapsuleRootModuleVariableDeclaration[];
+  readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
 }
 
 export interface GenericRootDispatchContext {
   readonly generatedRoot?: DispatchGeneratedRoot;
+  readonly protectedModuleInputs?: PlanRun["protectedModuleInputs"];
   readonly operatorModule?: RunModuleDispatch["operatorModule"];
   readonly workspaceOutputAllowlist: InstallConfig["outputAllowlist"];
   readonly outputAllowlist: InstallConfig["outputAllowlist"];
@@ -587,6 +602,7 @@ export { destroyRuntimeInputNonce } from "../plan_resolution.ts";
 
 /** Private preparation context assembled by RunEngine for lifecycle flows. */
 interface RunEnginePlanRunInternalContext {
+  readonly appExecutionApproval?: AppExecutionApproval;
   readonly sourceSyncPlan?: SourceSyncPlanAdmission;
   readonly rollbackInstallConfig?: PlanRun["rollbackInstallConfig"];
   readonly destroyConnectionRecovery?: PlanRun["destroyConnectionRecovery"];
@@ -704,6 +720,10 @@ function releaseCommandRunId(applyRunId: string): string {
 
 function isRetryableRunnerInfrastructureError(error: unknown): boolean {
   if (!(error instanceof OpenTofuRunnerInfrastructureError)) return false;
+  // The generic runner_rejected fallback can follow an attempted dispatch.
+  // Without a trusted pre-dispatch receipt, relaunching a metered Plan would
+  // hide this failure and may create another physical execution hold.
+  if (error.reason === "runner_rejected" && error.preDispatch !== true) return false;
   // Never retry a mid-execution timeout; `run_deadline_exceeded` is only safe
   // when explicitly proven to be a pre-dispatch refusal (`preDispatch === true`).
   if (error.reason === "runner_timeout") return false;
@@ -1150,6 +1170,47 @@ function declaredGenericCapsuleInputs(
     };
   }
   return { known: false, names: new Set() };
+}
+
+/** Never allow a reviewed repository secret to fall through ordinary JSON variables. */
+export function validateModuleSecretDeclarations(
+  names: readonly string[] | undefined,
+  declarations: readonly CapsuleRootModuleVariableDeclaration[] | undefined,
+  ordinaryInputs: Readonly<Record<string, unknown>>,
+): void {
+  const byName = new Map(declarations?.map((declaration) => [declaration.name, declaration]));
+  if (names !== undefined) {
+    try {
+      moduleSecretKeys(names);
+    } catch {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The selected module secret declarations are invalid.",
+        { reason: "module_secret_declaration_invalid" });
+    }
+    if (!declarations || byName.size !== declarations.length) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The selected module's exact variable declarations are unavailable.",
+        { reason: "module_secret_declaration_unproven" });
+    }
+    for (const name of names) {
+      const declaration = byName.get(name);
+      if (!declaration || declaration.type !== "string" ||
+        declaration.hasDefault !== false || declaration.sensitive !== true ||
+        declaration.ephemeral !== true || Object.hasOwn(ordinaryInputs, name)) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "A selected module secret is not an exact defaultless sensitive ephemeral string input.",
+          { reason: "module_secret_declaration_mismatch" });
+      }
+    }
+  }
+  for (const name of Object.keys(ordinaryInputs)) {
+    const declaration = byName.get(name);
+    if (declaration && rootVariableRequiresProtection(declaration)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "A sensitive or ephemeral module variable cannot be dispatched as an ordinary input.",
+        { reason: "module_secret_plaintext_input_forbidden" });
+    }
+  }
 }
 
 function requestedGenericCapsuleVariables(
@@ -1788,6 +1849,7 @@ function corePlanElapsedDiagnostic(timings: CorePlanElapsedTimings): RunDiagnost
  * carry `runGroupId`, which reads project unchanged.)
  */
 export interface CreateCapsulePlanInternal {
+  readonly appExecutionApproval?: AppExecutionApproval;
   readonly sourceSyncPlan?: SourceSyncPlanAdmission;
   /** Build and admit this Plan only while the Capsule has no applied state. */
   readonly requireInitialState?: true;
@@ -2110,8 +2172,10 @@ export interface RunEngineDependencies {
   readonly privateRunFileGrantNow?: () => number;
   readonly privateRunFileRefreshIntervalMs?: number;
   readonly moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  readonly capsuleUpdateHold?: CapsuleUpdateHold;
   readonly runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   readonly runtimeInputMaterializer?: RuntimeInputMaterializer;
+  readonly moduleSecretMaterial?: ModuleSecretMaterial;
   readonly sourceLifecycle: SourceLifecycleService;
   readonly capsules: CapsuleQuery;
   readonly runSerialized: RunSerialized;
@@ -2171,8 +2235,10 @@ export class RunEngine {
   readonly #privateRunFileGrantNow: () => number;
   readonly #privateRunFileRefreshIntervalMs: number;
   readonly #moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  readonly #capsuleUpdateHold?: CapsuleUpdateHold;
   readonly #runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   readonly #runtimeInputMaterializer?: RuntimeInputMaterializer;
+  readonly #moduleSecretMaterial?: ModuleSecretMaterial;
   readonly #sourceLifecycle: SourceLifecycleService;
   readonly #capsules: CapsuleQuery;
   readonly #runSerialized: RunSerialized;
@@ -2224,6 +2290,7 @@ export class RunEngine {
     this.#runEnv = deps.runEnv;
     this.#verification = deps.verification;
     this.#planResolution = deps.planResolution;
+    this.#moduleSecretMaterial = deps.moduleSecretMaterial;
     this.#capsulePlanCompatibility = new CapsulePlanCompatibility({
       store: deps.store,
       sourcesService: deps.sourcesService,
@@ -2245,6 +2312,7 @@ export class RunEngine {
     }
     this.#privateRunFileRefreshIntervalMs = privateRefreshIntervalMs;
     this.#moduleVariableMaterializer = deps.moduleVariableMaterializer;
+    this.#capsuleUpdateHold = deps.capsuleUpdateHold;
     this.#runtimeSecretFileMaterializer = deps.runtimeSecretFileMaterializer;
     this.#runtimeInputMaterializer = deps.runtimeInputMaterializer;
     this.#sourceLifecycle = deps.sourceLifecycle;
@@ -2924,7 +2992,8 @@ export class RunEngine {
     if (internal.planRunId !== undefined) {
       requireNonEmptyString(internal.planRunId, "planRunId");
     }
-    const planRunId = internal.planRunId ?? this.#newId("plan");
+    const planRunId = internal.planRunId ?? (internal.appExecutionApproval
+      ? appExecutionPlanRunId(internal.appExecutionApproval) : this.#newId("plan"));
     const sourceSnapshotId =
       legacySourcelessDestroyRecovery
         ? undefined
@@ -2960,7 +3029,37 @@ export class RunEngine {
     const lifecycleActions =
       internal.lifecycleActions ?? genericRootDispatch?.lifecycleActions;
     const appOwnership = capsule ? await this.#appOwnership?.getOwnership(capsule.id) : undefined;
+    if (internal.appExecutionApproval) {
+      assertAppExecutionApproval(internal.appExecutionApproval, {
+        actor: context.actor,
+        workspaceId,
+        workspaceManagementEpoch: expectedWorkspaceManagementAuthority?.managementEpoch,
+        capsuleId: requestCapsuleId,
+        ownerAccountId: appOwnership?.ownerAccountId,
+        ownershipEpoch: appOwnership?.ownershipEpoch,
+        appManagementEpoch: appOwnership?.managementEpoch,
+        managementState: appOwnership?.managementState,
+        operation,
+        ...(internal.origin ? { origin: internal.origin } : {}),
+        runnerProfileId: profile.id,
+        computeProvider: this.#runnerExecutors.get(profile.executorId)?.computeProvider === "customer" ||
+          selfManagedRunner(this.#runnerExecutors.get(profile.executorId)) ? "customer" : "operator",
+        baseStateGeneration,
+        currentStateVersionId: capsule?.currentStateVersionId ?? null,
+        automatic: internal.autoApplyRequested === true || internal.driftCheck === true,
+      });
+      if (context.actorOwnershipEpoch !== undefined &&
+          context.actorOwnershipEpoch !== internal.appExecutionApproval.ownershipEpoch) {
+        throw new OpenTofuControllerError("failed_precondition", "The app owner changed before Plan creation.",
+          { reason: "app_execution_approval_mismatch" });
+      }
+    }
     const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
+    if (internal.appExecutionApproval?.computeProvider === "customer" && !customer) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The reviewed customer Runner is not owned by this app.",
+        { reason: "app_execution_approval_mismatch" });
+    }
     if (customer !== undefined && (typeof customer !== "string" || !customer.trim() || customer !== appOwnership?.ownerAccountId ||
       appOwnership.managementState !== "active" || !this.#runnerProfilesById.has(profile.id))) {
       throw new OpenTofuControllerError("failed_precondition", "Runner is not available to this app owner.");
@@ -2975,8 +3074,11 @@ export class RunEngine {
     const runnerAssignment = {
       runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: selfManagedRunner(this.#runnerExecutors.get(profile.executorId)),
       ...(connectionTarget ? { connectionBacked: true as const } : {}),
+      ...(internal.appExecutionApproval ? { appExecutionApproval: internal.appExecutionApproval } : {}),
     };
+    const protectedModuleInputs = genericRootDispatch?.protectedModuleInputs;
     const planRunInputs: PlanRunInputs = {
+      ...(protectedModuleInputs ? { protectedModuleInputs } : {}),
       runnerAssignment,
       planRunId,
       variables,
@@ -3036,6 +3138,7 @@ export class RunEngine {
       runnerAssignment,
       variablesDigest,
       executionInputsDigest,
+      ...(protectedModuleInputs ? { protectedModuleInputs } : {}),
       requiredProviders: declaredProviders,
       requiredProviderRequirements,
       baseStateGeneration,
@@ -3356,12 +3459,27 @@ export class RunEngine {
       input.installConfig.runnerId ?? this.#defaultRunnerProfileId,
     );
     const workspace = await this.#store.getWorkspace(input.capsule.workspaceId);
-    const policy = applyOperatorProviderPolicyCeiling(
-      effectiveProviderPolicy(
-        workspace?.policy,
-        input.installConfig.policy,
-      ),
+    const owner = await this.#appOwnership?.getOwnership(input.capsule.id);
+    let proposedBindingsSafe = Boolean(owner?.managementState === "active");
+    for (const binding of input.providerBindings) {
+      const connection = await this.#store.getConnection(binding.connectionId);
+      if (!connection || connection.status !== "verified" || connection.scope === "operator" ||
+        (connection.scope === "personal" && connection.ownerAccountId !== owner?.ownerAccountId) ||
+        (connection.scope === "workspace" && connection.workspaceId !== input.capsule.workspaceId)) {
+        proposedBindingsSafe = false;
+        break;
+      }
+    }
+    const policy = policyForTrustedCustomerCompute(
+      effectiveProviderPolicy(workspace?.policy, input.installConfig.policy),
+      workspace?.policy,
       this.#operatorProviderPolicy,
+      proposedBindingsSafe && await this.#trustedCustomerComputeForCapsule(
+        input.capsule,
+        input.installConfig.runnerId ?? this.#defaultRunnerProfileId,
+        undefined,
+        workspace?.ownerUserId,
+      ),
     );
     const compatibilityPolicy = evaluateCompatibilityReportAgainstPolicy(
       input.compatibilityReport,
@@ -3411,6 +3529,7 @@ export class RunEngine {
       | "expectedWorkspaceManagementAuthority"
       | "origin"
       | "destroyProviderConnectionReplacements"
+      | "appExecutionApproval"
     > = {},
   ): Promise<PlanRunResponse> {
     return await this.#createCapsulePlanRun(capsuleId, true, context, internal);
@@ -3448,6 +3567,82 @@ export class RunEngine {
     );
   }
 
+  /** Redeliver only a previously committed, explicitly approved keyed Plan.
+   * Never create work or substitute a new approval on a missing receipt. */
+  async resumeKeyedAppPlan(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse> {
+    const existing = await this.#store.getPlanRun(planRunId);
+    const approval = existing?.runnerAssignment?.appExecutionApproval;
+    if (!existing || !approval || existing.id !== planRunId || approval.idempotentPlanRunId !== planRunId ||
+      appExecutionPlanRunId(approval) !== planRunId || existing.initialInstall !== undefined ||
+      existing.pendingAutoApplyRunId !== undefined || existing.refreshOnly === true ||
+      existing.origin?.kind === "revision") {
+      throw new OpenTofuControllerError("failed_precondition", "The previously reviewed Plan is unavailable.",
+        { reason: "app_execution_approval_mismatch" });
+    }
+    return this.#resumeReviewedAppPlan(existing, capsuleId, { actor, actorOwnershipEpoch: approval.ownershipEpoch }, approval);
+  }
+
+  async #resumeReviewedAppPlan(
+    existing: PlanRun, capsuleId: string, context: DeployControlActorContext, appExecutionApproval: AppExecutionApproval,
+  ): Promise<PlanRunResponse> {
+    if (existing.workspaceId !== appExecutionApproval.workspaceId ||
+      existing.capsuleId !== capsuleId || existing.createdBy !== context.actor ||
+      existing.baseStateGeneration === undefined ||
+      context.actorOwnershipEpoch !== appExecutionApproval.ownershipEpoch ||
+      stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+        stableStringify(appExecutionApproval)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The app execution review no longer matches this Plan.",
+        { reason: "app_execution_approval_mismatch" });
+    }
+    const ownership = await this.#appOwnership?.getOwnership(capsuleId);
+    const management = await this.#captureWorkspaceManagementAuthority(existing.workspaceId);
+    assertAppExecutionApproval(appExecutionApproval, {
+      actor: context.actor,
+      workspaceId: existing.workspaceId,
+      workspaceManagementEpoch: management.managementEpoch,
+      capsuleId,
+      ownerAccountId: ownership?.ownerAccountId,
+      ownershipEpoch: ownership?.ownershipEpoch,
+      appManagementEpoch: ownership?.managementEpoch,
+      managementState: ownership?.managementState,
+      operation: existing.operation,
+      ...(existing.origin ? { origin: existing.origin } : {}),
+      runnerProfileId: existing.runnerProfileId,
+      computeProvider: existing.runnerAssignment?.selfManaged === true ? "customer" : "operator",
+      baseStateGeneration: existing.baseStateGeneration,
+      currentStateVersionId: existing.capsuleCurrentStateVersionId ?? null,
+      automatic: existing.autoApplyRequested === true || existing.driftCheck === true,
+    });
+    if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
+    const current = await this.#requireCapsule(capsuleId);
+    if (current.currentStateGeneration !== appExecutionApproval.baseStateGeneration ||
+      (current.currentStateVersionId ?? null) !== appExecutionApproval.currentStateVersionId) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The app state changed before the reviewed Plan could be resumed.",
+        { reason: "app_execution_approval_mismatch" });
+    }
+    if (existing.origin?.kind === "scheduled_uninstall") {
+      await this.#requireScheduledUninstallAuthorization(current);
+    }
+    return await this.#dispatchPreparedPlanRun({ planRun: existing,
+      profile: await this.#requireRunnerProfile(existing.runnerProfileId) });
+  }
+
+  /** Say when to come back instead of reviewing a Destroy that must be refused. */
+  async #assertPreviousDestroySettled(capsuleId: string): Promise<void> {
+    const safety = await this.#store.getCapsuleRuntimeSafety(capsuleId);
+    if (safety?.phase !== "unknown" || safety.runType !== "destroy_apply") return;
+    const previous = await this.#store.getApplyRun(safety.runId);
+    const settlesAt = previous && unconfirmedDestroySettlesAt(previous);
+    if (settlesAt === undefined || settlesAt <= this.#now()) return;
+    throw new OpenTofuControllerError(
+      "failed_precondition",
+      `The previous removal of Capsule ${capsuleId} may still be running`,
+      { reason: "previous_removal_settling" },
+    );
+  }
+
   async #createCapsulePlanRun(
     capsuleId: string,
     destroy: boolean,
@@ -3455,6 +3650,29 @@ export class RunEngine {
     internal: CreateCapsulePlanInternal = {},
   ): Promise<PlanRunResponse> {
     requireNonEmptyString(capsuleId, "capsuleId");
+    const appExecutionApproval = internal.appExecutionApproval;
+    if (appExecutionApproval) {
+      if ((appExecutionApproval.action === "retry-initial") !==
+        (internal.requireInitialState === true &&
+          internal.requireCurrentCompatibilityReport === true)) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The app execution review belongs to another Plan flow.",
+          { reason: "app_execution_approval_mismatch" });
+      }
+      const approvedPlanRunId = internal.planRunId ?? appExecutionPlanRunId(appExecutionApproval);
+      if (appExecutionApproval.idempotentPlanRunId !== undefined &&
+        appExecutionPlanRunId(appExecutionApproval) !== internal.planRunId) {
+        throw new OpenTofuControllerError("failed_precondition", "The reviewed Plan identity changed.",
+          { reason: "app_execution_approval_mismatch" });
+      }
+      internal = { ...internal, planRunId: approvedPlanRunId };
+      context = { ...context,
+        actorOwnershipEpoch: context.actorOwnershipEpoch ?? appExecutionApproval.ownershipEpoch };
+      const existing = await this.#store.getPlanRun(approvedPlanRunId);
+      if (existing) {
+        return this.#resumeReviewedAppPlan(existing, capsuleId, context, appExecutionApproval);
+      }
+    }
     if (!destroy && internal.destroyProviderConnectionReplacements !== undefined) {
       throw new OpenTofuControllerError("invalid_argument", "Connection recovery is available only for a new destroy Plan.");
     }
@@ -3472,6 +3690,7 @@ export class RunEngine {
       this.#requireCapsule(capsuleId),
     );
     assertCapsuleAcceptsOperation(capsule, destroy ? "destroy" : "update");
+    if (destroy) await this.#assertPreviousDestroySettled(capsuleId);
     const requiredReportId = internal.requireCurrentCompatibilityReport ? internal.compatibilityReportId : undefined;
     if (internal.requireCurrentCompatibilityReport &&
         (!requiredReportId || capsule.compatibilityReportId !== requiredReportId)) {
@@ -3484,7 +3703,8 @@ export class RunEngine {
     let expectedCapsulePlanAuthority = internal.expectedCapsulePlanAuthority;
     const requiredState = internal.requiredCurrentState;
     const requiresStateCheck = internal.requireInitialState || requiredState !== undefined;
-    const requiresPlanFence = requiresStateCheck || requiredReportId !== undefined;
+    const requiresPlanFence = requiresStateCheck || requiredReportId !== undefined ||
+      internal.appExecutionApproval !== undefined;
     if (requiresPlanFence) {
       if (requiresStateCheck && (capsule.currentStateVersionId !== requiredState?.id ||
           capsule.currentStateGeneration !== (requiredState?.generation ?? 0))) {
@@ -3613,6 +3833,9 @@ export class RunEngine {
         capsule,
         runnerProfile,
         context,
+        ...(internal.origin ? { origin: internal.origin } : {}),
+        ...(internal.appExecutionApproval
+          ? { appExecutionApproval: internal.appExecutionApproval } : {}),
         ...(internal.origin === undefined && internal.planRunId !== undefined ? { planRunId: internal.planRunId } : {}),
         ...(workspaceManagementAuthority
           ? { expectedWorkspaceManagementAuthority: workspaceManagementAuthority }
@@ -3648,6 +3871,12 @@ export class RunEngine {
         explicitSnapshotId: internal.sourceSnapshotId,
         readoptedSnapshotId: pendingReAdoption?.sourceSnapshotId,
       });
+    // Going back to a state this app already had is recovery, not an update.
+    if (!destroy && !internal.driftCheck && internal.origin?.kind !== "rollback") {
+      await assertCapsuleVersionChangeNotHeld(this.#store, this.#capsuleUpdateHold, {
+        capsule, installConfig, sourceUrl: snapshot.url, targetCommit: snapshot.resolvedCommit,
+      });
+    }
     // The Capsule's current state generation drives the dispatch
     // restore/persist arithmetic. No prior StateVersion -> generation 0.
     const latestState = await planCreationStage(
@@ -3705,6 +3934,40 @@ export class RunEngine {
               compatibilityExecutionAuthorityEpoch,
             ),
           );
+    const approvalConfiguration = internal.appExecutionApproval?.configuration;
+    if (internal.appExecutionApproval?.action === "configuration") {
+      const suffix = approvalConfiguration && /^plan_([0-9a-f]{16})$/u.exec(approvalConfiguration.planRunId)?.[1];
+      const compatibilityRun = approvalConfiguration
+        ? await this.#store.getCompatibilityCheckRun(approvalConfiguration.compatibilityRunId)
+        : undefined;
+      if (!approvalConfiguration || !suffix || destroy ||
+        approvalConfiguration.targetInstallConfigId !== installConfig.id ||
+        approvalConfiguration.sourceSnapshotId !== snapshot.id ||
+        approvalConfiguration.modulePath !== normalizeCompatibilityReportModulePath(modulePath) ||
+        approvalConfiguration.planRunId !== internal.planRunId ||
+        approvalConfiguration.compatibilityRunId !== `ccr_${suffix}` ||
+        internal.sourceSnapshotId !== snapshot.id ||
+        internal.compatibilityReportId !== `caprep_${suffix}` ||
+        compatibilityReport?.id !== `caprep_${suffix}` ||
+        compatibilityReport.capsuleId !== undefined ||
+        compatibilityRun?.type !== "compatibility_check" ||
+        compatibilityRun.id !== approvalConfiguration.compatibilityRunId ||
+        compatibilityRun.workspaceId !== capsule.workspaceId ||
+        compatibilityRun.sourceId !== source.id ||
+        compatibilityRun.sourceSnapshotId !== snapshot.id ||
+        compatibilityRun.compatibilityReportId !== compatibilityReport.id ||
+        compatibilityRun.createdBy !==
+          `capsule-configuration-plan:${installConfig.id}:${suffix}` ||
+        compatibilityRun.status !== "succeeded") {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The app configuration review no longer matches this Plan.",
+          { reason: "app_execution_approval_mismatch" });
+      }
+    } else if (approvalConfiguration) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The app configuration review belongs to another action.",
+        { reason: "app_execution_approval_mismatch" });
+    }
     const appliedDestroyProviderScope = hasAppliedDestroyProviderEvidence(appliedPlan) &&
       snapshot.id === appliedPlan.sourceSnapshotId
       ? { appliedDestroyProviderScope: true as const }
@@ -3724,6 +3987,14 @@ export class RunEngine {
         snapshot,
         operation,
         ...appliedDestroyProviderScope,
+        // selectCapsulePlanSource has already checked the applied Plan, module,
+        // Git commit and immutable snapshot against this Capsule's current State.
+        ...(destroy && appliedPlan?.protectedModuleInputs
+          ? { appliedModuleInputs: appliedPlan.protectedModuleInputs }
+          : {}),
+        ...(destroy && appliedPlan?.compatibilityReportId
+          ? { appliedCompatibilityReportId: appliedPlan.compatibilityReportId }
+          : {}),
         ...(destroyProviderSelection?.destroyConnectionRecovery
           ? { destroyConnectionRecovery: destroyProviderSelection.destroyConnectionRecovery }
           : {}),
@@ -3776,6 +4047,8 @@ export class RunEngine {
           ? { destroyReceiptBindingProof: destroyProviderSelection.destroyReceiptBindingProof }
           : {}),
         ...(internal.planRunId ? { planRunId: internal.planRunId } : {}),
+        ...(internal.appExecutionApproval
+          ? { appExecutionApproval: internal.appExecutionApproval } : {}),
         ...(internal.sourceSyncPlan ? { sourceSyncPlan: internal.sourceSyncPlan } : {}),
         baseStateGeneration,
         ...(compatibilityReport
@@ -4147,6 +4420,8 @@ export class RunEngine {
 
   /** Builds a plan request for the Capsule's selected Git module. */
   async #capsulePlanRequest(input: {
+    readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
+    readonly appliedCompatibilityReportId?: string;
     readonly capsule: Capsule;
     readonly installConfig: InstallConfig;
     readonly variableConfig?: InstallConfig;
@@ -4217,72 +4492,9 @@ export class RunEngine {
     executionEpoch: number | undefined,
     operation: "destroy" | "rollback",
   ): Promise<InstallConfig | undefined> {
-    const receipt = currentConfig.internal?.reAdoption;
-    if (!appliedState.plan.rollbackInstallConfig && !currentConfig.internal?.workspacePolicyBake &&
-      !receipt?.previousStateVersionId) return;
-
-    const unavailable = () => new OpenTofuControllerError(
-      "failed_precondition",
-      "The applied input mapping for this app cannot be verified.",
-      { reason: `${operation}_applied_variables_unproven` },
+    return await resolveAppliedPlanInstallConfig(
+      this.#store, capsule, currentConfig, appliedState, executionEpoch, operation,
     );
-    let state = appliedState;
-    // A partial destroy advances state without adopting any saved settings.
-    // Follow its verified predecessor after resolving any Restore edges.
-    while (state.plan.operation === "destroy") {
-      const { plan, producer } = state;
-      if (!plan.capsuleCurrentStateVersionId || !plan.baseStateGeneration ||
-        plan.baseStateGeneration + 1 !== producer.generation) throw unavailable();
-      const previous = await readCurrentStatePlanProvenance(this.#store, {
-        ...capsule,
-        currentStateVersionId: plan.capsuleCurrentStateVersionId,
-        currentStateGeneration: plan.baseStateGeneration,
-      });
-      if (!previous) throw unavailable();
-      state = previous;
-    }
-
-    if (state.plan.rollbackInstallConfig) {
-      const historical = await verifiedRollbackInstallConfig(this.#store, state.plan);
-      if (!historical) throw unavailable();
-      return historical;
-    }
-
-    // Restore can return to a different generation than the one named by a
-    // later settings receipt. The producing Plan's epoch identifies which
-    // configuration was installed even across that jump.
-    const appliedEpoch = state.plan.capsuleExecutionAuthorityEpoch ?? 1;
-    if (typeof executionEpoch !== "number" || !Number.isSafeInteger(appliedEpoch) ||
-      appliedEpoch < 1 || appliedEpoch > executionEpoch) throw unavailable();
-    let config = currentConfig;
-    const seen = new Set<string>();
-    while (true) {
-      const reAdoption = config.internal?.reAdoption;
-      const policyBake = reAdoption ? undefined : config.internal?.workspacePolicyBake;
-      const predecessor = reAdoption ?? policyBake;
-      if (!predecessor) break;
-      if (seen.has(config.id) || config.workspaceId !== capsule.workspaceId) throw unavailable();
-      seen.add(config.id);
-      if (reAdoption) {
-        const previousEpoch = reAdoption.previousExecutionAuthorityEpoch;
-        if (reAdoption.capsuleId !== capsule.id || !Number.isSafeInteger(previousEpoch) ||
-          previousEpoch < 1 || previousEpoch >= executionEpoch ||
-          !await hasValidDerivedTargetSeal(config)) throw unavailable();
-        if (previousEpoch < appliedEpoch) break;
-        executionEpoch = previousEpoch;
-      }
-      const previous = await this.#store.getInstallConfig(predecessor.previousInstallConfigId);
-      if (!previous || previous.id !== predecessor.previousInstallConfigId ||
-        (previous.workspaceId !== undefined && previous.workspaceId !== capsule.workspaceId) ||
-        await stableJsonDigest(previous) !== predecessor.previousInstallConfigDigest) throw unavailable();
-      // A policy-only successor has no re-adoption epoch. Its predecessor is
-      // safe to follow for this read only if the two input mappings agree.
-      if (policyBake && (policyBake.workspaceId !== capsule.workspaceId ||
-        stableStringify([config.variableMapping, config.installContextVariableMapping]) !==
-          stableStringify([previous.variableMapping, previous.installContextVariableMapping]))) throw unavailable();
-      config = previous;
-    }
-    return config;
   }
 
   /**
@@ -4292,6 +4504,8 @@ export class RunEngine {
    */
   async #genericCapsulePlanRequest(
     input: {
+      readonly appliedModuleInputs?: PlanRun["protectedModuleInputs"];
+      readonly appliedCompatibilityReportId?: string;
       readonly capsule: Capsule;
       readonly installConfig: InstallConfig;
       readonly variableConfig?: InstallConfig;
@@ -4361,21 +4575,34 @@ export class RunEngine {
       input.installConfig.privateRunFiles,
       capsulePlan.resolvedProviderBindings,
     );
-    const sourceFiles = await this.#sourceModuleFilesForGenericCapsule(
+    // An applied protected module already has its exact declaration shape.
+    // Never start another paid compatibility scan or read the latest source to
+    // recover settings for a different revision.
+    const appliedInputs = input.operation === "destroy" ? input.appliedModuleInputs : undefined;
+    const sourceFiles = appliedInputs ? undefined : await this.#sourceModuleFilesForGenericCapsule(
       input.compatibilityReport,
       input.snapshot,
       input.modulePath,
       {
         capsule: input.capsule,
-        profile,
         skipReady: input.skipReadySourceFileDiscovery === true,
         readWithoutReport: input.operation === "destroy",
       },
     );
+    // A customer's own Runner reads source only inside a Run. The applied
+    // version's saved report then names the inputs this module accepts.
+    const appliedReport = input.operation === "destroy" && !appliedInputs && !sourceFiles
+      ? await this.#appliedModuleReport(input)
+      : undefined;
+    const inputReport = input.compatibilityReport ?? appliedReport;
     const declaredInputs = declaredGenericCapsuleInputs(
       sourceFiles,
-      input.compatibilityReport?.rootModuleVariables,
+      appliedInputs?.declarations?.map(({ name }) => name) ?? inputReport?.rootModuleVariables,
     );
+    const moduleVariableDeclarations =
+      appliedInputs?.declarations ??
+      inputReport?.rootModuleVariableDeclarations ??
+      (sourceFiles ? collectRootModuleVariableDeclarations(sourceFiles) : undefined);
     // The module's `workspace_id` context input is the Capsule's frozen
     // derivation scope: apps build storage paths, cookie contexts and resource
     // names from it, so it must never move when Workspace goes away.
@@ -4388,6 +4615,27 @@ export class RunEngine {
         capsuleId: input.capsule.id,
       },
     );
+    // Destroy uses the configuration that produced the state being removed.
+    // A newer InstallConfig must not silently rename the old secret inputs.
+    const moduleSecretConfig = input.operation === "destroy"
+      ? (input.variableConfig ?? input.installConfig)
+      : input.installConfig;
+    const moduleSecretNames = moduleSecretConfig.moduleSecretNames;
+    if (moduleSecretNames === undefined &&
+      (moduleSecretConfig.moduleSecretGeneration !== undefined || appliedInputs !== undefined)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "A module secret generation has no reviewed secret declarations.",
+        { reason: "module_secret_profile_changed" });
+    }
+    if (moduleSecretNames !== undefined &&
+      ((input.installConfig.lifecycleActions?.length ?? 0) > 0 ||
+        (input.installConfig.sourceBuild?.commands.length ?? 0) > 0)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "Child-module secrets cannot be combined with release or source-build commands.",
+        { reason: "module_secret_command_exposure_forbidden" });
+    }
+    validateModuleSecretDeclarations(moduleSecretNames, moduleVariableDeclarations, explicitVariables);
+    validateModuleSecretDeclarations(moduleSecretNames, moduleVariableDeclarations, capsulePlan.providerInputDefaults);
     const baseVariables = normalizeVariables(
       mergeJsonVariableDefaults(
         capsulePlan.providerInputDefaults,
@@ -4422,6 +4670,33 @@ export class RunEngine {
       ...baseVariables,
       ...(moduleVariableMaterialization?.variables ?? {}),
     });
+    validateModuleSecretDeclarations(moduleSecretNames, moduleVariableDeclarations, variables);
+    let moduleSecretScope: ModuleSecretScope | undefined;
+    if (moduleSecretNames !== undefined) {
+      const owner = await this.#appOwnership?.getOwnership(input.capsule.id);
+      // Destroy separately authenticates the original sealed owner through
+      // describeForDestroy. The current owner is only a syntactic placeholder
+      // in this scope and never opens the old material.
+      const ownerAccountId = input.operation === "destroy"
+        ? (owner?.ownerAccountId ?? input.capsule.installingPrincipalId ?? "destroy")
+        : owner?.managementState === "active" ? owner.ownerAccountId : undefined;
+      if (!ownerAccountId) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The selected module's secret owner cannot be verified.",
+          { reason: "module_secret_owner_unproven" });
+      }
+      moduleSecretScope = {
+        workspaceId: input.capsule.workspaceId,
+        capsuleId: input.capsule.id,
+        sourceId: input.capsule.sourceId,
+        modulePath: normalizeCompatibilityReportModulePath(input.modulePath),
+        ownerAccountId,
+        names: moduleSecretNames,
+        ...(moduleSecretConfig.moduleSecretGeneration !== undefined
+          ? { generation: moduleSecretConfig.moduleSecretGeneration }
+          : {}),
+      };
+    }
     const interfaceMaterialization = input.operation === "destroy"
       ? undefined
       : await pinCapsuleInterfaceBlueprints({
@@ -4469,6 +4744,11 @@ export class RunEngine {
         providerBindings: capsulePlan.providerBindings,
         resolvedProviderBindings: capsulePlan.resolvedProviderBindings,
         outputAllowlist: input.installConfig.outputAllowlist,
+        ...(moduleSecretScope ? {
+          moduleSecretScope,
+          protectedDeclarations: moduleVariableDeclarations,
+          ...(appliedInputs ? { appliedModuleInputs: appliedInputs } : {}),
+        } : {}),
         ...runtimeInputPlanContext({
           wiring: runtimeInputWiring,
           capsule: input.capsule,
@@ -4647,6 +4927,42 @@ export class RunEngine {
       destroy,
       rootProviderRequirements,
     });
+    let moduleSecretDescriptor: DispatchRuntimeInputs | undefined;
+    if (context.moduleSecretScope) {
+      if (!this.#moduleSecretMaterial) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "Child-module secret material is unavailable.",
+          { reason: "module_secret_material_unavailable" });
+      }
+      let described: { readonly nonce: string; readonly profileDigest: string };
+      try {
+        if (destroy) {
+          const { ownerAccountId: _currentOwner, ...sealedScope } = context.moduleSecretScope;
+          described = await this.#moduleSecretMaterial.describeForDestroy(sealedScope);
+        } else {
+          described = await this.#moduleSecretMaterial.describe(context.moduleSecretScope);
+        }
+      } catch {
+        throw new OpenTofuControllerError("failed_precondition",
+          "Child-module secret material no longer matches this app.",
+          { reason: "module_secret_material_changed" });
+      }
+      const applied = context.appliedModuleInputs;
+      if (!context.protectedDeclarations ||
+        (applied && (applied.nonce !== described.nonce || applied.profileDigest !== described.profileDigest))) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The protected inputs do not match the applied module.",
+          { reason: "module_secret_profile_changed" });
+      }
+      moduleSecretDescriptor = {
+        contract: "takosumi.dispatch-runtime-inputs/v1",
+        variableName: MODULE_SECRET_VARIABLE,
+        providerInstance: "takosumi.module-secrets/v1",
+        names: moduleSecretKeys(context.moduleSecretScope.names),
+        nonce: described.nonce,
+        profileDigest: described.profileDigest,
+      };
+    }
     const wrapperProviderBindings = runtimeInputs?.rootWiring
       ? providerBindingsFromResolved(
           context.resolvedProviderBindings ?? [],
@@ -4654,13 +4970,16 @@ export class RunEngine {
         )
       : context.providerBindings;
     let generatedRoot: DispatchGeneratedRoot | undefined;
-    if (wrapperProviderBindings.length > 0) {
+    if (wrapperProviderBindings.length > 0 || moduleSecretDescriptor) {
       try {
         generatedRoot = generateOpenTofuChildModuleRoot({
           rootProviderRequirements,
           inputs: normalizeVariables(request.variables),
           outputAllowlist: workspaceOutputAllowlist,
           providerBindings: wrapperProviderBindings,
+          ...(context.moduleSecretScope
+            ? { moduleSecretNames: context.moduleSecretScope.names }
+            : {}),
         });
       } catch (error) {
         throw rootgenErrorForController(error);
@@ -4678,8 +4997,23 @@ export class RunEngine {
     }
     return {
       ...(generatedRoot ? { generatedRoot } : {}),
-      ...(runtimeInputs?.descriptor
-        ? { runtimeInputs: [runtimeInputs.descriptor] }
+      ...(moduleSecretDescriptor && context.protectedDeclarations
+        ? { protectedModuleInputs: {
+            nonce: moduleSecretDescriptor.nonce,
+            profileDigest: moduleSecretDescriptor.profileDigest,
+            // Do not retain HCL literals, file text, defaults, labels or values.
+            declarations: context.protectedDeclarations.map(({ name, type, hasDefault, sensitive, ephemeral }) => ({
+              name, type, hasDefault,
+              ...(sensitive !== undefined ? { sensitive } : {}),
+              ...(ephemeral !== undefined ? { ephemeral } : {}),
+            })),
+          } }
+        : {}),
+      ...(runtimeInputs?.descriptor || moduleSecretDescriptor
+        ? { runtimeInputs: [
+            ...(runtimeInputs?.descriptor ? [runtimeInputs.descriptor] : []),
+            ...(moduleSecretDescriptor ? [moduleSecretDescriptor] : []),
+          ] }
         : {}),
       ...(runtimeInputs?.diagnostic
         ? { diagnostics: [runtimeInputs.diagnostic] }
@@ -4720,6 +5054,14 @@ export class RunEngine {
         `install_config_not_found: ${capsule.installConfigId}`,
         { reason: "install_config_not_found" },
       );
+    }
+    // Raw Plan callers lack the selected snapshot's compatibility evidence.
+    // Secret-bearing Capsules use the Capsule Plan path, which pins the exact
+    // module declarations and source before any descriptor is admitted.
+    if (installConfig.moduleSecretNames !== undefined) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "Create a Capsule Plan to verify the selected module's secret declarations.",
+        { reason: "module_secret_declaration_unproven" });
     }
     const compatibilityReport = compatibilityReportId
       ? await this.#store.getCapsuleCompatibilityReport(compatibilityReportId)
@@ -4777,13 +5119,32 @@ export class RunEngine {
     );
   }
 
+  /** Input names only. A missing or unreadable report never blocks teardown. */
+  async #appliedModuleReport(input: {
+    readonly appliedCompatibilityReportId?: string;
+    readonly capsule: Capsule;
+    readonly snapshot: SourceSnapshot;
+    readonly modulePath: string | undefined;
+  }): Promise<CapsuleCompatibilityReport | undefined> {
+    if (!input.appliedCompatibilityReportId) return undefined;
+    const report = await this.#store
+      .getCapsuleCompatibilityReport(input.appliedCompatibilityReportId)
+      .catch(() => undefined);
+    return report?.id === input.appliedCompatibilityReportId &&
+      report.sourceId === input.capsule.sourceId &&
+      report.sourceSnapshotId === input.snapshot.id &&
+      (report.capsuleId === undefined || report.capsuleId === input.capsule.id) &&
+      report.modulePath === normalizeCompatibilityReportModulePath(input.modulePath)
+      ? report
+      : undefined;
+  }
+
   async #sourceModuleFilesForGenericCapsule(
     report: CapsuleCompatibilityReport | undefined,
     sourceSnapshot: SourceSnapshot,
     modulePath: string | undefined,
     options: {
       readonly capsule: Capsule;
-      readonly profile: RunnerProfile;
       readonly skipReady?: boolean;
       readonly readWithoutReport?: boolean;
     },
@@ -4795,7 +5156,7 @@ export class RunEngine {
     if (options.skipReady) return undefined;
     if (!this.#sourcesService) return undefined;
     try {
-      const policy = await this.#policyForCapsule(options.capsule, options.profile);
+      const policy = await this.#policyForCapsule(options.capsule);
       return await this.#sourcesService.readCapsuleSourceFiles(
         sourceSnapshot,
         {
@@ -4859,6 +5220,8 @@ export class RunEngine {
     readonly capsule: Capsule;
     readonly runnerProfile: RunnerProfile;
     readonly context: DeployControlActorContext;
+    readonly appExecutionApproval?: AppExecutionApproval;
+    readonly origin?: RunPlanOrigin;
     readonly planRunId?: string;
     readonly expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority;
     readonly lifecycleActions?: InstallConfig["lifecycleActions"];
@@ -4959,6 +5322,8 @@ export class RunEngine {
             }
           : {}),
         ...(input.planRunId === undefined ? {} : { planRunId: input.planRunId }),
+        ...(input.appExecutionApproval ? { appExecutionApproval: input.appExecutionApproval } : {}),
+        ...(input.origin ? { origin: input.origin } : {}),
         baseStateGeneration: capsule.currentStateGeneration,
         legacySourcelessDestroyRecovery: true,
         genericRootDispatch: {
@@ -5264,6 +5629,15 @@ export class RunEngine {
           "Review the saved repository settings against their exact SourceSnapshot before applying.",
           { reason: "re_adoption_target_changed" },
         );
+      }
+      // A Plan reviewed before the hold existed must not carry the change.
+      const target = config && planRun.sourceSnapshotId
+        ? await this.#store.getSourceSnapshot(planRun.sourceSnapshotId) : undefined;
+      if (config && target) {
+        await assertCapsuleVersionChangeNotHeld(this.#store, this.#capsuleUpdateHold, {
+          capsule: plannedCapsule, installConfig: config,
+          sourceUrl: target.url, targetCommit: target.resolvedCommit,
+        });
       }
     }
     // Preserve the authority validated against this Plan through all later
@@ -6593,7 +6967,19 @@ export class RunEngine {
       // for Apply. No generic initial install may silently rerun extra source
       // build or lifecycle commands after the user has left the setup flow.
       const inputs = await requirePreparedPlanRunInputs(this.#store, plan);
-      return initialInstallApplyInputsAreSideEffectFree(inputs);
+      const scope = plan.initialInstall?.authorizedCreate;
+      if (!await initialInstallInputsMatchReview(
+        inputs, scope ? plan.initialInstall?.ownerAccountId : undefined, scope?.installerMcp,
+      )) return false;
+      if (!scope) return true;
+      // The exact binding set is re-read at Apply as well. The unattended
+      // continuation cannot switch to a different connection after Plan.
+      if (!plan.resolvedProviderBindingsDigest ||
+        plan.requiredProviderRequirements === undefined) return false;
+      const resolved = await this.#resolveRunProviderBindings(plan);
+      return resolved !== undefined && resolved.length > 0 &&
+        resolved.every((binding) => binding.connection.id === scope.connectionId) &&
+        await resolvedProviderBindingsDigest(resolved) === plan.resolvedProviderBindingsDigest;
     } catch {
       // Missing, corrupt, unreadable, or otherwise unprovable preparation
       // leaves this Plan available for manual review and cannot reserve/apply.
@@ -9161,7 +9547,7 @@ export class RunEngine {
       ) => {
         if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
         const job = {
-          planRun: effectiveRunning,
+          planRun: runnerVisiblePlanRun(effectiveRunning),
           runnerProfile: profile,
           variables,
           ...(providerInstallationPolicy
@@ -9799,35 +10185,78 @@ export class RunEngine {
         this.#operatorProviderPolicy,
       );
     }
-    const profile = await this.#store.getRunnerProfile(planRun.runnerProfileId);
-    return await this.#policyForCapsule(capsule, profile);
+    if (capsule.workspaceId !== planRun.workspaceId ||
+      planRun.runnerAssignment?.runnerProfileId !== planRun.runnerProfileId) {
+      return applyOperatorProviderPolicyCeiling(undefined, this.#operatorProviderPolicy);
+    }
+    return await this.#policyForCapsule(capsule, planRun.runnerAssignment, true);
+  }
+
+  async #trustedCustomerComputeForCapsule(
+    capsule: Capsule,
+    runnerProfileId: string,
+    assignment?: PlanRun["runnerAssignment"],
+    workspaceOwnerAccountId?: string,
+  ): Promise<boolean> {
+    const profile = this.#runnerProfilesById.get(runnerProfileId);
+    if (!profile || profile.lifecycle.state !== "active" ||
+      profile.availability.state !== "available") return false;
+    const runner = this.#runnerExecutors.get(profile.executorId);
+    if (!runner?.customerOwnerAccountId || runner.computeProvider !== "customer") return false;
+    if (assignment && (assignment.runnerProfileId !== profile.id ||
+      assignment.executorId !== profile.executorId || assignment.selfManaged !== true ||
+      (assignment.connectionBacked === true) !== Boolean(runner.connectionTarget))) return false;
+    const ownership = await this.#appOwnership?.getOwnership(capsule.id);
+    if (!ownership || ownership.managementState !== "active" ||
+      ownership.ownerAccountId !== runner.customerOwnerAccountId ||
+      ownership.ownerAccountId !== workspaceOwnerAccountId) return false;
+    // Commands may read all provider env/file material delivered to this Run.
+    // Never expose operator or another account's connection to a command-capable
+    // customer image, including a previously persisted legacy binding.
+    const bindings = await this.#store.getProviderBindingSetByCapsule(capsule.id, capsule.environment);
+    if (bindings && (bindings.workspaceId !== capsule.workspaceId ||
+      bindings.capsuleId !== capsule.id || bindings.environment !== capsule.environment)) return false;
+    for (const binding of bindings?.bindings ?? []) {
+      const connection = await this.#store.getConnection(binding.connectionId);
+      if (!connection || connection.status !== "verified" ||
+        connection.scope === "operator" ||
+        (connection.scope === "personal" && connection.ownerAccountId !== ownership.ownerAccountId) ||
+        (connection.scope === "workspace" && connection.workspaceId !== capsule.workspaceId)) return false;
+    }
+    if (runner.connectionTarget) {
+      try { await runner.connectionTarget(profile, capsule.workspaceId); }
+      catch { return false; }
+    }
+    return true;
   }
 
   async #policyForCapsule(
     capsule: Capsule,
-    runnerProfile?: RunnerProfile,
+    assignment?: PlanRun["runnerAssignment"],
+    requireAssignment = false,
   ): Promise<PolicyConfig | undefined> {
     const [workspace, installConfig] = await Promise.all([
       this.#store.getWorkspace(capsule.workspaceId),
       this.#store.getInstallConfig(capsule.installConfigId),
     ]);
-    const baseProfile = runnerProfile
-      ? (this.#runnerProfilesById.get(runnerProfile.id) ?? runnerProfile)
-      : undefined;
-    // Mirror-only installation is decided by explicit TAKOSUMI_PROVIDER_MIRROR_ONLY
-    // or the un-narrowed base RunnerProfile definition, NOT merely because
-    // TAKOSUMI_ALLOWED_PROVIDERS restricts registry providers (e.g. AWS/GCP/GitHub
-    // may be operator-allowed from the registry without being baked into the mirror).
-    return withDefaultProviderSupplyChainPolicy(
-      applyOperatorProviderPolicyCeiling(
-        effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
-        this.#operatorProviderPolicy,
-      ),
+    // Provider identity eligibility and installation source are independent.
+    // A finite RunnerProfile allowlist does not imply that its packages exist
+    // in a filesystem mirror; mirror-only is an explicit operator/install rule.
+    const base = withDefaultProviderSupplyChainPolicy(
+      effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
       {
         providerInstallationRequireMirror:
-          this.#operatorProviderPolicy?.requireMirror === true ||
-          defaultProviderMirrorRequiredForProfile(baseProfile),
+          this.#operatorProviderPolicy?.requireMirror === true,
       },
+    );
+    const runnerProfileId = assignment?.runnerProfileId ??
+      installConfig?.runnerId ?? this.#defaultRunnerProfileId;
+    return policyForTrustedCustomerCompute(
+      base,
+      workspace?.policy,
+      this.#operatorProviderPolicy,
+      installConfig !== undefined && (!requireAssignment || assignment !== undefined) &&
+        await this.#trustedCustomerComputeForCapsule(capsule, runnerProfileId, assignment, workspace?.ownerUserId),
     );
   }
 
@@ -10734,6 +11163,7 @@ export class RunEngine {
       phase: planRun.operation === "destroy" ? "destroy" : "apply",
       planOperation: planRun.operation,
       plannedCapsuleStateVersionId: planRun.capsuleCurrentStateVersionId,
+      now: this.#now(),
     }))) {
       throw new OpenTofuControllerError(
         "failed_precondition",
@@ -11074,7 +11504,7 @@ export class RunEngine {
     const result = await runner.apply(
       {
         applyRun: running,
-        planRun,
+        planRun: runnerVisiblePlanRun(planRun),
         planArtifact,
         runnerProfile: profile,
         ...(providerInstallationPolicy ? { providerInstallationPolicy } : {}),
@@ -12528,9 +12958,9 @@ export class RunEngine {
             runner,
             {
               applyRun: effectiveRunning,
-              planRun,
+              planRun: runnerVisiblePlanRun(planRun),
               planArtifact: planRun.planArtifact!,
-              capsule,
+              capsule: runnerVisibleCapsule(capsule),
               runnerProfile: profile,
               executionEvidenceAuthority,
               executionEvidenceCommit,
@@ -12731,6 +13161,7 @@ export class RunEngine {
         applyRun: completed,
         inputs,
       });
+      await this.#retireModuleSecretsAfterDestroy(planRun, completed);
       await this.#notifyTerminal(completed);
       const patched = committed.capsule;
       let finalized = await this.#tryFinalizeApplyBilling(planRun, completed);
@@ -12978,6 +13409,29 @@ export class RunEngine {
         planRunId: input.planRun.id,
         applyRunId: input.applyRun.id,
         capsuleId: input.planRun.capsuleId,
+        message: errorMessage(error),
+      });
+    }
+  }
+
+  /** A committed destroy is the only authority to remove sealed user inputs. */
+  async #retireModuleSecretsAfterDestroy(planRun: PlanRun, applyRun: ApplyRun): Promise<void> {
+    if (!this.#moduleSecretMaterial || !planRun.capsuleId) return;
+    try {
+      const capsule = await this.#requireCapsule(planRun.capsuleId);
+      if (capsule.status !== "destroyed" || capsule.workspaceId !== planRun.workspaceId ||
+        applyRun.status !== "succeeded" || applyRun.planRunId !== planRun.id) {
+        throw new TypeError("destroy retirement authority is invalid");
+      }
+      await this.#moduleSecretMaterial.retireDestroyed(capsule.id);
+    } catch (error) {
+      // A failed cleanup must not rewrite a successful provider teardown.
+      // The sealed row remains unavailable to normal Run dispatch. Its failed
+      // retirement is visible for an explicit cleanup retry.
+      log.warn("deploy_control.module_secret_retirement_deferred", {
+        planRunId: planRun.id,
+        applyRunId: applyRun.id,
+        capsuleId: planRun.capsuleId,
         message: errorMessage(error),
       });
     }
@@ -13482,6 +13936,11 @@ function scheduledUninstallPlanIdentity(
   const legacy = planRun.createdBy === "system:scheduled-uninstall";
   if (origin?.kind !== "scheduled_uninstall" && !legacy) return undefined;
   const uninstall = capsule.uninstall;
+  const approval = uninstall?.requester?.appExecutionApproval;
+  const expectedPlanId = approval && approval.action === "uninstall"
+    ? appExecutionPlanRunId(approval)
+    : uninstall ? `plan_${uninstall.id.replace(/[^0-9a-zA-Z]/gu, "")}a${uninstall.destroyAttempts ?? 1}`
+      : undefined;
   if (
     planRun.operation !== "destroy" || capsule.status !== "uninstalled" ||
     uninstall === undefined || uninstall.phase === "cancelled" || uninstall.blockedReason !== undefined ||
@@ -13489,7 +13948,10 @@ function scheduledUninstallPlanIdentity(
     (origin?.kind === "scheduled_uninstall" && (
       origin.uninstallId !== uninstall.id ||
       planRun.createdBy !== (ownerAccountId ?? "system:scheduled-uninstall") ||
-      planRun.id !== `plan_${uninstall.id.replace(/[^0-9a-zA-Z]/gu, "")}a${uninstall.destroyAttempts ?? 1}`
+      planRun.id !== expectedPlanId ||
+      (approval && (uninstall.destroyAttempts !== 1 ||
+        stableStringify(planRun.runnerAssignment?.appExecutionApproval ?? null) !==
+          stableStringify(approval)))
     ))
   ) {
     throw new OpenTofuControllerError(
@@ -13702,7 +14164,8 @@ function isEligibleAutomaticPlan(plan: PlanRun): boolean {
   // list cannot establish that approval for a destructive change is unnecessary.
   return plan.autoApplyRequested === true && plan.status === "succeeded" &&
     plan.policy.status === "passed" && plan.operation === "update" && plan.driftCheck !== true && plan.requiresApproval !== true &&
-    Array.isArray(plan.planResourceChanges);
+    Array.isArray(plan.planResourceChanges) && plan.planResourceChanges.every((change) =>
+      !change.moved && !change.unverified && change.actions.length > 0);
 }
 
 export function initialInstallBillingProvesZero(plan: PlanRun): boolean {
@@ -13731,12 +14194,38 @@ export function initialInstallBillingProvesZero(plan: PlanRun): boolean {
 function initialInstallChangesAreKnownSafe(plan: PlanRun): boolean {
   // The Run review treats missing totals as a decision. An empty detail
   // list cannot override incomplete or contradictory aggregate evidence.
-  return plan.summary?.add === 0 && plan.summary.change === 0 && plan.summary.destroy === 0 &&
-    Array.isArray(plan.planResourceChanges) &&
-    plan.planResourceChanges.every((change: PlanResourceChange) =>
-      change?.importing !== true && Array.isArray(change?.actions) &&
-      change.actions.length === 1 && change.actions[0] === "no-op"
-    );
+  const summary = plan.summary;
+  const changes = plan.planResourceChanges;
+  if (!summary || !Array.isArray(changes) ||
+    typeof summary.add !== "number" || typeof summary.change !== "number" ||
+    typeof summary.destroy !== "number" ||
+    !Number.isSafeInteger(summary.add) || !Number.isSafeInteger(summary.change) ||
+    !Number.isSafeInteger(summary.destroy) || summary.change !== 0 ||
+    summary.destroy !== 0 || summary.add < 0) return false;
+  const scope = plan.initialInstall?.authorizedCreate;
+  if (!scope && summary.add !== 0) return false;
+  if (scope && (summary.add < 1 || summary.add > scope.maxAdditions ||
+    plan.sourceCommit !== scope.sourceCommit ||
+    plan.approval !== undefined || plan.runnerAssignment?.appExecutionApproval !== undefined)) return false;
+  const seen = new Set<string>();
+  let additions = 0;
+  for (const change of changes) {
+    if (!change || typeof change.address !== "string" || !change.address ||
+      typeof change.type !== "string" || !change.type ||
+      change.importing !== undefined || change.moved !== undefined ||
+      change.unverified !== undefined ||
+      !Array.isArray(change.actions) || change.actions.length !== 1 ||
+      seen.has(change.address)) return false;
+    seen.add(change.address);
+    if (change.actions[0] === "no-op") continue;
+    if (change.actions[0] !== "create" || !scope ||
+      typeof change.providerSource !== "string" || !change.providerSource ||
+      !scope.allowedResources.some((allowed) =>
+        allowed.providerSource === change.providerSource && allowed.type === change.type
+      )) return false;
+    additions++;
+  }
+  return additions === summary.add;
 }
 
 function isEligibleInitialInstallPlan(plan: PlanRun): boolean {
@@ -13843,6 +14332,7 @@ function sameRollbackRuntimeDeclarations(current: InstallConfig, historical: Ins
     config.interfaceBlueprints ?? [],
     config.requiredInterfaces ?? [],
     config.runtimeBindingMaterialization ?? null,
+    config.moduleSecretNames ?? null,
   ];
   return stableStringify(declarations(current)) === stableStringify(declarations(historical));
 }

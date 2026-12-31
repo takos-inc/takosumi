@@ -2,6 +2,7 @@ import type { Hono as HonoApp } from "hono";
 import { createApiApp } from "./api/mod.ts";
 import type { PublicSessionOpenApiEndpoint } from "./api/openapi.ts";
 import type { RegisterInterfaceRoutesOptions } from "./api/interface_routes.ts";
+import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput, OperatorPreparedInstallReview, OperatorPreparedInstallReviewInput, RunnerRegistrationPort } from "takosumi-contract";
 import type { ActivityEvent } from "takosumi-contract/activity";
 import {
   PRIVATE_RUN_FILE_HTTP_PATH,
@@ -41,14 +42,18 @@ import type { ArtifactReferenceAllocator } from "./adapters/storage/artifact-ref
 import { currentRuntime } from "./shared/runtime/index.ts";
 import { createRoleReadinessProbes } from "./bootstrap/readiness.ts";
 import { mapVaultError } from "./domains/deploy-control/errors.ts";
+import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID } from "./domains/deploy-control/runner_profiles.ts";
+import { RUN_HEARTBEAT_STALE_MS } from "./domains/deploy-control/run_lifecycle.ts";
 import {
   type EnqueueRun,
   OpenTofuControllerError,
   OpenTofuController,
+  type OpenTofuControllerDependencies,
   type DeployControlActorContext,
   type CapsulePlanCreationFence,
   type OpenTofuRunner,
   type OpenTofuRunnerExecutorRegistry,
+  type OpenTofuCapsuleSourceFile,
   type RunDispatchControl,
   type RunExecutionAuthority,
   type ReleaseActivator,
@@ -97,7 +102,8 @@ import {
   resolveTargetConnection,
 } from "./adapters/vault/run_issued_operator_reconciliation.ts";
 import type { FixedOperatorProviderConnectionDeclaration } from "takosumi-contract/credential-recipe-host";
-import type { SecretBoundaryCrypto } from "./adapters/secret-store/memory.ts";
+import { PlaceholderSecretBoundaryCrypto, type SecretBoundaryCrypto } from "./adapters/secret-store/memory.ts";
+import { createModuleSecretMaterial } from "./domains/deploy-control/module_secret_material.ts";
 import { RunGroupsService } from "./domains/run-groups/mod.ts";
 import { ActivityService } from "./domains/activity/mod.ts";
 import {
@@ -156,6 +162,7 @@ import type {
   SourceSnapshot,
 } from "takosumi-contract/sources";
 import type {
+  AppExecutionApproval,
   CapsuleAdoptedSourceRevision,
   CapsuleAppVersion,
   CapsuleCompatibilityReport,
@@ -212,6 +219,7 @@ import type { ControlIdentityAuthorityReader, ControlIdentityReconciliationPort 
 import { IdentityReconciliationService } from "./domains/identity-reconciliation/mod.ts";
 import { InMemoryInterfaceBindingStore } from "./domains/interfaces/stores.ts";
 import { identityReconciliationSharesPrincipalDatabase } from "./domains/identity-reconciliation/storage-identity.ts";
+import type { CapsuleUpdateHold } from "./domains/deploy-control/capsule_update_hold.ts";
 import type { CapsuleModuleVariableMaterializer } from "./domains/deploy-control/module_variable_materializer.ts";
 import {
   createRuntimeSecretFileMaterializer,
@@ -463,6 +471,7 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
    * implicit transport-specific credential implementation.
    */
   readonly sourceCredentialDrivers?: SourceCredentialDriverRegistry;
+  readonly gitHttpsProbe?: import("./adapters/vault/driver_ports.ts").GitHttpsProbe;
   /** Optional host-hardened outbound fetch injected into StaticSecretConnectionVault. */
   readonly vaultFetch?: CredentialDriverFetch;
   /** Optional SQL client used by the durable OpenTofu and Resource APIs. */
@@ -481,6 +490,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly opentofuControlStore?: OpenTofuControlStore;
   /** Private host implementation for deterministic non-secret module values. */
   readonly moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  /** Private host decision on version changes that must wait. */
+  readonly capsuleUpdateHold?: CapsuleUpdateHold;
   /**
    * Optional private override for Capsule-stable runtime secret files. Hosts
    * that supply secretCrypto receive the generic sealed implementation.
@@ -580,6 +591,14 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
    * execution authority.
    */
   readonly opentofuRunnerExecutors?: OpenTofuRunnerExecutorRegistry;
+  /** A host with per-Run execution ownership can hand a leased inspection to
+   * its owner. The owner derives the job from storage, never from HTTP input. */
+  readonly readOwnedCustomerCompatibility?: (input: {
+    readonly runId: string;
+    readonly workspaceId: string;
+    readonly sourceSnapshotId: string;
+    readonly leaseToken: string;
+  }) => Promise<readonly OpenTofuCapsuleSourceFile[]>;
   /**
    * ProviderConnection Vault used to mint run-scoped provider credentials for
    * plan/apply/destroy. Hosts that execute provider-using runs must inject this;
@@ -618,6 +637,28 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly enqueueSourceSync?: EnqueueSourceSync;
   readonly runnerProfiles?: readonly RunnerProfile[];
   readonly defaultRunnerProfileId?: string;
+  /** Host-owned display and payer classification for one exact default executor. */
+  readonly defaultRunnerPresentation?: OpenTofuControllerDependencies["defaultRunnerPresentation"];
+  readonly runnerRegistrations?: RunnerRegistrationPort;
+  readonly customerRunnerApprovalRequired?: (profileId: string) => boolean | Promise<boolean>;
+  /** A Host may return an opaque, current offer before any InstallPlan work is started. */
+  readonly readOperatorInstallExecutionReview?: (input: {
+    readonly accountId: string;
+    readonly workspaceId?: string;
+    readonly runnerProfileId: string;
+    readonly stage?: "source_preparation" | "plan_apply" | "revision" | "app_operation";
+    readonly appOperation?: "create" | "update" | "destroy";
+    readonly runnerPreferenceRevision?: number;
+    readonly installPlanId?: string;
+    readonly capsuleId?: string;
+    readonly planRunId?: string;
+  }) => Promise<OperatorInstallExecutionReview>;
+  /** Host-verified two-session approval; absent hosts cannot offer one-click consent. */
+  readonly readOperatorInitialInstallBudgetReview?: (input: OperatorInitialInstallBudgetReviewInput) => Promise<OperatorInitialInstallBudgetReview>;
+  /** Private, read-only offer for a fixed source that is already prepared. */
+  readonly readOperatorPreparedInstallReview?: (input: OperatorPreparedInstallReviewInput) => Promise<OperatorPreparedInstallReview>;
+  /** Paid host composition may require an explicit saved choice for installation. */
+  readonly requireExplicitInstallRunnerSelection?: boolean;
   /** Host-pinned immutable identities required for new terminal mutations. */
   readonly executionEvidenceAuthority?: Pick<
     RunExecutionAuthority,
@@ -842,14 +883,23 @@ export interface TakosumiOperations {
   ): Promise<readonly { readonly path: string; readonly text: string }[]>;
   resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string; readonly metadataOnly?: true },
   ): Promise<{
     readonly tag: string;
     readonly commit: string;
+    readonly currentTag?: string;
+    readonly newerThanCurrent?: boolean;
   }>;
+  canReadStableSourceTagWithoutRun(): boolean;
+  readonly runnerRegistrations?: RunnerRegistrationPort;
+  readonly customerRunnerApprovalRequired?: (profileId: string) => boolean | Promise<boolean>;
+  readonly readOperatorInstallExecutionReview?: CreateTakosumiServiceOptions["readOperatorInstallExecutionReview"];
+  readonly readOperatorInitialInstallBudgetReview?: CreateTakosumiServiceOptions["readOperatorInitialInstallBudgetReview"];
+  readonly readOperatorPreparedInstallReview?: CreateTakosumiServiceOptions["readOperatorPreparedInstallReview"];
   defaultInstallRunnerAvailable?(accountId: string): boolean;
+  installSourceSyncRunnerAvailable?(profileId: string): Promise<boolean>;
   defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
-  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
+  listRunnerProfiles(accountId?: string, workspaceId?: string, selectedProfileId?: string): Promise<ListRunnerProfilesResponse>;
   createPlanRun(request: CreatePlanRunRequest): Promise<PlanRunResponse>;
   /**
    * Canonical Capsule-driven plan: resolves the Capsule's
@@ -872,11 +922,14 @@ export interface TakosumiOperations {
       /** Trusted system flows only; see `DeployControlActorContext`. */
       readonly actorOwnershipEpoch?: number;
       readonly origin?: RunPlanOrigin;
+      readonly appExecutionApproval?: AppExecutionApproval;
     },
   ): Promise<PlanRunResponse>;
+  resumeKeyedAppPlan?(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse>;
   createInitialCapsuleRetryPlan(
     capsuleId: string,
-    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string },
+    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   validateCapsuleConfigurationProviderBindings(input: {
     readonly capsule: Capsule;
@@ -894,6 +947,7 @@ export interface TakosumiOperations {
       readonly actorOwnershipEpoch?: number;
       readonly idempotencyKey?: string;
       readonly expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority;
+      readonly appExecutionApproval?: AppExecutionApproval;
     },
   ): Promise<PlanRunResponse>;
   /**
@@ -916,6 +970,8 @@ export interface TakosumiOperations {
   getCapsuleAdoptedSourceRevision(
     capsuleId: string,
   ): Promise<CapsuleAdoptedSourceRevision | undefined>;
+  /** Whether the host refuses to update the app to this commit. */
+  isCapsuleUpdateHeld?(capsuleId: string, targetCommit: string): Promise<boolean>;
   readDestroyedCapsuleReinstallSource?(
     capsule: Capsule,
   ): Promise<CapsuleAppVersion["reinstall"]>;
@@ -947,11 +1003,13 @@ export interface TakosumiOperations {
   /** Creates a rollback PLAN run from a StateVersion's Run provenance. */
   createStateVersionRollbackPlan(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   createCurrentStateVersionRollbackPlan(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   /** Unified Run facade (§6.8): read / approve / cancel by run id. */
   getRun(id: string): Promise<Run>;
@@ -1030,6 +1088,11 @@ export interface TakosumiOperations {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<ConnectionResponse>;
+  /** CAS withdrawal tombstone; keeps non-secret metadata for remote retry. */
+  suspendPersonalConnectionForWithdrawal?(
+    connectionId: string,
+    actorAccountId: string,
+  ): Promise<ProviderConnection>;
   /** Re-verifies a ProviderConnection's stored credential with the provider (§30). */
   testConnection(
     connectionId: string,
@@ -1348,8 +1411,17 @@ export async function createTakosumiService(
             : {}),
           ...(options.vaultFetch ? { fetch: options.vaultFetch } : {}),
           sourceCredentialDrivers: options.sourceCredentialDrivers ?? {},
+          ...(options.gitHttpsProbe ? { gitHttpsProbe: options.gitHttpsProbe } : {}),
         })
       : undefined);
+  // The development placeholder can never protect a user's installation inputs.
+  const moduleSecretMaterial = options.secretCrypto &&
+      !(options.secretCrypto instanceof PlaceholderSecretBoundaryCrypto)
+    ? createModuleSecretMaterial({
+        store: sharedOpenTofuStore,
+        crypto: options.secretCrypto,
+      })
+    : undefined;
   const runtimeSecretFileMaterializer =
     options.runtimeSecretFileMaterializer ??
     (options.secretCrypto
@@ -1403,6 +1475,25 @@ export async function createTakosumiService(
     appOwnership: appOwnershipStore,
     store: sharedOpenTofuStore,
     plans: gitInstallPlanStore,
+    scheduledSourceSyncProfileId: (profileId) =>
+      opentofuController.scheduledSourceSyncProfileId(profileId),
+    // A Source report may relax the shared command ceiling only for the
+    // selected, currently registered customer-owned execution target.
+    trustedCustomerCompute: async ({ runnerProfileId, ownerAccountId, workspaceId }) => {
+      const profile = options.runnerProfiles?.find((entry) => entry.id === runnerProfileId);
+      if (!profile || profile.lifecycle.state !== "active" ||
+        profile.availability.state !== "available") return false;
+      const runner = profile.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID
+        ? options.opentofuRunner
+        : options.opentofuRunnerExecutors?.get(profile.executorId);
+      if (!runner || runner.customerOwnerAccountId !== ownerAccountId ||
+        runner.computeProvider !== "customer") return false;
+      if (runner.connectionTarget) {
+        try { await runner.connectionTarget(profile, workspaceId); }
+        catch { return false; }
+      }
+      return true;
+    },
     enqueueSourceSync,
     ...(operatorProviderPolicy ? { operatorProviderPolicy } : {}),
     ...(runQuota ? { runQuota } : {}),
@@ -1413,31 +1504,89 @@ export async function createTakosumiService(
     ...(options.artifactReferenceAllocator
       ? { artifactReferenceAllocator: options.artifactReferenceAllocator }
       : {}),
-    ...(options.opentofuRunner?.readCapsuleSourceFiles
+    ...(options.opentofuRunner?.readCapsuleSourceFiles ||
+      [...(options.opentofuRunnerExecutors?.values() ?? [])].some((runner) => runner.readCapsuleSourceFiles)
       ? {
           readCapsuleSourceFiles: async (snapshot, fileOptions) => {
-            const sourceWorkspaceId = (
-              await sharedOpenTofuStore.getSource(snapshot.sourceId)
-            )?.workspaceId;
-            return options.opentofuRunner!.readCapsuleSourceFiles!({
+            const source = await sharedOpenTofuStore.getSource(snapshot.sourceId);
+            const sourceWorkspaceId = source?.workspaceId;
+            const runId = fileOptions?.runId ?? `source_files_${crypto.randomUUID().replaceAll("-", "")}`;
+            const lease = fileOptions?.runLease;
+            const admitted = lease ? await sharedOpenTofuStore.getCompatibilityCheckRun(runId) : undefined;
+            if (lease && (!admitted || admitted.type !== "compatibility_check" ||
+              admitted.status !== "running" || admitted.id !== lease.runId ||
+              !admitted.runnerProfileId || !admitted.actorAccountId || !admitted.ownerCapsuleId ||
+              !Number.isSafeInteger(admitted.heartbeatAt) ||
+              admitted.sourceId !== snapshot.sourceId || admitted.sourceSnapshotId !== snapshot.id ||
+              admitted.workspaceId !== sourceWorkspaceId || admitted.sourceArchiveRef !== snapshot.archiveRef ||
+              admitted.modulePath !== (fileOptions?.modulePath ?? ".") ||
+              admitted.requireProviderMirror !== (fileOptions?.requireProviderMirror === true) ||
+              JSON.stringify([...new Set(admitted.allowedProviders ?? [])].sort()) !==
+                JSON.stringify([...new Set(fileOptions?.allowedProviders ?? [])].sort()))) {
+              throw new OpenTofuControllerError("failed_precondition", "Compatibility execution identity changed.",
+                { reason: "runner_profile_unavailable" });
+            }
+            if (!lease) {
+              const originRun = await sharedOpenTofuStore.getSourceSyncRun(snapshot.fetchedByRunId);
+              const capsule = source?.ownerCapsuleId
+                ? await sharedOpenTofuStore.getCapsule(source.ownerCapsuleId) : undefined;
+              const currentConfig = capsule
+                ? await sharedOpenTofuStore.getInstallConfig(capsule.installConfigId) : undefined;
+              if (options.requireExplicitInstallRunnerSelection || originRun?.runnerProfileId ||
+                currentConfig?.runnerId) {
+                throw new OpenTofuControllerError("failed_precondition", "Review the execution destination before inspecting source files.",
+                  { reason: "runner_profile_unavailable" });
+              }
+            }
+            const profile = admitted?.runnerProfileId
+              ? await sharedOpenTofuStore.getRunnerProfile(admitted.runnerProfileId) : undefined;
+            if (admitted?.runnerProfileId && (!profile || profile.lifecycle.state !== "active" ||
+              profile.availability.state !== "available")) {
+              throw new OpenTofuControllerError("failed_precondition", "The selected execution destination is unavailable.",
+                { reason: "runner_profile_unavailable" });
+            }
+            const runner = profile?.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID
+              ? options.opentofuRunner
+              : profile ? options.opentofuRunnerExecutors?.get(profile.executorId) : options.opentofuRunner;
+            if (!runner?.readCapsuleSourceFiles) {
+              throw new OpenTofuControllerError("failed_precondition", "The selected Runner cannot inspect the source archive.",
+                { reason: "runner_capability_missing" });
+            }
+            if (lease && admitted && runner.computeProvider === "customer" && options.readOwnedCustomerCompatibility) {
+              return options.readOwnedCustomerCompatibility({
+                runId: admitted.id, workspaceId: admitted.workspaceId,
+                sourceSnapshotId: snapshot.id, leaseToken: lease.leaseToken,
+              });
+            }
+            const deadlineAt = admitted?.startedAt && admitted.heartbeatAt
+              ? Math.min(Date.parse(admitted.startedAt) + 15 * 60_000,
+                admitted.heartbeatAt + RUN_HEARTBEAT_STALE_MS) : undefined;
+            return runner.readCapsuleSourceFiles({
               // Separate compatibility requests may inspect the same immutable
               // snapshot concurrently from different service isolates. The
               // ledger Run id keeps their runner workspaces independent.
-              runId:
-                fileOptions?.runId ??
-                `source_files_${crypto.randomUUID().replaceAll("-", "")}`,
+              runId,
               ...(sourceWorkspaceId ? { workspaceId: sourceWorkspaceId } : {}),
+              ...(admitted?.sourceId ? { sourceId: admitted.sourceId } : {}),
+              ...(admitted?.runnerProfileId ? { runnerProfileId: admitted.runnerProfileId } : {}),
+              ...(profile ? { runnerProfile: profile } : {}),
+              ...(admitted?.actorAccountId ? { actorAccountId: admitted.actorAccountId } : {}),
+              ...(admitted?.ownerCapsuleId ? { ownerCapsuleId: admitted.ownerCapsuleId } : {}),
+              ...(admitted?.ownershipEpoch !== undefined ? { ownershipEpoch: admitted.ownershipEpoch } : {}),
+              ...(admitted?.appManagementEpoch !== undefined ? { appManagementEpoch: admitted.appManagementEpoch } : {}),
+              ...(admitted?.installPlanId ? { installPlanId: admitted.installPlanId } : {}),
+              ...(admitted?.sourceArchiveRef ? { sourceArchiveRef: admitted.sourceArchiveRef } : {}),
               sourceSnapshot: snapshot,
-              ...(fileOptions?.modulePath
-                ? { modulePath: fileOptions.modulePath }
+              ...(admitted?.modulePath ?? fileOptions?.modulePath
+                ? { modulePath: admitted?.modulePath ?? fileOptions?.modulePath }
                 : {}),
-              ...(fileOptions?.requireProviderMirror
+              ...(admitted?.requireProviderMirror ?? fileOptions?.requireProviderMirror
                 ? { requireProviderMirror: true }
                 : {}),
-              ...(fileOptions?.allowedProviders !== undefined
-                ? { allowedProviders: [...fileOptions.allowedProviders] }
+              ...((admitted?.allowedProviders ?? fileOptions?.allowedProviders) !== undefined
+                ? { allowedProviders: [...(admitted?.allowedProviders ?? fileOptions!.allowedProviders!)] }
                 : {}),
-            });
+            }, lease ? { runLease: lease, ...(deadlineAt ? { deadlineAt } : {}) } : undefined);
           },
         }
       : {}),
@@ -1476,6 +1625,7 @@ export async function createTakosumiService(
   let interfaceService: InterfaceService;
   const capsulesService = new CapsulesService({
     store: sharedOpenTofuStore,
+    ...(moduleSecretMaterial ? { moduleSecretMaterial } : {}),
     activity: activityService,
     projects: projectsService,
     capsuleLifecycleAdmission,
@@ -1526,6 +1676,7 @@ export async function createTakosumiService(
     ...(options.artifactReferenceAllocator
       ? { artifactReferenceAllocator: options.artifactReferenceAllocator }
       : {}),
+    ...(options.capsuleUpdateHold ? { capsuleUpdateHold: options.capsuleUpdateHold } : {}),
     ...(options.moduleVariableMaterializer
       ? { moduleVariableMaterializer: options.moduleVariableMaterializer }
       : {}),
@@ -1533,11 +1684,15 @@ export async function createTakosumiService(
       ? { runtimeSecretFileMaterializer }
       : {}),
     ...(runtimeInputMaterializer ? { runtimeInputMaterializer } : {}),
+    ...(moduleSecretMaterial ? { moduleSecretMaterial } : {}),
     ...(options.runnerProfiles
       ? { runnerProfiles: options.runnerProfiles }
       : {}),
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
+      : {}),
+    ...(options.defaultRunnerPresentation
+      ? { defaultRunnerPresentation: options.defaultRunnerPresentation }
       : {}),
     ...(options.executionEvidenceAuthority
       ? { executionEvidenceAuthority: options.executionEvidenceAuthority }
@@ -1814,6 +1969,7 @@ export async function createTakosumiService(
     createTakoformV1DirectLoginServiceFromEnv({
       env: runtimeEnv,
       credentialRecipes,
+      ...(options.vaultFetch ? { fetchImpl: options.vaultFetch } : {}),
     });
   const app = await createApiApp({
     role,
@@ -2039,10 +2195,28 @@ export async function createTakosumiService(
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
-    defaultInstallRunnerAvailable: (accountId) => opentofuController.defaultInstallRunnerAvailable(accountId),
+    canReadStableSourceTagWithoutRun: () =>
+      opentofuController.canReadStableSourceTagWithoutRun(),
+    ...(options.runnerRegistrations ? { runnerRegistrations: options.runnerRegistrations } : {}),
+    ...(options.customerRunnerApprovalRequired
+      ? { customerRunnerApprovalRequired: options.customerRunnerApprovalRequired }
+      : {}),
+    ...(options.readOperatorInstallExecutionReview
+      ? { readOperatorInstallExecutionReview: options.readOperatorInstallExecutionReview }
+      : {}),
+    ...(options.readOperatorInitialInstallBudgetReview
+      ? { readOperatorInitialInstallBudgetReview: options.readOperatorInitialInstallBudgetReview }
+      : {}),
+    ...(options.readOperatorPreparedInstallReview
+      ? { readOperatorPreparedInstallReview: options.readOperatorPreparedInstallReview }
+      : {}),
+    defaultInstallRunnerAvailable: (accountId) =>
+      options.requireExplicitInstallRunnerSelection === true ? false : opentofuController.defaultInstallRunnerAvailable(accountId),
+    installSourceSyncRunnerAvailable: (profileId) => opentofuController.installSourceSyncRunnerAvailable(profileId),
     defaultInstallComputeProvider: (accountId, workspaceId) =>
       opentofuController.defaultInstallComputeProvider(accountId, workspaceId),
-    listRunnerProfiles: (accountId, workspaceId) => opentofuController.listRunnerProfiles(accountId, workspaceId),
+    listRunnerProfiles: (accountId, workspaceId, selectedProfileId) =>
+      opentofuController.listRunnerProfiles(accountId, workspaceId, selectedProfileId),
     createPlanRun: (request) => opentofuController.createPlanRun(request),
     createCapsulePlan: (capsuleId, options) =>
       opentofuController.createCapsulePlan(
@@ -2063,6 +2237,7 @@ export async function createTakosumiService(
         options?.planRunId ||
         options?.expectedCapsulePlanAuthority ||
         options?.expectedWorkspaceManagementAuthority ||
+        options?.appExecutionApproval ||
         options?.origin
           ? {
               ...(options?.compatibilityReportId
@@ -2092,9 +2267,13 @@ export async function createTakosumiService(
                   }
                 : {}),
               ...(options?.origin ? { origin: options.origin } : {}),
+              ...(options?.appExecutionApproval
+                ? { appExecutionApproval: options.appExecutionApproval } : {}),
             }
           : {},
       ),
+    resumeKeyedAppPlan: (planRunId, capsuleId, actor) =>
+      opentofuController.resumeKeyedAppPlan(planRunId, capsuleId, actor),
     createInitialCapsuleRetryPlan: (capsuleId, request) =>
       opentofuController.createInitialCapsuleRetryPlan(capsuleId, request),
     validateCapsuleConfigurationProviderBindings: (input) =>
@@ -2115,6 +2294,7 @@ export async function createTakosumiService(
           ...(options?.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
           ...(options?.runnerProfileId ? { runnerProfileId: options.runnerProfileId } : {}),
           ...(options?.destroyProviderConnectionReplacements !== undefined ? { destroyProviderConnectionReplacements: options.destroyProviderConnectionReplacements } : {}),
+          ...(options?.appExecutionApproval ? { appExecutionApproval: options.appExecutionApproval } : {}),
         },
       ),
     createCapsuleDriftCheck: (capsuleId, options) =>
@@ -2134,6 +2314,8 @@ export async function createTakosumiService(
     getCapsule: (id) => opentofuController.getCapsule(id),
     getCapsuleAdoptedSourceRevision: (capsuleId) =>
       opentofuController.getCapsuleAdoptedSourceRevision(capsuleId),
+    isCapsuleUpdateHeld: (capsuleId, targetCommit) =>
+      opentofuController.isCapsuleUpdateHeld(capsuleId, targetCommit),
     readDestroyedCapsuleReinstallSource: (capsule) =>
       opentofuController.readDestroyedCapsuleReinstallSource(capsule),
     readPendingRepositoryReAdoptionReceipt: (capsule, config) =>
@@ -2203,6 +2385,16 @@ export async function createTakosumiService(
           actorAccountId,
         );
         return { connection };
+      } catch (error) {
+        throw mapVaultError(error);
+      }
+    },
+    suspendPersonalConnectionForWithdrawal: async (connectionId, actorAccountId) => {
+      if (!opentofuConnectionVault?.suspendPersonalConnectionForWithdrawal) {
+        throw new OpenTofuControllerError("not_implemented", "Connection withdrawal is unavailable.");
+      }
+      try {
+        return await opentofuConnectionVault.suspendPersonalConnectionForWithdrawal(connectionId, actorAccountId);
       } catch (error) {
         throw mapVaultError(error);
       }

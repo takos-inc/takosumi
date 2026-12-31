@@ -18,3 +18,18 @@ test("review keeps separate accounts with identical names or suffixes distinguis
   expect(installDestinations(rows)).toEqual(["Staging (conn_A_12345678)", "Staging (conn_B_12345678)"]);
   expect(new Set(installDestinations(rows.map((row) => ({ ...row, displayName: row.connectionId })))).size).toBe(2);
 });
+
+test("the selection and review labels show only the supplied redacted Host origins", () => {
+  const provider = "custom.example/acme/host";
+  const old = { provider, connectionId: "old", displayName: "Takoserver Rehearsal",
+    hostOrigin: "https://rehearsal.example.test" };
+  const current = { provider, connectionId: "current", displayName: "Takoserver",
+    hostOrigin: "https://api-staging.example.test" };
+  expect(installDestinations([old, current])).toEqual([
+    "Takoserver Rehearsal · https://rehearsal.example.test",
+    "Takoserver · https://api-staging.example.test",
+  ]);
+  expect(installConnectionLabel(provider, current.connectionId, current.displayName, current.hostOrigin))
+    .toBe("Takoserver · https://api-staging.example.test");
+  expect(installDestinations([{ ...current, hostOrigin: undefined }])).toEqual(["Takoserver"]);
+});

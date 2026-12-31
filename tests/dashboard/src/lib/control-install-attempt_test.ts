@@ -15,6 +15,7 @@ import {
   resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
 import { readInstallRunnerSettings } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
+import { attemptCreateRequest } from "../../../../dashboard/src/views/new/install-attempt.ts";
 
 const ID = "gip_0123456789abcdef";
 const originalFetch = globalThis.fetch;
@@ -59,6 +60,34 @@ test("starting sends the value-free attempt body with the caller's key", async (
     key: "key_one",
     body: { mode: "attempt", source: { url: "https://github.com/example/office.git" } },
   }]);
+});
+
+test("one explicit installer MCP choice reaches POST and prepared PATCH without broadening other requests", async () => {
+  const calls = record();
+  const candidate = { url: "https://github.com/takos-inc/takos-storage", ref: "a".repeat(40),
+    sourcePath: ".", modulePath: "deploy/takoform-edge-v2", runnerProfileId: "paid" };
+  const review = { runnerProfileId: "paid", runnerPreferenceRevision: 2, payer: "operator" as const,
+    priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 as const,
+    createWhenReady: true as const, completeInBackground: true as const,
+    acknowledged: true as const };
+  await createGitInstallAttempt(undefined, attemptCreateRequest({ ...candidate,
+    executionReview: { ...review, allowInstallerMcp: true } }), "with-consent");
+  await createGitInstallAttempt(undefined, attemptCreateRequest({ ...candidate,
+    executionReview: review }), "without-consent");
+  await answerGitInstallAttempt(ID, { generation: 2, continue: true, installWhenReady: true,
+    preparedCreateReviewId: `pcr_${"a".repeat(64)}`, allowInstallerMcp: true });
+  await answerGitInstallAttempt(ID, { generation: 2, continue: true, installWhenReady: true,
+    preparedCreateReviewId: `pcr_${"b".repeat(64)}` });
+  expect(calls.filter(({ method }) => method === "POST").map(({ body }) => body)).toEqual([
+    expect.objectContaining({ executionReview: { ...review, allowInstallerMcp: true } }),
+    expect.objectContaining({ executionReview: review }),
+  ]);
+  expect(calls.filter(({ method }) => method === "PATCH").map(({ body }) => body)).toEqual([
+    { generation: 2, continue: true, installWhenReady: true,
+      preparedCreateReviewId: `pcr_${"a".repeat(64)}`, allowInstallerMcp: true },
+    { generation: 2, continue: true, installWhenReady: true,
+      preparedCreateReviewId: `pcr_${"b".repeat(64)}` },
+  ]);
 });
 
 test.each([
@@ -265,16 +294,65 @@ test("none of the attempt routes approves or applies", async () => {
   expect(calls.some(({ url }) => /\/(approve|apply)$/u.test(url))).toBe(false);
 });
 
-test("Runner choices use the install collection and never accept URLs, malformed IDs or internal profile objects", async () => {
+test("Runner choices use only the settings route and never accept URLs, malformed IDs or internal profile objects", async () => {
   const calls = record(() => ({ installPlans: [], runnerConnectionNames: { "team-1": "Tokyo", missing: "Other" }, runnerProfileIds: [
     "team-1", "https://example.org", "team-1", "other.local_2", "a".repeat(129), "", null, { id: "not-a-string" },
   ] }));
   expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "team-1", connectionName: "Tokyo" }, { id: "other.local_2" }]);
   expect(calls.map(({ method, url }) => [method, url])).toEqual([
-    ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans?open=1&runnerProfiles=1"],
+    ["GET", "/api/v1/install-plans/runner-preference"],
   ]);
   record(() => ({ installPlans: [] }));
   expect((await readInstallRunnerSettings(undefined)).profiles).toEqual([]);
+});
+
+test("the install page asks for the current choice without sending a profile or caching a quote", async () => {
+  const calls = record(() => ({ runnerPreference: { revision: 1, runnerProfileId: "choice" },
+    runnerProfileIds: ["choice"], runnerConnectionNames: { choice: "Cloud" } }));
+  for (const _ of [1, 2]) {
+    const settings = await readInstallRunnerSettings(undefined, {}, "current");
+    expect(settings.profiles.map(profile => profile.id)).toEqual(["choice"]);
+  }
+  expect(calls.map(call => call.url)).toEqual([
+    "/api/v1/install-plans/runner-preference?selection=current",
+    "/api/v1/install-plans/runner-preference?selection=current",
+  ]);
+});
+
+test("account settings accept only the selected, revision-bound customer registration", async () => {
+  const registration = { runnerProfileId: "cloud", runnerPreferenceRevision: 7,
+    registrationId: "registration_1", registrationRevision: 3, connectionId: "connection_1",
+    connectionRevision: `sha256:${"a".repeat(64)}` };
+  const response = { runnerProfileIds: ["cloud"], runnerConnectionNames: { cloud: "My cloud" },
+    customerApprovalRequiredProfileIds: ["cloud"], runnerPreference: { revision: 7, runnerProfileId: "cloud" },
+    customerExecutionRegistration: registration };
+  const calls = record(() => response);
+  expect((await readInstallRunnerSettings(undefined, {}, "current")).customerExecutionRegistration).toEqual(registration);
+  expect(calls.map(call => call.url)).toEqual(["/api/v1/install-plans/runner-preference?selection=current"]);
+  record(() => ({ ...response, customerExecutionRegistration: null }));
+  expect((await readInstallRunnerSettings(undefined, {}, "current")).customerExecutionRegistration).toBeNull();
+  record(() => ({ ...response, customerExecutionRegistration: undefined }));
+  expect((await readInstallRunnerSettings(undefined, {}, "current")).customerExecutionRegistration).toBeUndefined();
+  for (const bad of [
+    { ...registration, runnerPreferenceRevision: 6 },
+    { ...registration, runnerProfileId: "other" },
+    { ...registration, connectionRevision: "not-a-digest" },
+    { ...registration, registrationRevision: 0 },
+    { ...registration, acceptedCustomerComputeCost: true },
+  ]) {
+    record(() => ({ ...response, customerExecutionRegistration: bad }));
+    await expect(readInstallRunnerSettings(undefined, {}, "current")).rejects.toThrow("Invalid Runner registration");
+  }
+});
+
+test("collapsed account settings never guess a legacy Workspace or enumerate memberships", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = (async input => {
+    calls.push(String(input));
+    return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+  }) as typeof fetch;
+  await expect(readInstallRunnerSettings(undefined, {}, "account-summary")).rejects.toThrow();
+  expect(calls).toEqual(["/api/v1/install-plans/runner-preference?selection=current"]);
 });
 
 test("legacy Runner discovery reads only the selected Workspace and never creates one", async () => {
@@ -282,16 +360,31 @@ test("legacy Runner discovery reads only the selected Workspace and never create
   const calls: string[] = [];
   globalThis.fetch = (async (input, init) => {
     calls.push(`${init?.method ?? "GET"} ${input}`);
-    if (String(input).startsWith("/api/v1/apps")) {
+    if (String(input) === "/api/v1/install-plans/runner-preference") {
       return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
     }
     return Response.json({ installPlans: [], runnerProfileIds: ["workspace-runner"] });
   }) as typeof fetch;
   expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "workspace-runner" }]);
   expect(calls).toEqual([
-    "GET /api/v1/apps?projection=home",
-    "GET /api/v1/workspaces/ws_one/install-plans?open=1&runnerProfiles=1",
+    "GET /api/v1/install-plans/runner-preference",
+    "GET /api/v1/workspaces/ws_one/install-plans/runner-preference",
   ]);
+});
+
+test.each([
+  [401, "unauthorized"],
+  [403, "forbidden"],
+  [404, "not_found"],
+] as const)("Runner settings %i never fall back to another Workspace", async (status, code) => {
+  resetAppOwnershipCache();
+  const calls: string[] = [];
+  globalThis.fetch = (async (input) => {
+    calls.push(String(input));
+    return Response.json({ error: { code } }, { status });
+  }) as typeof fetch;
+  await expect(readInstallRunnerSettings("ws_one")).rejects.toThrow();
+  expect(calls).toEqual(["/api/v1/install-plans/runner-preference"]);
 });
 
 test("Runner settings save only the chosen ID with the observed revision and check the response", async () => {
@@ -310,4 +403,16 @@ test("Runner settings save only the chosen ID with the observed revision and che
 test("malformed synchronized preferences never become a browser-only selection", async () => {
   record(() => ({ runnerPreference: { runnerProfileId: "team", revision: -1 } }));
   await expect(readInstallRunnerSettings(undefined)).rejects.toThrow("Invalid Runner preference");
+});
+
+test("only eligible operator reviews carry an opaque current price ID", async () => {
+  record(() => ({ installPlans: [], runnerProfileIds: ["paid", "mine"],
+    operatorRunnerProfileIds: ["paid"], runnerConnectionNames: { mine: "My cloud" },
+    runnerPreference: { revision: 5, runnerProfileId: "paid" },
+    runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "review-5" },
+      mine: { status: "ready", priceReviewId: "not-an-operator" },
+      malformed: { status: "ready", priceReviewId: "" } } }));
+  const settings = await readInstallRunnerSettings(undefined);
+  expect(settings.executionReviews).toEqual({ paid: { status: "ready", priceReviewId: "review-5" } });
+  expect(settings.profiles.find((item) => item.id === "mine")?.operatorCompute).toBeUndefined();
 });

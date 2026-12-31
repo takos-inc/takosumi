@@ -290,6 +290,20 @@ test("app detail accepts capsule authority without a legacy workspace", async ()
   expect(await getCapsuleConfigurationContext("a")).toEqual({ capsule, authorityGuard: "guard" });
 });
 
+test("app detail keeps trusted execution admission hints outside the persisted Capsule", async () => {
+  const capsule = { id: "a", name: "app", slug: "app", installConfigId: "ic",
+    environment: "production", currentStateGeneration: 0, status: "active",
+    createdAt: "2026-10-28T00:00:00Z", updatedAt: "2026-10-28T00:00:00Z" };
+  stub(() => Response.json({ capsule, installConfigReAdoption: { authorityGuard: "guard" },
+    customerApprovalRequired: false, operatorApprovalRequired: true }));
+  expect(await getCapsuleConfigurationContext("a")).toMatchObject({ capsule: {
+    ...capsule, customerApprovalRequired: false, operatorApprovalRequired: true,
+  } });
+  stub(() => Response.json({ capsule, installConfigReAdoption: { authorityGuard: "guard" },
+    operatorApprovalRequired: "maybe" }));
+  expect(getCapsuleConfigurationContext("a")).rejects.toMatchObject({ code: "invalid_capsule_authority_response" });
+});
+
 test("a semantic404 from install does not create a legacy attempt", async () => {
   stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : Response.json({ error: { code: "source_not_found", message: "Repository unavailable" } }, { status: 404 }));
   await expect(createGitInstallAttempt("old", { mode: "attempt", source: { url: "https://example.test/app.git" } }, "key")).rejects.toMatchObject({ code: "source_not_found" });

@@ -1,16 +1,20 @@
 import { lookup } from "node:dns/promises";
 import { randomUUID } from "node:crypto";
-import { isIPv4 } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import { isPrivateIP } from "../../../contract/reference/ip-classification.ts";
 import { localDockerCommand } from "./docker-connection-runner.ts";
 import type { DockerCommand } from "./docker-isolated-task.ts";
 
-/** One operator-selected HTTPS destination. Never derived from a module. */
-export type RunnerEgress = Readonly<{ hostname: string; gatewayImage: string }>;
+/** Finite operator-selected HTTPS destinations. Never derived from a module. */
+export type RunnerEgress =
+  | Readonly<{ hostname: string; hostnames?: never; gatewayImage: string }>
+  | Readonly<{ hostnames: readonly string[]; hostname?: never; gatewayImage: string }>;
 const id = /^[0-9a-f]{64}$/;
 const label = "takosumi.runner.egress";
 const host = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const blockedLabels = new Set(["internal","local","localhost","lan","home","arpa","onion","invalid","test","metadata","svc","cluster"]);
+const maxHosts = 12;
 const isolated = "com.docker.network.bridge.gateway_mode_ipv4";
 
 export function initializeEgress(db: DatabaseSync) {
@@ -22,13 +26,29 @@ export function initializeEgress(db: DatabaseSync) {
 
 function refuse(): never { throw Error("Runner egress unavailable"); }
 
-export interface RunnerNetwork { readonly inside: string; readonly address: string; readonly hostname: string }
+/** Closed host set; a redirect or Provider declaration cannot add a destination. */
+export function runnerEgressHostnames(policy: RunnerEgress): readonly string[] {
+  if (!policy || !/^sha256:[a-f0-9]{64}$/.test(policy.gatewayImage)) refuse();
+  const keys = Object.keys(policy).sort().join();
+  if (keys !== "gatewayImage,hostname" && keys !== "gatewayImage,hostnames") refuse();
+  const names = policy.hostname !== undefined ? [policy.hostname] : policy.hostnames;
+  if (!Array.isArray(names) || names.length < 1 || names.length > maxHosts ||
+      names.some(name => typeof name !== "string" || !host.test(name) ||
+        name.split(".").some(label => blockedLabels.has(label))) ||
+      new Set(names).size !== names.length) refuse();
+  return Object.freeze([...names].sort());
+}
+
+export interface RunnerNetwork { readonly inside: string; readonly address: string; readonly hostname: string;
+  readonly hostnames?: readonly string[] }
 const networks = new WeakMap<RunnerNetwork,string>();
 export function runnerNetworkArgs(network: RunnerNetwork | undefined, invocation: string) {
   if (network === undefined) return ["--network", "none"];
   if (networks.get(network) !== invocation) refuse();
   networks.delete(network);
-  return ["--network", network.inside, "--dns", "127.0.0.1", "--add-host", network.hostname+":"+network.address];
+  const names = network.hostnames ?? [network.hostname];
+  return ["--network", network.inside, "--dns", "127.0.0.1",
+    ...names.flatMap(name => ["--add-host", name+":"+network.address])];
 }
 
 export async function openRunnerEgress(
@@ -36,13 +56,18 @@ export async function openRunnerEgress(
   command: DockerCommand = localDockerCommand,
   resolve = async (hostname: string) => (await lookup(hostname, { all: true })).map(row => row.address),
 ) {
-  const { hostname, gatewayImage } = policy;
+  const { gatewayImage } = policy;
+  const hostnames = runnerEgressHostnames(policy);
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 900_000 ||
-      !host.test(hostname) || !/^sha256:[a-f0-9]{64}$/.test(gatewayImage) ||
       !/^sha256:[a-f0-9]{64}$/.test(invocation)) refuse();
-  const addresses = await resolve(hostname);
-  const upstream = addresses.find(isIPv4);
-  if (!upstream || addresses.some(isPrivateIP)) refuse();
+  // Resolve every approved name before creating a Docker object or reserving
+  // the task. The gateway uses only these pinned public IPv4 answers.
+  const upstreams = await Promise.all(hostnames.map(async hostname => {
+    const addresses = await resolve(hostname);
+    const upstream = addresses.find(isIPv4);
+    if (!upstream || addresses.some(address => isIP(address) === 0 || isPrivateIP(address))) refuse();
+    return upstream;
+  }));
   const owner = randomUUID();
   db.prepare("insert into runner_egress(invocation,owner,gateway_image) values(?,?,?)")
     .run(invocation, owner, gatewayImage);
@@ -58,22 +83,32 @@ export async function openRunnerEgress(
     "--opt",isolated+"=isolated","--label",mark,"tks-in-"+owner]);
   const outside = await create("outside", ["network","create","--driver","bridge",
     "--opt","com.docker.network.bridge.enable_icc=false","--label",mark,"tks-out-"+owner]);
-  // TLS stays end-to-end. HAProxy only inspects the ClientHello and has no
-  // dynamic backend, resolver, HTTP proxy, admin interface or certificate.
-  const config = `global
+  // TLS stays end-to-end. HAProxy only inspects SNI and routes to DNS answers
+  // pinned before allocation. No dynamic resolver, HTTP proxy or certificate.
+  const header = `global
   maxconn 32
   nbthread 1
 defaults
   mode tcp
   timeout connect 10s
   timeout client 120s
-  timeout server 120s
+  timeout server 120s`;
+  const config = hostnames.length === 1 ? `${header}
 listen approved
   bind 0.0.0.0:443
   tcp-request inspect-delay 5s
-  tcp-request content accept if { req.ssl_hello_type 1 } { req.ssl_sni -i ${hostname} }
+  tcp-request content accept if { req.ssl_hello_type 1 } { req.ssl_sni -i ${hostnames[0]} }
   tcp-request content reject
-  server endpoint ${upstream}:443`;
+  server endpoint ${upstreams[0]}:443` : `${header}
+frontend approved
+  bind 0.0.0.0:443
+  tcp-request inspect-delay 5s
+  tcp-request content accept if { req.ssl_hello_type 1 } { req.ssl_sni -i ${hostnames.join(" ")} }
+  tcp-request content reject
+${hostnames.map((name,index) => `  use_backend approved_${index} if { req.ssl_sni -i ${name} }`).join("\n")}
+${hostnames.map((_name,index) => `backend approved_${index}
+  mode tcp
+  server endpoint ${upstreams[index]}:443`).join("\n")}`;
   // Bound the network lifetime independently of the host process. A lost
   // result may retain the offline guest until its State is reconciled.
   const gateway = await create("gateway", ["container","create","--pull=never","--name","tks-gw-"+owner,
@@ -92,7 +127,7 @@ listen approved
   const state = await command(["container","inspect","--format",
     '{{.Image}}|{{.State.Status}}|{{index .Config.Labels "takosumi.runner.egress"}}',gateway]);
   if (state !== gatewayImage+"|running|"+owner) refuse();
-  const network = Object.freeze({ inside, address, hostname });
+  const network = Object.freeze({ inside, address, hostname: hostnames[0]!, hostnames });
   networks.set(network, invocation);
   return network;
 }

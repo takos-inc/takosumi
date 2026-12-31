@@ -1,6 +1,10 @@
 import { test, expect } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import { runnerTaskHandler, reconcileRunnerTasks } from "../../../../deploy/node-postgres/src/runner-task-host.ts";
+import { createRunnerTaskApprovalStore } from "../../../../deploy/node-postgres/src/runner-task-approvals.ts";
+import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
+import type { ConnectionRunnerInvocation } from "../../../../core/domains/deploy-control/connection_runner.ts";
+import { createHash } from "node:crypto";
 
 const imageDigest = "sha256:" + "a".repeat(64);
 const profileId = "oci-" + "b".repeat(64);
@@ -228,5 +232,182 @@ test("an expired caller leaves a pinned identity for retirement without starting
     expect(started).toBeFalse();
     expect(database.prepare("select container,state from runner_tasks").get()).toMatchObject({container:containerId,state:"starting"});
     expect(await reconcileRunnerTasks(database, async () => false, async () => "")).toEqual({removed:1,pending:0});
+  } finally { database.close(); }
+});
+
+test("private Docker host approves exact source and compatibility task identities", async () => {
+  for (const phase of ["source_sync", "compatibility_check"] as const) {
+    const database = new DatabaseSync(":memory:");
+    try {
+      const runId = phase === "source_sync" ? "ssr_source" : "ccr_compat";
+      const archiveRef = `apps/cap_1/sources/src_1/snapshots/${runId}/source.tar.zst`;
+      const archiveBody = "synthetic compatibility archive";
+      const archiveDigest = "sha256:"+createHash("sha256").update(archiveBody).digest("hex");
+      const common = { profileId, imageDigest, runId, planRunId: runId, phase,
+        capsuleId: "cap_1", connectionId: "conn_1", connectionRevision: "sha256:"+"2".repeat(64),
+        executorId: "docker", ownerAccountId: "owner", requestedBy: "owner", workspaceId: "workspace" };
+      const invocation: ConnectionRunnerInvocation = phase === "source_sync"
+        ? { ...common, sourceId: "src_1", sourceUrl: "https://example.test/repo.git",
+          sourceRef: "main", sourcePath: ".", sourceArchiveRef: archiveRef }
+        : { ...common, sourceId: "src_1", sourceSnapshotId: "snap_1",
+          sourceArchiveRef: archiveRef, sourceArchiveDigest: archiveDigest,
+          modulePath: ".", requireProviderMirror: true, allowedProviders: ["registry.terraform.io/hashicorp/random"],
+          installPlanId: "gip_1" };
+      const approval = { executionApproved: true, spendingApproved: true,
+        approvalId: `approved-${phase}`, expiresAt: Date.now()+60_000 };
+      const approvals = createRunnerTaskApprovalStore(database);
+      approvals.enroll(profileId, imageDigest);
+      if (phase === "source_sync") {
+        await expect(approvals.approve({ invocation: { ...invocation, sourceUrl: "" }, approval }))
+          .rejects.toThrow();
+        await expect(approvals.approve({ invocation: { ...invocation, unapproved: "x" } as ConnectionRunnerInvocation,
+          approval })).rejects.toThrow("closed phase schema");
+      } else {
+        await expect(approvals.approve({ invocation: { ...invocation, sourceArchiveDigest: "other" }, approval }))
+          .rejects.toThrow();
+        await expect(approvals.approve({ invocation: { ...invocation, requireProviderMirror: undefined }, approval }))
+          .rejects.toThrow();
+      }
+      const summary = await approvals.approve({ invocation, approval });
+      const key = (await stableJsonDigest(invocation)).slice(7);
+      expect(summary.invocationDigest).toBe("sha256:"+key);
+      const events: string[] = [];
+      let loseReply = false;
+      const handle = runnerTaskHandler({ database, profileId, imageDigest, capacity: 1,
+        enrolled: async () => approvals.isEnrolled(profileId, imageDigest),
+        lookupApproval: hash => approvals.lookupApproval(hash, { profileId, imageDigest }),
+      }, async (_image, _digest, _command, record) => {
+        record!(containerId);
+        return { imageDigest, containerId, async retire() { events.push("retire"); },
+          async fetch(req) {
+            events.push(new URL(req.url).pathname);
+            if (loseReply && req.method === "POST") throw Error("lost source reply");
+            return Response.json({ok:true});
+          } };
+      });
+      const send = (action: string, value?: unknown, method = "POST") =>
+        handle(new Request(`https://runner.invalid/v1/tasks/${key}/${action}`, {
+          method, ...(method === "GET" ? {} : { headers: { "content-type": "application/json" },
+            body: method === "PUT" ? String(value) : JSON.stringify(value) }),
+        }));
+      const ticket = { profileId, imageDigest, runId, planRunId: runId, phase,
+        expiresAt: approval.expiresAt, approvalDigest: await stableJsonDigest(approval.approvalId) };
+      expect((await send("open", ticket)).status).toBe(201);
+      expect((await send("relay/runs/other", {})).status).toBe(409);
+      const request = phase === "source_sync"
+        ? { action: "source_sync", runId, source: { url: invocation.sourceUrl,
+            ref: invocation.sourceRef, path: invocation.sourcePath }, archiveRef }
+        : { sourceArchive: { ref: archiveRef, digest: invocation.sourceArchiveDigest },
+            source: { modulePath: "." }, allowedProviders: invocation.allowedProviders };
+      const envelope = { kind: "takosumi.opentofu-run@v1", runId,
+        action: phase === "source_sync" ? phase : "compatibility_check_mirror_only", request };
+      if (phase === "compatibility_check") {
+        expect((await send(`relay/runs/${runId}/source-archive/restore`, "tampered", "PUT")).status).toBe(400);
+        expect((await send(`relay/runs/${runId}/source-archive/restore`, archiveBody, "PUT")).status).toBe(200);
+      }
+      expect((await send(`relay/runs/${runId}`, { ...envelope, action: "apply" })).status).toBe(400);
+      if (phase === "source_sync") {
+        for (const bad of [
+          { ...request, source: { ...request.source, url: "https://other.test/repo.git" } },
+          { ...request, archiveRef: "apps/other/source.tar.zst" },
+          { ...request, reuseSnapshot: { id: "snap_other", resolvedCommit: "a".repeat(40),
+            archiveRef: "apps/other/snapshots/snap_other/source.tar.zst",
+            archiveDigest: "sha256:"+"3".repeat(64), archiveSizeBytes: 1 } },
+        ]) expect((await send(`relay/runs/${runId}`, { ...envelope, request: bad })).status).toBe(400);
+      } else {
+        for (const bad of [
+          { ...request, sourceArchive: { ...request.sourceArchive, digest: "sha256:"+"4".repeat(64) } },
+          { ...request, source: { modulePath: "other" } },
+          { ...request, allowedProviders: ["registry.terraform.io/other/cloud"] },
+        ]) expect((await send(`relay/runs/${runId}`, { ...envelope, request: bad })).status).toBe(400);
+        expect((await send(`relay/runs/${runId}`, { ...envelope, action: "compatibility_check" })).status).toBe(400);
+      }
+      expect((await send(`relay/runs/${runId}`, envelope)).status).toBe(200);
+      if (phase === "source_sync") {
+        expect((await send(`relay/runs/${runId}/artifacts/source-archive`, undefined, "GET")).status).toBe(200);
+      }
+      expect((await send("retire")).status).toBe(204);
+      expect((await send("open", ticket)).status).toBe(403);
+      expect(events).toContain(`/runs/${runId}`);
+      const unknownRunId = `${runId}_unknown`;
+      const unknownInvocation = { ...invocation, runId: unknownRunId, planRunId: unknownRunId };
+      const unknownApproval = { ...approval, approvalId: `approved-${phase}-unknown` };
+      await approvals.approve({ invocation: unknownInvocation, approval: unknownApproval });
+      const unknownKey = (await stableJsonDigest(unknownInvocation)).slice(7);
+      const unknownTicket = { ...ticket, runId: unknownRunId, planRunId: unknownRunId,
+        approvalDigest: await stableJsonDigest(unknownApproval.approvalId) };
+      const sendUnknown = (action: string, value?: unknown) => handle(new Request(
+        `https://runner.invalid/v1/tasks/${unknownKey}/${action}`, { method: "POST",
+          headers: { "content-type": "application/json" }, body: JSON.stringify(value) }));
+      expect((await sendUnknown("open", unknownTicket)).status).toBe(201);
+      loseReply = true;
+      await expect(sendUnknown(`relay/runs/${unknownRunId}`, { ...envelope, runId: unknownRunId,
+        request: phase === "source_sync" ? { ...request, runId: unknownRunId } : request }))
+        .rejects.toThrow("lost source reply");
+      if (phase === "source_sync") expect((await sendUnknown("retire")).status).toBe(204);
+      else {
+        const docker = async (args: string[]) => args[1] === "inspect"
+          ? [containerId, "/takosumi-task-"+unknownKey, imageDigest,
+              "sha256:"+unknownKey, "running"].join("|") : containerId;
+        expect(await reconcileRunnerTasks(database, async () => { throw Error("read-only task needed mutation finality"); }, docker))
+          .toEqual({ removed:1, pending:0 });
+      }
+      expect((await sendUnknown("open", unknownTicket)).status).toBe(403);
+    } finally { database.close(); }
+  }
+});
+
+test("delegated mTLS owner approval is opt-in, exact-target and replay fenced", async () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    const approvals = createRunnerTaskApprovalStore(database);
+    approvals.enroll(profileId, imageDigest);
+    const target = { connectionId: "conn_owner", connectionRevision: "sha256:"+"2".repeat(64),
+      ownerAccountId: "owner", workspaceId: "workspace", executorId: "docker" };
+    const invocation: ConnectionRunnerInvocation = { ...target, profileId, imageDigest,
+      runId: "plan_delegated", planRunId: "plan_delegated", phase: "plan",
+      capsuleId: "cap_owner", requestedBy: "owner" };
+    const approval = { executionApproved: true, spendingApproved: true,
+      approvalId: "customer-approved-once", expiresAt: Date.now()+60_000 };
+    const hash = (await stableJsonDigest(invocation)).slice(7);
+    const policy = { database, profileId, imageDigest, capacity: 1,
+      enrolled: async () => approvals.isEnrolled(profileId,imageDigest),
+      lookupApproval: (digest: string) => approvals.lookupApproval(digest,{profileId,imageDigest}),
+      delegatedApproval: { target, approve: (input: { invocation: ConnectionRunnerInvocation; approval: typeof approval }) => approvals.approve(input) } };
+    const handle = runnerTaskHandler(policy, async (_image,_digest,_command,record) => {
+      record!(containerId);
+      return { imageDigest, containerId, async retire() {}, async fetch() { return Response.json({ok:true}); } };
+    });
+    const send = (path: string, body: object, fn = handle) => fn(new Request(
+      `https://runner.invalid/v1/tasks/${hash}/${path}`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const nonce = crypto.randomUUID();
+    const body = { nonce, invocation, approval };
+    const manual = runnerTaskHandler({ database, profileId, imageDigest, capacity: 1,
+      enrolled: policy.enrolled, lookupApproval: policy.lookupApproval });
+    expect((await send("approve",body,manual)).status).toBe(403);
+    expect((await send("approve",{ ...body, invocation: { ...invocation, connectionId: "other" } })).status).toBe(403);
+    expect((await send("approve",{ ...body, invocation: { ...invocation, connectionRevision: "sha256:"+"3".repeat(64) } })).status).toBe(403);
+    expect((await send("approve",{ ...body, invocation: { ...invocation, requestedBy: "other" } })).status).toBe(403);
+    expect((await send("approve",body)).status).toBe(201);
+    expect((await send("approve",body)).status).toBe(200);
+    expect((await send("approve",{ ...body, approval: { ...approval, approvalId: "other" } })).status).toBe(409);
+    expect((await send("approval",{nonce})).status).toBe(200);
+    const ticket = { profileId,imageDigest,runId:invocation.runId,planRunId:invocation.planRunId,
+      phase:"plan",expiresAt:approval.expiresAt,approvalDigest:await stableJsonDigest(approval.approvalId) };
+    expect((await send("open",ticket)).status).toBe(201);
+    expect((await send("approve",body)).status).toBe(200);
+    expect((await send("retire",{})).status).toBe(204);
+    expect((await send("approve",body)).status).toBe(409);
+    const pending = { ...invocation,runId:"plan_pending",planRunId:"plan_pending" };
+    const pendingDigest = await stableJsonDigest(pending);
+    await approvals.approve({ invocation:pending, approval:{ ...approval,
+      approvalId:"pending-approval" } });
+    expect(await approvals.lookupApproval(pendingDigest,{profileId,imageDigest})).toBeDefined();
+    approvals.withdraw(profileId);
+    expect((await send("approval",{nonce})).status).toBe(403);
+    approvals.enroll(profileId,imageDigest);
+    expect(await approvals.lookupApproval(pendingDigest,{profileId,imageDigest})).toBeUndefined();
+    expect(approvals.inspect(pendingDigest)?.status).toBe("revoked");
   } finally { database.close(); }
 });

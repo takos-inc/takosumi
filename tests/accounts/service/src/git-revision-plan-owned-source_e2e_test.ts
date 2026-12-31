@@ -4,7 +4,7 @@ import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/ac
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
-import { createTakosumiService } from "../../../../core/bootstrap.ts";
+import { createTakosumiService, type TakosumiOperations } from "../../../../core/bootstrap.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
 import { D1AppOwnershipStore } from "../../../../core/domains/app-ownership/store.ts";
 import {
@@ -12,7 +12,7 @@ import {
   type OpenTofuControlStore,
 } from "../../../../core/domains/deploy-control/store.ts";
 import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control/store_sql.ts";
-import type { OpenTofuRunner } from "../../../../core/domains/deploy-control/mod.ts";
+import type { EnqueueRun, OpenTofuRunner } from "../../../../core/domains/deploy-control/mod.ts";
 import { D1GitInstallPlanStore } from "../../../../core/domains/install-plans/d1_store.ts";
 import { InMemoryGitInstallPlanStore } from "../../../../core/domains/install-plans/store.ts";
 import { createD1InterfaceStores } from "../../../../core/domains/interfaces/d1_stores.ts";
@@ -49,15 +49,16 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 
-async function compose(backend: Backend, runner: OpenTofuRunner): Promise<{
+async function compose(backend: Backend, runner: OpenTofuRunner, enqueueRun?: EnqueueRun): Promise<{
   readonly deployStore: OpenTofuControlStore;
-  readonly operations: ControlPlaneOperations;
+  readonly operations: TakosumiOperations;
 }> {
   const common = {
     authorizeInterfaceBearer: () => undefined,
     role: "takosumi-api" as const,
     runtimeEnv: { TAKOSUMI_DEV_MODE: "1" },
     opentofuRunner: runner,
+    ...(enqueueRun ? { enqueueRun } : {}),
     executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
   };
@@ -105,6 +106,7 @@ async function ownedAppFixture(
     readonly sourceText?: string;
     readonly initialApplyFails?: boolean;
     readonly deferInitialApply?: boolean;
+    readonly retryDeliveries?: string[];
   } = {},
 ) {
   const branchHeads = new Map<string, string>([["main", MAIN_HEAD]]);
@@ -181,7 +183,14 @@ async function ownedAppFixture(
         };
     },
   };
-  const { deployStore, operations } = await compose(kind, runner);
+  const attempts = options.retryDeliveries;
+  const { deployStore, operations } = await compose(kind, runner, attempts ? async (dispatch) => {
+    if (dispatch.action === "plan" && planJobs.length >= 1) {
+      attempts.push(dispatch.runId);
+      if (attempts.length === 1) return; // Commit succeeded but no consumer received the first delivery.
+    }
+    await operations.dispatchQueuedRun(dispatch);
+  } : undefined);
   const appOwnership = operations.appOwnership;
   const appAccess = operations.appAccess;
   if (!appOwnership || !appAccess) throw new Error("owned-app fixture requires the canonical ownership and access ports");
@@ -349,6 +358,13 @@ test("[memory] Review again after an initial persisted Apply failure reviews the
   });
   expect(originalPlan).toMatchObject({ baseStateGeneration: 0, appliedApplyRunId: failed.id });
   expect(failedLedger!.outputId).toBeUndefined();
+  const reviewed = await fixture.route("POST",
+    `/api/v1/state-versions/${partial!.id}/rollback-plan-if-current-review`,
+    undefined, `install-retry:${failed.id}`);
+  expect(reviewed.status).toBe(200);
+  expect(reviewed.headers.get("cache-control")).toContain("no-store");
+  expect(await reviewed.json()).toHaveProperty("executionReview");
+  expect(fixture.planJobs).toHaveLength(1);
   const sourceBefore = await fixture.deployStore.getSource(fixture.sourceId);
   const bindingsBefore = await fixture.deployStore.getProviderBindingSetByCapsule(fixture.capsuleId, "production");
   expect(bindingsBefore).toBeDefined();
@@ -458,6 +474,74 @@ test("[memory] Review again after an initial persisted Apply failure reviews the
 });
 
 for (const kind of BACKENDS) {
+  test(`[${kind}] a lost paid retry response reuses the exact reviewed work without a new quote`, async () => {
+    const retryDeliveries = kind === "d1" ? [] as string[] : undefined;
+    const fixture = await ownedAppFixture(kind, PINNED, { deferInitialApply: true, retryDeliveries });
+    const capsule = (await fixture.deployStore.getCapsule(fixture.capsuleId))!;
+    const body = { compatibilityReportId: capsule.compatibilityReportId };
+    const url = new URL(`https://app.takosumi.test/api/v1/capsules/${capsule.id}/retry-initial-plan`);
+    let quotes = 0;
+    const operations: ControlPlaneOperations = {
+      ...fixture.operations,
+      listRunnerProfiles: async (...args) => {
+        const catalog = await fixture.operations.listRunnerProfiles(...args);
+        return { ...catalog, operatorRunnerProfileIds: ["opentofu-default"] };
+      },
+      readOperatorInstallExecutionReview: async () => {
+        quotes++;
+        return { status: "ready", priceReviewId: "prep_" + "a".repeat(64) };
+      },
+    };
+    async function retry(reviewId?: string, requestBody = body, sessionId = SESSION) {
+      const response = await handleControlRoute({
+        request: new Request(url, {
+          method: "POST",
+          headers: {
+            cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}`,
+            "content-type": "application/json",
+            "idempotency-key": "install-retry:lost-reply",
+            ...(reviewId ? { "X-Takosumi-Execution-Approval": "confirm:" + reviewId } : {}),
+          },
+          body: JSON.stringify(requestBody),
+        }),
+        url, store: fixture.accountStore, operations,
+      });
+      if (!response) throw new Error("missing retry response");
+      return { status: response.status, body: await response.json() };
+    }
+    const quote = await retry();
+    expect(quote).toMatchObject({ status: 409, body: { error: { code: "app_execution_review_required" } } });
+    const reviewId = quote.body.error.details.executionReview.reviewId;
+    const accepted = await retry(reviewId);
+    expect(accepted.status).toEqual(201);
+    const id = accepted.body.run.id;
+    expect(id).toMatch(/^plan_[a-f0-9]{64}$/u);
+    expect(JSON.stringify(accepted.body)).not.toContain(reviewId);
+    const saved = await fixture.deployStore.getPlanRun(id);
+    expect(saved?.runnerAssignment?.appExecutionApproval).toMatchObject({
+      action: "retry-initial", reviewId, idempotentPlanRunId: id,
+    });
+    if (retryDeliveries) {
+      expect(saved?.status).toBe("queued");
+      expect(retryDeliveries).toEqual([id]);
+      expect(fixture.planJobs).toHaveLength(1);
+      expect((await retry(undefined, { compatibilityReportId: "caprep_other" })).status).toBe(409);
+      expect(retryDeliveries).toEqual([id]);
+    }
+    const quoteCount = quotes;
+    expect(quoteCount).toBeGreaterThan(0);
+    for (const replay of [await retry(), await retry(reviewId)]) {
+      expect(replay).toMatchObject({ status: 201, body: { run: { id } } });
+      expect(JSON.stringify(replay.body)).not.toContain(reviewId);
+    }
+    expect((await retry(undefined, { compatibilityReportId: "caprep_other" })).status).toBe(409);
+    expect((await retry(undefined, body, "expired")).status).toBe(401);
+    expect(quotes).toBe(quoteCount);
+    if (retryDeliveries) expect(retryDeliveries).toEqual([id, id]);
+    expect(fixture.planJobs).toHaveLength(2);
+    expect(fixture.applyJobs).toHaveLength(0);
+  });
+
   test(`[${kind}] resending an initial retry after losing its response recovers the saved Plan`, async () => {
     const fixture = await ownedAppFixture(kind, PINNED, { deferInitialApply: true });
     const capsule = (await fixture.deployStore.getCapsule(fixture.capsuleId))!;

@@ -1,9 +1,10 @@
 import { installDisplayName } from "./install-names.ts";
-import { normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
+import { installConfigSourceCoordinateMatches, normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
 import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
 import { capsuleInstallConfigReAdoptionAuthoritySnapshot, readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import { matchesCurrentRevision, revisionTargetIdentity } from "./install-config-re-adoption-context.ts";
-import { sameGitName } from "./revision-plans.ts";
+import { sameGitName } from "./git-source-identity.ts";
+import { evaluateSourceUrl } from "../../../../core/domains/sources/url-policy.ts";
 import type { AppAccess, AppRole } from "takosumi-contract/app-access";
 /**
  * Per-app reads for the installed-app page (TASK-0115):
@@ -47,12 +48,17 @@ import {
   CAPSULE_RUN_LIST_DEFAULT_LIMIT,
   CAPSULE_RUN_LIST_MAX_LIMIT,
   RUN_TYPES,
+  assertRunExecutionEvidence,
+  runApplyRequiresRecovery,
+  runRequiresStateCheck,
   type ListRunsResponse,
   type Run,
   type RunType,
 } from "takosumi-contract/runs";
 import {
   hasCredentialQueryParams,
+  installedReleaseRef,
+  isCanonicalRepositoryDirectoryPath,
   isValidInterfaceName,
   parseInterfaceClients,
   parseInterfaceDisplay,
@@ -81,6 +87,8 @@ import {
   CAPSULE_APP_LIFECYCLE_RUN_TYPES,
   capsuleIsApplied,
   deriveCapsuleAppStatus,
+  endedCurrentStateRetryPlanHint,
+  isDefinitiveReadOnlyRunnerRejectedPlan,
   isDismissibleReadOnlyPlanFailure,
   liveCapsuleUninstall,
   reviewablePlan,
@@ -163,7 +171,7 @@ export async function handleCapsuleApp(
   if (typeof ctx.operations.listCapsuleRunsPage !== "function") {
     return controlPlaneUnavailable();
   }
-  const app = { ...(await readCapsuleAppView(ctx, capsule, Date.now(), owner)), viewerRole };
+  const app = { ...(await readCapsuleAppView(ctx, capsule, Date.now(), owner, viewerRole)), viewerRole };
   return json({ app } satisfies CapsuleAppResponse, 200, {
     "cache-control": "no-store",
   });
@@ -259,14 +267,34 @@ export async function readCapsuleAppSummaries(
   return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, false);
 }
 
-/** Home launcher facts omit management link, connection and uninstall inventory reads. */
+/** The Store shows state before a separate authorized launcher read. Never
+ * return a screen or action derived without that read. */
+export async function readInstalledAppStates(
+  ctx: ControlDispatchContext,
+  capsules: readonly Capsule[],
+  now: number,
+  configs: ReadonlyMap<string, InstallConfig>,
+) {
+  const inventory = appReadInventory(ctx.operations, "workspace");
+  const rows = await Promise.all(capsules.map(async (capsule) => {
+    const value = configs.get(capsule.installConfigId);
+    if (!value) return undefined;
+    const { view } = await readAppOverview(ctx, capsule, now, Promise.resolve({ value, failed: false }),
+      inventory, { projection: "installed" });
+    return [capsule.id, view.state] as const;
+  }));
+  return new Map(rows.filter((row) => row !== undefined));
+}
+
+/** Home skips management inventory. Only a draft needs the discard safety check. */
 export async function readCapsuleAppHomeSummaries(
   ctx: ControlDispatchContext,
   capsules: readonly Capsule[],
   now: number,
   preloadedConfigs?: ReadonlyMap<string, InstallConfig>,
+  ownerCapsuleIds?: ReadonlySet<string>,
 ) {
-  return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, true);
+  return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, true, ownerCapsuleIds);
 }
 
 async function readCapsuleAppSummaryPage(
@@ -275,6 +303,7 @@ async function readCapsuleAppSummaryPage(
   now: number,
   preloadedConfigs: ReadonlyMap<string, InstallConfig> | undefined,
   homeProjection: boolean,
+  ownerCapsuleIds?: ReadonlySet<string>,
 ) {
   const configs = ctx.operations.capsules;
   const inventory = appReadInventory(ctx.operations, "workspace");
@@ -292,7 +321,7 @@ async function readCapsuleAppSummaryPage(
     const config = batch
       ? batch.then((result) => ({ value: result.value?.get(capsule.installConfigId), failed: result.failed || !result.value?.has(capsule.installConfigId) }))
       : optional(() => configs.getInstallConfig(capsule.installConfigId));
-    const { view } = await readAppOverview(ctx, capsule, now, config, inventory, { homeProjection });
+    const { view } = await readAppOverview(ctx, capsule, now, config, inventory, homeProjection ? { projection: "home" } : undefined);
     return {
       capsuleId: view.capsuleId,
       name: view.name,
@@ -302,6 +331,21 @@ async function readCapsuleAppSummaryPage(
       state: view.state,
       primaryAction: view.primaryAction,
       screens: view.screens,
+      ...(view.state === "needs_attention" && view.primaryAction === "none" &&
+        view.problems.find((problem) => problem.severity === "error")?.code === "oidc_issuer_mismatch"
+        ? { signInIssue: "issuer_changed" as const }
+        : {}),
+      ...(homeProjection && ownerCapsuleIds?.has(capsule.id) && view.applied &&
+        view.state === "needs_attention" && view.primaryAction === "fix_connection" &&
+        view.problems.some((problem) => problem.severity === "error" && (
+          problem.code === "uninstall_failed" || problem.code === "uninstall_blocked" ||
+          (problem.code === "run_failed" &&
+            (problem.runType === "destroy_plan" || problem.runType === "destroy_apply") &&
+            view.latestRun?.status === "failed" && view.latestRun.type === problem.runType &&
+            view.latestRun.id === problem.runId)
+        ))
+        ? { removalIssue: "incomplete" as const }
+        : {}),
       ...(view.incomplete ? { incomplete: view.incomplete } : {}),
     };
   }));
@@ -323,6 +367,19 @@ async function getInstallConfigsByIdsChunked(
     for (const row of chunk) map.set(row.id, row);
   }
   return map;
+}
+
+function validIssuerSetting(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2_048 ||
+    value !== value.trim() || /[\u0000-\u0020\u007f]/u.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return value.startsWith("https://") && url.protocol === "https:" &&
+      url.username === "" && url.password === "" &&
+      url.search === "" && url.hash === "";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -374,6 +431,7 @@ export async function readCapsuleAppView(
   capsule: Capsule,
   now: number,
   owner?: AppAccess,
+  viewerRole?: AppRole | null,
 ): Promise<CapsuleAppView> {
   const { operations } = ctx;
   const config = optional(() => operations.capsules.getInstallConfig(capsule.installConfigId));
@@ -397,10 +455,20 @@ export async function readCapsuleAppView(
     problems.some((problem) => problem.code === "connection_unavailable") ||
     latestRun?.type === "destroy_plan" || latestRun?.type === "destroy_apply"
   );
+  // Credentials needed to sign in or deploy do not affect a public Git
+  // read. Leave the app problem and all mutation checks in place.
+  const releaseReadable = overview.view.state === "installed" ||
+    (overview.view.state === "needs_attention" && problems.length > 0 && problems.every(
+      (problem) => problem.code === "oidc_issuer_mismatch" || problem.code === "connection_unavailable",
+    ));
   const readInstallConfigPort = () => ctx.operations.capsules;
   const [version, displays, destroyIds] = await Promise.all([
     readVersion(operations, capsule, {
       source: source.value, adopted: adopted.value, installConfig: installConfig.value,
+      allowPublicStableLookup: applied && (capsule.status === "active" || capsule.status === "stale") &&
+        releaseReadable && !overview.view.progress.revisionPreparing &&
+        !overview.view.progress.run && !overview.view.progress.review &&
+        operations.canReadStableSourceTagWithoutRun?.() === true,
       onIncomplete: () => incomplete.add("version"),
     }),
     optional(async () => new Map(await Promise.all([...overview.linkedApps.values()].map(async (app) =>
@@ -413,19 +481,129 @@ export async function readCapsuleAppView(
   ]);
   if (source.failed || adopted.failed) incomplete.add("version");
   if (displays.failed) incomplete.add("links");
+  const failedDestroy = latestRun?.type === "destroy_apply" && latestRun.status === "failed" &&
+    latestRun.errorCode === "runtime_safety_mismatch" &&
+    problems.some((problem) => (problem.code === "run_failed" || problem.code === "uninstall_failed") &&
+      problem.runId === latestRun.id && problem.runType === "destroy_apply" &&
+      problem.errorCode === "runtime_safety_mismatch") &&
+    problems.every((problem) => problem.code === "connection_unavailable" ||
+      problem.code === "oidc_issuer_mismatch" ||
+      ((problem.code === "run_failed" || problem.code === "uninstall_failed") &&
+        problem.runId === latestRun.id && problem.runType === "destroy_apply" &&
+        problem.errorCode === "runtime_safety_mismatch"));
+  const candidateDestroy = viewerRole === "owner" && owner?.ownerAccountId === ctx.session.subject &&
+    ctx.session.credential === "session" && applied && capsule.status === "error" &&
+    overview.view.state === "needs_attention" && failedDestroy &&
+    !["scheduled", "destroying"].includes(capsule.uninstall?.phase ?? "") &&
+    !overview.view.progress.run && !overview.view.progress.review &&
+    !overview.view.progress.revisionPreparing && !overview.view.progress.installPlanId &&
+    !overview.view.progress.revisionPlanId
+    ? latestRun?.id : undefined;
+  const detach = candidateDestroy && operations.capsules.canDetachUndispatchedDestroy
+    ? await optional(() => operations.capsules.canDetachUndispatchedDestroy!(capsule, candidateDestroy))
+    : undefined;
+  const undispatchedDestroyRunId = detach?.value === true ? candidateDestroy : undefined;
+  // A checkout directory can contain many modules. Only the owner of a
+  // screenless app needs the configured subdirectory to identify it.
+  const configuredModulePath = viewerRole === "owner" && applied &&
+      overview.view.state === "installed" && overview.view.primaryAction === "view_resources" &&
+      overview.view.screens.length === 0 && !incomplete.has("screens") && !incomplete.has("version") &&
+      !version.savedReAdoption
+    ? ownerModulePath(capsule, source.value, installConfig.value, version.current)
+    : undefined;
+  // Only the authorized owner detail read receives a login destination.
+  const signInRecovery = viewerRole === "owner" && ctx.appSignInIssuer && capsule.status !== "destroyed"
+    ? await readAppSignInRecovery(ctx, capsule, installConfig.value,
+      capsule.status === "active" || capsule.status === "stale" ? overview.signIn : undefined)
+    : undefined;
   const enrich = (link: CapsuleAppLink): CapsuleAppLink => ({
     ...link,
     ...(link.otherApp ? { otherApp: displays.value?.get(link.otherApp.capsuleId) ?? link.otherApp } : {}),
   });
   return {
     ...overview.view,
+    ...(viewerRole === "owner" && applied && capsule.status !== "destroyed" &&
+        installConfig.value?.id === capsule.installConfigId &&
+        installConfig.value.workspaceId === capsule.workspaceId &&
+        installConfig.value.moduleSecretNames?.length
+      ? { hasModuleSecrets: true as const }
+      : {}),
+    ...(signInRecovery ? { signInRecovery } : {}),
+    ...(configuredModulePath ? { configuredModulePath } : {}),
     links: { uses: overview.view.links.uses.map(enrich), usedBy: overview.view.links.usedBy.map(enrich) },
     version,
-    ...(destroyIds
-      ? { uninstall: { ...uninstall, ...(destroyIds.value ?? { recoveryConnectionIds: [] }) } }
-      : {}),
+    uninstall: {
+      ...uninstall,
+      ...(destroyIds ? destroyIds.value ?? { recoveryConnectionIds: [] } : {}),
+      ...(undispatchedDestroyRunId ? { undispatchedDestroyRunId } : {}),
+    },
     ...(incomplete.size ? { incomplete: [...incomplete].sort() } : {}),
   };
+}
+
+function ownerModulePath(
+  capsule: Capsule, source: Source | undefined, config: InstallConfig | undefined,
+  current: CapsuleAppVersion["current"],
+): string | undefined {
+  if (!current || !source || !config || source.id !== capsule.sourceId ||
+    source.workspaceId !== capsule.workspaceId || config.id !== capsule.installConfigId ||
+    config.workspaceId !== capsule.workspaceId || !isCanonicalRepositoryDirectoryPath(current.path)) return;
+  if (config.sourceSelector &&
+    !installConfigSourceCoordinateMatches(config.sourceSelector, { url: source.url, path: current.path })) return;
+  const modulePath = config.modulePath ?? ".";
+  if (!isCanonicalRepositoryDirectoryPath(modulePath)) return;
+  const folder = [current.path, modulePath].filter(part => part !== ".").join("/");
+  return isCanonicalRepositoryDirectoryPath(folder) && !/[\u0000-\u001f\u007f?#\u202a-\u202e\u2066-\u2069]/u.test(folder)
+    ? folder : undefined;
+}
+
+async function readAppSignInRecovery(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+  config: InstallConfig | undefined,
+  inspected?: ManagedSignInCheck,
+): Promise<CapsuleAppView["signInRecovery"]> {
+  const issuer = ctx.appSignInIssuer;
+  if (!issuer || !config) return undefined;
+  const result = inspected ?? await appSignInMismatch(ctx, capsule, config, true);
+  if (!result.declared || result.value === false) return undefined;
+  // A first install that stopped partway has not registered sign-in yet. Its
+  // own card already offers to continue, so nothing is wrong with sign-in.
+  if (!result.failed && result.value === undefined && capsule.status === "error" &&
+    capsule.currentStateGeneration <= 1 && !capsule.currentOutputId) return undefined;
+  // Missing or unreadable registration is unverified, never evidence of drift.
+  if (result.value !== true) return { status: "unverified" };
+  const currentLoginOrigin = validIssuerSetting(issuer) ? new URL(issuer).origin : undefined;
+  return { status: "mismatch", ...(currentLoginOrigin ? { currentLoginOrigin } : {}) };
+}
+
+type ManagedSignInCheck = Optional<boolean> & { readonly declared?: true };
+
+/** Compare managed sign-in only after access was authorized. The registration
+ * stays inside Accounts. An unreadable registration is never a migration cue. */
+async function appSignInMismatch(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+  config: InstallConfig | undefined,
+  includeNotReady = false,
+): Promise<ManagedSignInCheck> {
+  const issuer = ctx.appSignInIssuer;
+  const declarations = config?.installExperience?.projections;
+  if (!issuer || !config || capsule.status === "destroyed" ||
+    (!includeNotReady && capsule.status !== "active" && capsule.status !== "stale") ||
+    (!config.runtimeBindingMaterialization?.oidcClient &&
+      !declarations?.some((declaration) => declaration.kind === "oidc_client"))) {
+    return { failed: false };
+  }
+  if (!validIssuerSetting(issuer)) return { failed: true, declared: true };
+  const result = await optional(async () => {
+    const registration = await ctx.store.findOidcClientForCapsule(capsule.id);
+    if (!registration) return undefined;
+    if (registration.capsuleId !== capsule.id || registration.namespacePath !== "identity.oidc" ||
+      !validIssuerSetting(registration.issuerUrl)) throw new Error("Invalid app sign-in registration");
+    return registration.issuerUrl !== issuer;
+  });
+  return { ...result, declared: true };
 }
 
 /** Required state facts are shared by Home and the app page; optional failures stay explicit. */
@@ -435,9 +613,10 @@ async function readAppOverview(
   now: number,
   config: Promise<Optional<InstallConfig>>,
   inventory: AppReadInventory,
-  options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean; readonly homeProjection?: boolean },
+  options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean; readonly projection?: "home" | "installed" },
 ): Promise<{
   view: Omit<CapsuleAppView, "version">;
+  signIn: ManagedSignInCheck;
   linkedApps: ReadonlyMap<string, Capsule>;
   destroyIds?: Optional<
     Awaited<
@@ -455,7 +634,7 @@ async function readAppOverview(
 
   // Facts that decide the state are required: a failed read fails the request
   // instead of answering with a state the control plane did not establish.
-  const [latestRun, coordinator, rawConnectionIssues, admission, untouchedDraft] = destroyed
+  const [recordedRun, coordinator, rawConnectionIssues, admission, untouchedDraft] = destroyed
     ? [undefined, undefined, [], { schedule: false, cancel: false }, false] as const
     : await Promise.all([
         readLatestLifecycleRun(operations, capsule),
@@ -475,11 +654,14 @@ async function readAppOverview(
           },
         ),
         readConnectionIssues(operations, capsule, inventory, now),
-        options?.homeProjection ? Promise.resolve({ schedule: false, cancel: false }) : readUninstallAdmission(operations, capsule, applied),
+        options?.projection && applied
+          ? Promise.resolve<UninstallAdmission>({ schedule: false, cancel: false })
+          : readUninstallAdmission(operations, capsule, applied),
         !applied && capsule.status === "pending"
           ? isUntouchedUnappliedDraft(operations, capsule)
           : Promise.resolve(false),
       ]);
+  const latestRun = await withoutSettledSafetyRefusal(operations, capsule, recordedRun);
   const readDestroyIds = operations.listCapsuleAppliedDestroyConnectionIds;
   const destroyIds = rawConnectionIssues.length > 0 && applied && !destroyed && readDestroyIds
     ? await optional(() => readDestroyIds.call(operations, capsule, options?.owner))
@@ -495,9 +677,12 @@ async function readAppOverview(
   const preparation = coordinatorPreparation(coordinator, ctx.session.subject, now);
   const revisionPreparing = preparation.preparing;
 
-  const [installConfig, screens, screenFailure, dismissedPlan, driftDetected] = await Promise.all([
+  const [installConfig, signIn, screens, screenFailure, dismissedPlan, driftDetected] = await Promise.all([
     config,
-    managed &&
+    managed && ctx.appSignInIssuer
+      ? config.then(({ value }) => appSignInMismatch(ctx, capsule, value))
+      : Promise.resolve<Optional<boolean>>({ failed: false }),
+    managed && options?.projection !== "installed" &&
       (capsule.status === "active" || capsule.status === "stale")
       ? optional(() => readScreens(ctx, capsule))
       : Promise.resolve<Optional<readonly CapsuleAppScreen[]>>({
@@ -523,16 +708,24 @@ async function readAppOverview(
           failed: false,
         }),
   ]);
-  const revisionHint = options?.homeProjection
+  const revisionHint = options?.projection
     ? { value: undefined, failed: false }
     : await optional(() => readFailedRevisionPlanHint(ctx, capsule, latestRun));
   if (revisionHint.failed) incomplete.add("version");
+  // A cancelled recovery Plan can still refer to a failed Apply. This affects
+  // Store state even though the inventory never includes the review itself.
+  const currentStateFailedApply = options?.projection !== "home" && latestRun &&
+    endedCurrentStateRetryPlanHint(capsule, latestRun)
+    ? await optional(() => readCurrentStateFailedApply(operations, capsule, latestRun))
+    : { value: undefined, failed: false };
+  if (currentStateFailedApply.failed) incomplete.add("version");
   if (installConfig.failed) incomplete.add("display");
   if (screens.failed) incomplete.add("screens");
   if (screenFailure.failed || screenFailure.value?.complete === false) {
     incomplete.add("screen_problems");
   }
-  const links = options?.homeProjection
+  if (signIn.failed) incomplete.add("identity");
+  const links = options?.projection
     ? installConfig.value
       ? await optional(() => readAppLinks(ctx, capsule, installConfig.value?.requiredInterfaces ?? [], { homeProjection: true }))
       : { failed: true } as const
@@ -548,7 +741,8 @@ async function readAppOverview(
   // presenting it as an owner review that would hide uninstall recovery.
   const finalizerPlan = capsule.status === "uninstalled" && latestRun?.type === "destroy_plan" &&
     latestRun.id === capsule.uninstall?.destroyPlanRunId;
-  const review = finalizerPlan ? undefined : reviewablePlan(latestRun, applied);
+  const unappliedRuntime = !applied && "unappliedRuntime" in admission ? admission.unappliedRuntime : undefined;
+  const review = finalizerPlan || unappliedRuntime ? undefined : reviewablePlan(latestRun, applied);
   const guard = latestRun?.applyExpected;
   const changedReviewBase = review?.type === "plan" && guard?.planId === review.id &&
     guard.capsuleId === capsule.id && guard.currentStateVersionId !== undefined &&
@@ -568,11 +762,21 @@ async function readAppOverview(
       const pending = await readPendingRepositoryReAdoptionReceipt(operations, capsule, configForReview);
       return pending !== undefined && pending.sourceSnapshotId !== planRun.sourceSnapshotId;
     })).value === true);
+  const currentStateReview = !supersededReview && review?.type === "plan" &&
+    latestRun?.origin?.kind === "rollback" && capsule.currentStateVersionId &&
+    latestRun.origin.stateVersionId === capsule.currentStateVersionId &&
+    latestRun.baseStateGeneration === capsule.currentStateGeneration &&
+    guard?.planId === review.id && guard.capsuleId === capsule.id &&
+    guard.currentStateVersionId === capsule.currentStateVersionId;
   const derived = deriveCapsuleAppStatus({
     capsule,
+    ...(currentStateReview ? { currentStateReviewRunId: review.id } : {}),
+    ...(unappliedRuntime ? { unappliedRuntime } : {}),
     ...(latestRun && !supersededReview ? { latestRun } : {}),
+    ...(currentStateFailedApply.value ? { currentStateFailedApply: currentStateFailedApply.value } : {}),
     revisionPreparing,
     connectionIssues,
+    ...(signIn.value ? { oidcIssuerMismatch: true } : {}),
     ...(links.failed ? {} : {
       interfaceLinks: linkView.uses,
       interfaceLinkRequests: linkView.usedBy.filter((link) => link.state === "pending_approval" && link.canApprove === true),
@@ -591,7 +795,12 @@ async function readAppOverview(
     : undefined;
   const display = installConfig.value?.store;
   const iconUrl = safeImageUrl(display?.iconUrl);
-  const displayName = installDisplayName(capsule.name, installConfig.value);
+  const displayName = installDisplayName(
+    capsule.name,
+    installConfig.value,
+    undefined,
+    screenList.map((screen) => screen.title),
+  );
 
   const view: Omit<CapsuleAppView, "version"> = {
     kind: CAPSULE_APP_VIEW_KIND,
@@ -622,6 +831,7 @@ async function readAppOverview(
     ...(latestRun ? { latestRun: { ...runSummary(latestRun), ...(revisionHint.value ? { revisionPlanId: revisionHint.value } : {}) } } : {}),
     uninstall: uninstallTerms(operations, capsule, {
       applied,
+      requiresStateCheck: !!unappliedRuntime || runRequiresStateCheck(latestRun) || derived.problems.some(runRequiresStateCheck),
       admission,
       usedBy: linkView.usedBy,
       ...(latestRun ? { latestRun } : {}),
@@ -631,6 +841,7 @@ async function readAppOverview(
   };
   return {
     view,
+    signIn,
     linkedApps: links.value?.apps ?? new Map(),
     ...(destroyIds ? { destroyIds } : {}),
   };
@@ -928,10 +1139,25 @@ async function readDriftDetected(
   return { runId: driftRun.id, summary: { add, change, destroy } };
 }
 
+/** A safety refusal sent nothing itself; it reports doubt left by an earlier
+ * Run. Once that doubt is settled as safe, it is an ordinary failure that the
+ * owner can retry. An unavailable or unsafe reading keeps the stop. */
+async function withoutSettledSafetyRefusal<R extends CapsuleAppLatestRun>(
+  operations: ControlPlaneOperations, capsule: Capsule, run: R | undefined,
+): Promise<R | undefined> {
+  if (run?.status !== "failed" || run.errorCode !== "runtime_safety_mismatch" ||
+    (capsule.status !== "active" && capsule.status !== "stale") ||
+    !operations.capsules.runtimeSafetyConfirmed) return run;
+  const safe = await optional(() => operations.capsules.runtimeSafetyConfirmed!(capsule.id));
+  if (safe.value !== true) return run;
+  const { errorCode: _settled, ...rest } = run;
+  return rest as R;
+}
+
 async function readLatestLifecycleRun(
   operations: ControlPlaneOperations,
   capsule: Capsule,
-): Promise<(CapsuleAppLatestRun & Pick<Run, "origin" | "applyExpected">) | undefined> {
+): Promise<(CapsuleAppLatestRun & Pick<Run, "origin" | "applyExpected" | "baseStateGeneration">) | undefined> {
   if (typeof operations.listCapsuleRunsPage !== "function") {
     throw new Error("the Capsule Run listing is not wired on this host");
   }
@@ -949,7 +1175,66 @@ async function readLatestLifecycleRun(
     ...(run.policyStatus ? { policyStatus: run.policyStatus } : {}),
     ...(run.summary ? { summary: run.summary } : {}),
     ...(run.applyExpected ? { applyExpected: run.applyExpected } : {}),
+    ...(run.baseStateGeneration !== undefined ? { baseStateGeneration: run.baseStateGeneration } : {}),
   };
+}
+
+/** A settled read-only recovery Plan cannot erase the failed Apply that wrote the partial State. */
+async function readCurrentStateFailedApply(
+  operations: ControlPlaneOperations,
+  capsule: Capsule,
+  latest: CapsuleAppLatestRun,
+): Promise<CapsuleAppLatestRun | undefined> {
+  const stateId = capsule.currentStateVersionId;
+  if (!stateId || !endedCurrentStateRetryPlanHint(capsule, latest)) return;
+  const [{ stateVersion: state }, { planRun: retry }] = await Promise.all([
+    operations.getStateVersion(stateId), operations.getPlanRun(latest.id),
+  ]);
+  if (state.id !== stateId || state.capsuleId !== capsule.id ||
+    state.workspaceId !== capsule.workspaceId || state.environment !== capsule.environment ||
+    state.generation !== 1 || !state.createdByRunId ||
+    retry.id !== latest.id || retry.workspaceId !== capsule.workspaceId ||
+    retry.capsuleId !== capsule.id || retry.status !== latest.status ||
+    retry.operation !== "update" || retry.origin?.kind !== "rollback" ||
+    retry.origin.stateVersionId !== stateId || retry.baseStateGeneration !== 1 ||
+    retry.capsuleCurrentStateVersionId !== stateId || retry.appliedApplyRunId !== undefined ||
+    retry.autoApplyRequested === true ||
+    typeof retry.finishedAt !== "number" ||
+    new Date(retry.finishedAt).toISOString() !== latest.finishedAt ||
+    !(retry.status === "cancelled"
+      ? retry.auditEvents.some((event) => event.type === "plan.cancelled" &&
+        event.at === retry.finishedAt && event.id === `${retry.id}:plan.cancelled:${event.at}`)
+      : isDefinitiveReadOnlyRunnerRejectedPlan(retry))) return;
+  const original = await operations.getRun(state.createdByRunId);
+  if (original.id !== state.createdByRunId || original.type !== "apply" ||
+    original.status !== "failed" || original.workspaceId !== state.workspaceId ||
+    original.capsuleId !== capsule.id || !original.planRunId ||
+    !original.sourceSnapshotId || !original.compatibilityReportId ||
+    original.compatibilityReportId !== capsule.compatibilityReportId ||
+    runApplyRequiresRecovery(original)) return;
+  let evidence: ReturnType<typeof assertRunExecutionEvidence>;
+  try {
+    evidence = assertRunExecutionEvidence(original.executionEvidence);
+  } catch {
+    return;
+  }
+  if (evidence.runId !== original.id || evidence.planRunId !== original.planRunId ||
+    evidence.action !== "apply" || evidence.outcome !== "provider_failed_state_persisted" ||
+    evidence.commit.stateVersionId !== stateId || evidence.receipt.operationId !== original.id) return;
+  const { planRun: first } = await operations.getPlanRun(original.planRunId);
+  if (first.id !== original.planRunId || first.operation !== "create" ||
+    first.status !== "succeeded" || first.baseStateGeneration !== 0 ||
+    first.capsuleCurrentStateVersionId != null || first.appliedApplyRunId !== original.id ||
+    first.workspaceId !== state.workspaceId || first.capsuleId !== capsule.id ||
+    first.sourceSnapshotId !== original.sourceSnapshotId ||
+    first.compatibilityReportId !== original.compatibilityReportId ||
+    first.planDigest !== evidence.plan.digest ||
+    first.planArtifact?.digest !== evidence.plan.artifactDigest ||
+    evidence.authority.runnerProfileId !== first.runnerProfileId ||
+    retry.sourceSnapshotId !== first.sourceSnapshotId ||
+    retry.compatibilityReportId !== first.compatibilityReportId ||
+    retry.runnerProfileId !== first.runnerProfileId) return;
+  return runSummary(original);
 }
 
 /** An optional locator is evidence about this exact failed Plan, never authority. */
@@ -1156,6 +1441,14 @@ async function readScreenFailure(
 
 // --- screens --------------------------------------------------------------------
 
+/** Titles of the launchers this viewer may open; none when the read fails. */
+export async function readLauncherTitles(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+): Promise<readonly (string | undefined)[] | undefined> {
+  return (await optional(() => readScreens(ctx, capsule))).value?.map((screen) => screen.title);
+}
+
 async function readScreens(
   ctx: ControlDispatchContext,
   capsule: Capsule,
@@ -1338,6 +1631,18 @@ export function credentialFreeRepositoryUrl(value: string): string | undefined {
   }
 }
 
+function publicStableLookupRepositoryUrl(value: string, projectedUrl: string | undefined): boolean {
+  const policy = evaluateSourceUrl(value);
+  if (!policy.ok || policy.scheme !== "https" || projectedUrl !== value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.username === "" && url.password === "" &&
+      url.search === "" && url.hash === "" && url.toString() === value;
+  } catch {
+    return false;
+  }
+}
+
 async function readVersion(
   operations: ControlPlaneOperations,
   capsule: Capsule,
@@ -1345,6 +1650,7 @@ async function readVersion(
     readonly source?: Source;
     readonly adopted?: CapsuleAdoptedSourceRevision;
     readonly installConfig?: InstallConfig;
+    readonly allowPublicStableLookup?: boolean;
     readonly onIncomplete: () => void;
   },
 ): Promise<CapsuleAppVersion> {
@@ -1378,9 +1684,26 @@ async function readVersion(
       input.onIncomplete();
     }
   }
+  const publicStableLookup = Boolean(
+    input.allowPublicStableLookup === true &&
+    !saved &&
+    current &&
+    input.source &&
+    input.source.id === capsule.sourceId &&
+    input.source.workspaceId === capsule.workspaceId &&
+    input.source.ownerCapsuleId === capsule.id &&
+    input.source.status === "active" &&
+    input.source.authConnectionId === undefined &&
+    publicStableLookupRepositoryUrl(input.source.url, repositoryUrl) &&
+    installedReleaseRef(current.ref, current.resolvedCommit) !== undefined
+  );
   return {
     ...(repositoryUrl && input.source
-      ? { repository: { url: repositoryUrl, defaultRef: input.source.defaultRef } }
+      ? { repository: {
+          url: repositoryUrl,
+          defaultRef: input.source.defaultRef,
+          ...(publicStableLookup ? { publicStableLookup: true as const } : {}),
+        } }
       : {}),
     ...(current
       ? {
@@ -1446,10 +1769,7 @@ async function newestSnapshotForRef(
 
 // --- uninstall --------------------------------------------------------------------
 
-interface UninstallAdmission {
-  readonly schedule: boolean;
-  readonly cancel: boolean;
-}
+type UninstallAdmission = Awaited<ReturnType<NonNullable<ControlPlaneOperations["capsules"]["uninstallAdmission"]>>>;
 
 /**
  * Whether the schedule and cancel commands would admit a request now. Hosts
@@ -1463,7 +1783,7 @@ async function readUninstallAdmission(
 ): Promise<UninstallAdmission> {
   if (capsule.status === "destroyed") return { schedule: false, cancel: false };
   const scheduling = typeof operations.capsules.scheduleCapsuleUninstall === "function";
-  const admission = typeof operations.capsules.uninstallAdmission === "function"
+  const admission: UninstallAdmission = typeof operations.capsules.uninstallAdmission === "function"
     ? await operations.capsules.uninstallAdmission.call(operations.capsules, capsule)
     : {
         schedule: capsule.status === "uninstalled" ||
@@ -1475,6 +1795,7 @@ async function readUninstallAdmission(
           capsule.uninstall?.phase === "scheduled",
       };
   return {
+    ...(admission.unappliedRuntime ? { unappliedRuntime: admission.unappliedRuntime } : {}),
     schedule: scheduling && admission.schedule,
     cancel: typeof operations.capsules.cancelCapsuleUninstall === "function" &&
       admission.cancel,
@@ -1486,13 +1807,14 @@ function uninstallTerms(
   capsule: Capsule,
   input: {
     readonly applied: boolean;
+    readonly requiresStateCheck: boolean;
     readonly admission: UninstallAdmission;
     readonly latestRun?: CapsuleAppRunSummary;
     readonly usedBy: readonly CapsuleAppLink[];
   },
 ): CapsuleAppUninstall {
   const graceDays = operations.capsules.uninstallGraceDays;
-  const mode: CapsuleAppUninstall["mode"] = capsule.status === "destroyed"
+  const mode: CapsuleAppUninstall["mode"] = capsule.status === "destroyed" || input.requiresStateCheck
     ? "none"
     : !input.applied
       ? "discard"

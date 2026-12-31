@@ -1,5 +1,12 @@
 import type { Capsule, Run } from "./control-api.ts";
 
+/** Wait for the owning app before choosing between a quoted retry and recovery. */
+export function needsInstallRetryContext(run: Run | undefined): boolean {
+  return run?.type === "apply" && run.status === "failed" &&
+    (run.errorCode === "runner_mutation_not_dispatched" ||
+      run.executionEvidence?.outcome === "provider_failed_state_persisted");
+}
+
 type RetryRun = Pick<
   Run,
   | "capsuleId"

@@ -14,12 +14,15 @@ const hostedRuntime = "takosumi-hosted-browser-login";
 function preloads(source: string, target: string): string[] {
   const table = source.match(/m\.f=\[([^\]]+)\]/u);
   const escaped = target.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  // esbuild emits quoted specifiers, Oxc can emit a plain template literal.
+  // Require matching delimiters around the exact filename in either case.
   const call = source.match(
-    new RegExp(`import\\("\\./${escaped}"\\)[^)]*__vite__mapDeps\\(\\[([0-9,]*)\\]\\)`, "u"),
+    new RegExp(`import\\((["'\`])\\./${escaped}\\1\\)[^)]*__vite__mapDeps\\(\\[([0-9,]*)\\]\\)`, "u"),
   );
-  if (!table || !call?.[1]) throw new Error(`Missing Vite preload information for ${target}`);
+  const indices = call?.[2];
+  if (!table || !indices) throw new Error(`Missing Vite preload information for ${target}`);
   const paths: unknown[] = JSON.parse(`[${table[1]}]`);
-  return call[1].split(",").map((index) => {
+  return indices.split(",").map((index) => {
     const path = paths[Number(index)];
     if (!index || typeof path !== "string" || !path) throw new Error(`Invalid Vite preload for ${target}`);
     return basename(path);
@@ -107,6 +110,9 @@ export function checkDashboardRouteAssets(
   for (const entry of ["ShellLayout", "AppListView", "RunView", "InstallView"]) {
     checkImports(js(entry), ["hosted-browser-login-"]);
   }
+  // ShellLayout speculatively loads the profile. If this pulls in the
+  // account route, its own loader cannot observe a failed preload and retry.
+  checkImports(js("ProfileSection"), ["AccountView-"]);
   const install = js("InstallView");
   const page = js("AppInstallPage");
   for (const entry of [install, page]) checkImports(entry, installDeferred);

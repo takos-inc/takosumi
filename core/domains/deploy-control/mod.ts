@@ -1,3 +1,4 @@
+import { keyedAppPlanRunId } from "./app_execution_approval.ts";
 import {
   capsuleWithOwnershipForAdmission,
   isPlanRunRecord,
@@ -51,6 +52,7 @@ import type {
 } from "@takosumi/internal/deploy-control-api";
 import type { ConnectionUsageSummary } from "takosumi-contract/connections";
 import type {
+  AppExecutionApproval,
   Capsule,
   CapsuleAdoptedSourceRevision,
 } from "takosumi-contract/capsules";
@@ -187,6 +189,7 @@ import { SourceLifecycleService } from "./source_lifecycle.ts";
 import type {
   CapsuleModuleVariableMaterializer,
 } from "./module_variable_materializer.ts";
+import { isCapsuleVersionChangeHeld, type CapsuleUpdateHold } from "./capsule_update_hold.ts";
 import { ConnectionManagement } from "./connection_management.ts";
 import { CapsuleQuery } from "./capsule_query.ts";
 import { getCurrentResourceInventory } from "./current_resource_inventory.ts";
@@ -248,6 +251,7 @@ import {
 } from "./run_quota.ts";
 import { DriftService } from "./drift_service.ts";
 import { RunCredentialBroker } from "./run_credential_broker.ts";
+import type { ModuleSecretMaterial } from "./module_secret_material.ts";
 import type {
   RuntimeInputMaterializer,
 } from "./runtime_input_materializer.ts";
@@ -414,6 +418,13 @@ export interface OpenTofuControllerDependencies {
     "controllerArtifact" | "runnerArtifact" | "executorArtifact"
   >;
   readonly defaultRunnerProfileId?: string;
+  /** Trusted host presentation for the exact default executor; never a grant. */
+  readonly defaultRunnerPresentation?: {
+    readonly profileId: string;
+    readonly executorId: string;
+    readonly connectionName: string;
+    readonly computeProvider: "operator";
+  };
   readonly newId?: (prefix: string) => string;
   readonly now?: () => number;
   /**
@@ -453,6 +464,8 @@ export interface OpenTofuControllerDependencies {
    * It is not a provider extension and receives no credential bundle.
    */
   readonly moduleVariableMaterializer?: CapsuleModuleVariableMaterializer;
+  /** Private host decision on version changes that need a step from the app's operator. */
+  readonly capsuleUpdateHold?: CapsuleUpdateHold;
   /** Private control-plane authority for Capsule-stable runner secret files. */
   readonly runtimeSecretFileMaterializer?: RuntimeSecretFileMaterializer;
   /**
@@ -460,6 +473,8 @@ export interface OpenTofuControllerDependencies {
    * Capsule whose Provider Connection declares the protocol fails closed.
    */
   readonly runtimeInputMaterializer?: RuntimeInputMaterializer;
+  /** Sealed end-user module values are separate from provider credentials. */
+  readonly moduleSecretMaterial?: ModuleSecretMaterial;
   /** Host authority for allocating opaque durable artifact references. */
   readonly artifactReferenceAllocator?: ArtifactReferenceAllocator;
   /**
@@ -540,12 +555,14 @@ export interface CreateCapsulePlanRequest {
 export class OpenTofuController {
   readonly #appOwnership: OpenTofuControllerDependencies["appOwnership"];
   readonly #store: OpenTofuControlStore;
+  readonly #capsuleUpdateHold?: CapsuleUpdateHold;
   readonly #runner?: OpenTofuRunner;
   readonly #runnerExecutors: OpenTofuRunnerExecutorRegistry;
   readonly #vault?: ConnectionVault;
   readonly #sourcesService?: SourcesService;
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #defaultRunnerProfileId: string;
+  readonly #defaultRunnerPresentation?: OpenTofuControllerDependencies["defaultRunnerPresentation"];
   readonly #defaultInstallRunner?: OpenTofuRunner;
   readonly #billingRunnerWorkspaceId?: string;
   readonly #newId: (prefix: string) => string;
@@ -586,6 +603,7 @@ export class OpenTofuController {
 
   constructor(dependencies: OpenTofuControllerDependencies = {}) {
     this.#store = dependencies.store ?? new InMemoryOpenTofuControlStore();
+    this.#capsuleUpdateHold = dependencies.capsuleUpdateHold;
     const appOwnership = dependencies.appOwnership ??
       (this.#store instanceof InMemoryOpenTofuControlStore
         ? new InMemoryAppOwnershipStore(this.#store)
@@ -664,6 +682,17 @@ export class OpenTofuController {
       dependencies.allowOperatorScopedProviderConnections === true;
     this.#defaultRunnerProfileId =
       dependencies.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+    const presentation = dependencies.defaultRunnerPresentation;
+    if (presentation && (presentation.computeProvider !== "operator" ||
+      presentation.profileId !== this.#defaultRunnerProfileId ||
+      presentation.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
+      !dependencies.runner || dependencies.runner.customerOwnerAccountId !== undefined ||
+      dependencies.runner.computeProvider === "customer" || dependencies.runner.connectionTarget ||
+      !presentation.connectionName.trim() || presentation.connectionName.length > 128 ||
+      /[\u0000-\u001f\u007f]/u.test(presentation.connectionName))) {
+      throw new TypeError("Default Runner presentation must belong to the operator default executor");
+    }
+    this.#defaultRunnerPresentation = presentation;
     this.#newId = dependencies.newId ?? newId;
     this.#now = dependencies.now ?? (() => Date.now());
     this.#sourceLifecycle = new SourceLifecycleService({
@@ -676,6 +705,15 @@ export class OpenTofuController {
         ? { sourcesService: dependencies.sourcesService }
         : {}),
       ...(this.#runner ? { runner: this.#runner } : {}),
+      resolveRunner: async (profileId) => {
+        const id = profileId ?? this.#defaultRunnerProfileId;
+        const profile = await this.#store.getRunnerProfile(id);
+        if (!profile || !this.#configuredRunnerProfileIds.has(id) ||
+          profile.lifecycle.state !== "active" || profile.availability.state !== "available") {
+          return {};
+        }
+        return { profile, runner: this.#runnerExecutors.get(profile.executorId) };
+      },
       requireVault: () => this.#requireVault(),
       shouldProcessRun: (status, heartbeatAt) =>
         this.#runEngine.shouldProcessRun(status, heartbeatAt),
@@ -755,6 +793,9 @@ export class OpenTofuController {
       resolveRunProviderBindings: (planRun) =>
         this.#runEngine.resolveRunProviderBindings(planRun),
       policyForPlanRun: (planRun) => this.#runEngine.policyForPlanRun(planRun),
+      ...(dependencies.moduleSecretMaterial
+        ? { moduleSecretMaterial: dependencies.moduleSecretMaterial }
+        : {}),
       runtimeInputsForPlanRun: (planRun) =>
         this.#runEngine.runtimeInputsForPlanRun(planRun),
       ...(dependencies.runtimeInputMaterializer
@@ -833,6 +874,9 @@ export class OpenTofuController {
     }
     this.#billingRunnerWorkspaceId = dependencies.billingRunnerWorkspaceId;
     const defaultProfile = runnerProfiles.find((profile) => profile.id === this.#defaultRunnerProfileId);
+    if (presentation && defaultProfile?.executorId !== presentation.executorId) {
+      throw new TypeError("Default Runner presentation does not match its configured profile");
+    }
     if (defaultProfile?.lifecycle.state === "active" && defaultProfile.availability.state === "available") {
       this.#defaultInstallRunner = this.#runnerExecutors.get(defaultProfile.executorId);
     }
@@ -891,6 +935,7 @@ export class OpenTofuController {
       ...(dependencies.privateRunFileRefreshIntervalMs !== undefined
         ? { privateRunFileRefreshIntervalMs: dependencies.privateRunFileRefreshIntervalMs }
         : {}),
+      ...(dependencies.capsuleUpdateHold ? { capsuleUpdateHold: dependencies.capsuleUpdateHold } : {}),
       ...(dependencies.moduleVariableMaterializer
         ? {
             moduleVariableMaterializer:
@@ -905,6 +950,9 @@ export class OpenTofuController {
         : {}),
       ...(dependencies.runtimeInputMaterializer
         ? { runtimeInputMaterializer: dependencies.runtimeInputMaterializer }
+        : {}),
+      ...(dependencies.moduleSecretMaterial
+        ? { moduleSecretMaterial: dependencies.moduleSecretMaterial }
         : {}),
       sourceLifecycle: this.#sourceLifecycle,
       capsules: this.#capsules,
@@ -984,6 +1032,35 @@ export class OpenTofuController {
       (accountId && runner.customerOwnerAccountId === accountId)));
   }
 
+  /** Install preparation needs source sync and archive inspection on one executor. */
+  async installSourceSyncRunnerAvailable(profileId: string): Promise<boolean> {
+    const profile = this.#configuredRunnerProfileIds.has(profileId)
+      ? await this.#store.getRunnerProfile(profileId)
+      : undefined;
+    const runner = profile && this.#runnerExecutors.get(profile.executorId);
+    return Boolean(profile && profile.lifecycle.state === "active" &&
+      profile.availability.state === "available" && runner?.sourceSync &&
+      runner.readCapsuleSourceFiles);
+  }
+
+  /** Background polls have no per-action spending approval or connection grant. */
+  async scheduledSourceSyncProfileId(profileId?: string): Promise<string | undefined> {
+    await this.#seededProfiles;
+    const id = profileId ?? this.#defaultRunnerProfileId;
+    const profile = this.#configuredRunnerProfileIds.has(id)
+      ? await this.#store.getRunnerProfile(id) : undefined;
+    const runner = profile && this.#runnerExecutors.get(profile.executorId);
+    if (!profile || profile.lifecycle.state !== "active" ||
+      profile.availability.state !== "available" || !runner?.sourceSync ||
+      runner.computeProvider !== undefined || runner.customerOwnerAccountId !== undefined ||
+      runner.connectionTarget !== undefined) return undefined;
+    // A commercially presented or billing-scoped default cannot become free
+    // merely because the adapter left its generic computeProvider unset.
+    if (id === this.#defaultRunnerProfileId &&
+      (this.#defaultRunnerPresentation !== undefined || this.#billingRunnerWorkspaceId !== undefined)) return undefined;
+    return id;
+  }
+
   // Presentation only. An unlabelled OSS default has no implied commercial
   // provider. A restricted account may also run on operator-owned compute.
   defaultInstallComputeProvider(accountId: string, workspaceId: string) {
@@ -994,16 +1071,24 @@ export class OpenTofuController {
     if (this.#billingRunnerWorkspaceId !== undefined) {
       return workspaceId === this.#billingRunnerWorkspaceId ? "operator" as const : undefined;
     }
+    if (this.#defaultRunnerPresentation) return "operator" as const;
     return runner.computeProvider;
   }
 
-  async listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse> {
+  async listRunnerProfiles(
+    accountId?: string, workspaceId?: string, selectedProfileId?: string,
+  ): Promise<ListRunnerProfilesResponse> {
     await this.#seededProfiles;
     const runnerProfiles: RunnerProfile[] = [];
     const names: [string, string][] = [];
     const operatorConnections: string[] = [];
     const images: [string, NonNullable<OpenTofuRunner["connectionImage"]>][] = [];
-    for (const profile of await this.#store.listRunnerProfiles()) {
+    // A normal install needs only its saved target. Other connections can
+    // involve independent remote trust checks, even when never selected.
+    const stored = await this.#store.listRunnerProfiles();
+    const candidates = selectedProfileId === undefined
+      ? [...stored] : stored.filter((profile) => profile.id === selectedProfileId);
+    for (const profile of candidates) {
       if (!this.#configuredRunnerProfileIds.has(profile.id)) continue;
       const runner = this.#runnerExecutors.get(profile.executorId);
       if (accountId !== undefined && !runner) continue;
@@ -1013,10 +1098,24 @@ export class OpenTofuController {
         try {
           names.push([profile.id, await runner.connectionTarget(profile, workspaceId)]);
           if (runner.computeProvider === "operator") operatorConnections.push(profile.id);
-          if (runner.connectionImage) images.push([profile.id, runner.connectionImage]);
+          if (runner.connectionImage) {
+            const image = runner.connectionImage;
+            images.push([profile.id, image]);
+            // A custom image is available only with its verified standard
+            // image on the same connection. Resolve it after the target check.
+            if (selectedProfileId === profile.id && image.standardProfileId !== profile.id) {
+              const standard = stored.find((entry) => entry.id === image.standardProfileId);
+              if (standard) candidates.push(standard);
+            }
+          }
         } catch {
           continue;
         }
+      }
+      if (this.#defaultRunnerPresentation && profile.id === this.#defaultRunnerPresentation.profileId &&
+        profile.executorId === this.#defaultRunnerPresentation.executorId && runner === this.#runner) {
+        names.push([profile.id, this.#defaultRunnerPresentation.connectionName]);
+        operatorConnections.push(profile.id);
       }
       runnerProfiles.push(applyOperatorAllowedProvidersToProfile(profile, this.#operatorProviderPolicy));
     }
@@ -1116,6 +1215,7 @@ export class OpenTofuController {
       | "planRunId"
       | "expectedWorkspaceManagementAuthority"
       | "destroyProviderConnectionReplacements"
+      | "appExecutionApproval"
     > & { readonly idempotencyKey?: string } = {},
   ): Promise<PlanRunResponse> {
     const { idempotencyKey, ...options } = internal;
@@ -1128,14 +1228,9 @@ export class OpenTofuController {
       throw new OpenTofuControllerError("invalid_argument", "Idempotency-Key is only supported for ordinary immediate uninstall.");
     }
     const { capsule } = await this.#capsules.getCapsule(capsuleId);
-    const digest = await stableJsonDigest({
-      kind: "takosumi.immediate-uninstall@v1",
-      actor: context.actor,
-      workspaceId: capsule.workspaceId,
-      capsuleId,
-      idempotencyKey,
+    const planRunId = await keyedAppPlanRunId({
+      action: "remove-now", actor: context.actor!, workspaceId: capsule.workspaceId, capsuleId, idempotencyKey,
     });
-    const planRunId = `plan_${digest.slice("sha256:".length)}`;
     const conflict = () => new OpenTofuControllerError(
       "failed_precondition",
       "The previous uninstall request no longer matches the current Plan inputs. Check the original Run.",
@@ -1145,9 +1240,22 @@ export class OpenTofuController {
     if (existing) {
       if (existing.workspaceId !== capsule.workspaceId || existing.capsuleId !== capsuleId ||
         existing.createdBy !== context.actor || existing.operation !== "destroy" ||
+        stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+          stableStringify(options.appExecutionApproval ?? null) ||
         existing.origin !== undefined || existing.destroyConnectionRecovery?.replacements.some(
           ({ connectionId, replacementConnectionId }) => connectionId !== replacementConnectionId,
         )) throw conflict();
+      if (options.appExecutionApproval) {
+        const [owner, management] = await Promise.all([
+          this.#appOwnership?.getOwnership(capsuleId),
+          this.#store.getWorkspaceManagement(capsule.workspaceId),
+        ]);
+        if (owner?.ownerAccountId !== context.actor ||
+          owner.ownershipEpoch !== options.appExecutionApproval.ownershipEpoch ||
+          owner.managementEpoch !== options.appExecutionApproval.appManagementEpoch ||
+          owner.managementState !== "active" || management?.managementState !== "active" ||
+          management.managementEpoch !== options.appExecutionApproval.workspaceManagementEpoch) throw conflict();
+      }
       // An already-serviced replay returns its saved Plan. Queued Plans use the
       // atomic preparation path so a missing delivery can also be repaired.
       if (existing.status !== "queued") {
@@ -1300,6 +1408,18 @@ export class OpenTofuController {
           resolvedCommit: snapshot.resolvedCommit,
         }
       : undefined;
+  }
+
+  /** Read-only: whether planning this commit for the app would be refused. */
+  async isCapsuleUpdateHeld(id: string, targetCommit: string): Promise<boolean> {
+    if (!this.#capsuleUpdateHold) return false;
+    const capsule = await this.#store.getCapsule(id);
+    const [source, installConfig] = capsule ? await Promise.all([
+      this.#store.getSource(capsule.sourceId), this.#store.getInstallConfig(capsule.installConfigId),
+    ]) : [];
+    if (!capsule || !source || !installConfig) return false;
+    return await isCapsuleVersionChangeHeld(this.#store, this.#capsuleUpdateHold,
+      { capsule, installConfig, sourceUrl: source.url, targetCommit });
   }
 
   readPendingRepositoryReAdoptionReceipt(...args: Parameters<RunEngine["readPendingRepositoryReAdoptionReceipt"]>) {
@@ -1490,9 +1610,10 @@ export class OpenTofuController {
     context: DeployControlActorContext & {
       readonly idempotencyKey?: string;
       readonly requireCurrentState?: true;
+      readonly appExecutionApproval?: AppExecutionApproval;
     } = {},
   ): Promise<PlanRunResponse> {
-    const { idempotencyKey, requireCurrentState, ...actorContext } = context;
+    const { idempotencyKey, requireCurrentState, appExecutionApproval, ...actorContext } = context;
     const { stateVersion } = await this.getStateVersion(stateVersionId);
     const sourceSnapshotId = await this.#sourceSnapshotIdForStateVersion(
       stateVersion,
@@ -1512,22 +1633,30 @@ export class OpenTofuController {
     let planRunId: string | undefined;
     if (idempotencyKey !== undefined) {
       requireNonEmptyString(actorContext.actor, "actor");
-      const digest = await stableJsonDigest({
-        kind: "takosumi.state-version-rollback@v1",
-        actor: actorContext.actor,
-        workspaceId: stateVersion.workspaceId,
-        capsuleId: stateVersion.capsuleId,
-        stateVersionId: stateVersion.id,
-        ...(requireCurrentState ? { requireCurrentState } : {}),
-        idempotencyKey,
+      planRunId = await keyedAppPlanRunId({
+        action: "rollback", actor: actorContext.actor!, workspaceId: stateVersion.workspaceId,
+        capsuleId: stateVersion.capsuleId, idempotencyKey,
+        stateVersionId: stateVersion.id, requireCurrentState: requireCurrentState === true,
       });
-      planRunId = `plan_${digest.slice("sha256:".length)}`;
       const existing = await this.#store.getPlanRun(planRunId);
       if (existing) {
         if (existing.workspaceId !== stateVersion.workspaceId || existing.capsuleId !== stateVersion.capsuleId ||
           existing.createdBy !== actorContext.actor || existing.operation !== "update" ||
+          stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+            stableStringify(appExecutionApproval ?? null) ||
           existing.sourceSnapshotId !== sourceSnapshotId || existing.origin?.kind !== "rollback" ||
           existing.origin.stateVersionId !== stateVersion.id) throw conflict();
+        if (appExecutionApproval) {
+          const [owner, management] = await Promise.all([
+            this.#appOwnership?.getOwnership(stateVersion.capsuleId),
+            this.#store.getWorkspaceManagement(stateVersion.workspaceId),
+          ]);
+          if (owner?.ownerAccountId !== actorContext.actor ||
+            owner.ownershipEpoch !== appExecutionApproval.ownershipEpoch ||
+            owner.managementEpoch !== appExecutionApproval.appManagementEpoch ||
+            owner.managementState !== "active" || management?.managementState !== "active" ||
+            management.managementEpoch !== appExecutionApproval.workspaceManagementEpoch) throw conflict();
+        }
         // Queued replays still use atomic preparation to repair a lost enqueue.
         // Already-started requests retain their Plan across state changes.
         if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
@@ -1541,6 +1670,7 @@ export class OpenTofuController {
           ? { requiredCurrentState: { id: stateVersion.id, generation: stateVersion.generation } }
           : {}),
         ...(planRunId === undefined ? {} : { planRunId }),
+        ...(appExecutionApproval ? { appExecutionApproval } : {}),
       });
     } catch (error) {
       if (planRunId !== undefined && error instanceof PlanRunPreparationConflictError) throw conflict();
@@ -1548,17 +1678,20 @@ export class OpenTofuController {
     }
   }
 
+  resumeKeyedAppPlan(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse> {
+    return this.#runEngine.resumeKeyedAppPlan(planRunId, capsuleId, actor);
+  }
+
   async createInitialCapsuleRetryPlan(
     capsuleId: string,
-    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string },
+    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse> {
-    const { actor, compatibilityReportId, idempotencyKey } = request;
+    const { actor, compatibilityReportId, idempotencyKey, appExecutionApproval } = request;
     const { capsule } = await this.#capsules.getCapsule(capsuleId);
-    const digest = await stableJsonDigest({
-      kind: "takosumi.initial-capsule-retry@v1",
-      actor, workspaceId: capsule.workspaceId, capsuleId, idempotencyKey,
+    const planRunId = await keyedAppPlanRunId({
+      action: "retry-initial", actor, workspaceId: capsule.workspaceId, capsuleId, idempotencyKey,
     });
-    const planRunId = `plan_${digest.slice("sha256:".length)}`;
     const conflict = () => new OpenTofuControllerError(
       "failed_precondition",
       "The saved retry does not match this installation review.",
@@ -1568,12 +1701,26 @@ export class OpenTofuController {
     if (existing) {
       if (existing.workspaceId !== capsule.workspaceId || existing.capsuleId !== capsuleId ||
           existing.createdBy !== actor || existing.operation !== "create" || existing.baseStateGeneration !== 0 ||
+          stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+            stableStringify(appExecutionApproval ?? null) ||
           existing.compatibilityReportId !== compatibilityReportId) throw conflict();
+      if (appExecutionApproval) {
+        const [owner, management] = await Promise.all([
+          this.#appOwnership?.getOwnership(capsuleId),
+          this.#store.getWorkspaceManagement(capsule.workspaceId),
+        ]);
+        if (owner?.ownerAccountId !== actor ||
+          owner.ownershipEpoch !== appExecutionApproval.ownershipEpoch ||
+          owner.managementEpoch !== appExecutionApproval.appManagementEpoch ||
+          owner.managementState !== "active" || management?.managementState !== "active" ||
+          management.managementEpoch !== appExecutionApproval.workspaceManagementEpoch) throw conflict();
+      }
       if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
     }
     try {
       return await this.createCapsulePlan(capsuleId, { actor }, {
         planRunId, compatibilityReportId, requireInitialState: true, requireCurrentCompatibilityReport: true,
+        ...(appExecutionApproval ? { appExecutionApproval } : {}),
       });
     } catch (error) {
       if (error instanceof PlanRunPreparationConflictError) throw conflict();
@@ -1964,16 +2111,32 @@ export class OpenTofuController {
     );
   }
 
+  /** Only an explicitly Worker-native Git resolver can answer without a Run. */
+  canReadStableSourceTagWithoutRun(): boolean {
+    return this.#runner?.resolveStableSourceTagUsesContainer === false &&
+      typeof this.#runner.resolveStableSourceTag === "function";
+  }
+
   async resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string; readonly metadataOnly?: true },
   ): Promise<OpenTofuStableSourceTagResolutionResult> {
+    if (scope?.currentCommit !== undefined &&
+      !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(scope.currentCommit)) {
+      throw new OpenTofuControllerError("invalid_argument", "currentCommit must be an immutable Git commit");
+    }
+    if (scope?.metadataOnly === true && !scope.currentCommit) {
+      throw new OpenTofuControllerError("invalid_argument", "metadataOnly requires currentCommit");
+    }
     const policy = evaluateSourceUrl(url);
     if (!policy.ok || policy.scheme !== "https") {
       throw new OpenTofuControllerError(
         "invalid_argument",
         "stable source tag resolution requires a public HTTPS Git URL",
       );
+    }
+    if (scope?.metadataOnly === true && !this.canReadStableSourceTagWithoutRun()) {
+      throw new OpenTofuControllerError("failed_precondition", "Run-free source tag metadata is unavailable");
     }
     const nowMs = this.#now();
     const runCountQuotaConfigured = hasRunCountQuota(this.#runQuota);
@@ -2072,6 +2235,7 @@ export class OpenTofuController {
       const resolved = await this.#runner.resolveStableSourceTag({
         runId,
         url,
+        ...(scope?.currentCommit ? { currentCommit: scope.currentCommit.toLowerCase() } : {}),
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       });
       succeeded = true;

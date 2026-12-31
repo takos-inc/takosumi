@@ -185,7 +185,7 @@ describe("Wave 15B — Lazy ConfirmDialogRenderer, ConfirmDialogRenderer.css, an
 });
 
 describe("Wave 15B — Failed-Run 0ms CLS (C8A2-01) and Mobile Rhythm (C8A2-11)", () => {
-  test("RunView reserves 1-line subtitle while capsule loads, reserves 21rem diagnostics fallback for failed runs only, preloads RunDiagnosticsSection, and aligns mobile back action", () => {
+  test("RunView reserves 1-line subtitle while capsule loads, reserves 21rem for failed diagnostics on demand, and aligns mobile back action", () => {
     const runView = readSrc("views/runs/RunView.tsx");
     const waveACss = readSrc("styles/wave-a.css");
 
@@ -193,10 +193,14 @@ describe("Wave 15B — Failed-Run 0ms CLS (C8A2-01) and Mobile Rhythm (C8A2-11)"
     expect(runView).toContain("capsuleId() && capsule.loading");
     expect(runView).toContain('<span aria-hidden="true">{"\\u00A0"}</span>');
 
-    // Shift B: preload RunDiagnosticsSection on failed runs (or running runs with diagnostics) + 21rem reserved height for failed runs only.
+    // Only a requested or required diagnostic panel may hold the route shell.
+    // The failed panel still reserves its height when the user opens it.
     expect(runView).toMatch(
-      /if \(\s*status === "failed" \|\|\s*\(status === "running" && diagnosticRows\(\)\.length > 0\)\s*\) \{\s*preloadOnline\(RunDiagnosticsSection\.preload\);\s*\}/u,
+      /const diagnosticsChunkNeeded = createMemo\(\s*\(\) => diagnosticsOpen\(\) \|\| connectionVerificationRequired\(\),?\s*\);/u,
     );
+    expect(runView).toContain("if (!diagnosticsChunkNeeded() || diagnosticsChunkSettled()) return;");
+    expect(runView).toContain("void RunDiagnosticsSection.preload().finally(");
+    expect(runView).toContain("diagnosticsChunkNeeded() &&");
     expect(runView.match(/r\(\)\.status === "failed"\s*\?\s*"wa-diags-loading wa-diags-loading-open"\s*:\s*"wa-diags-loading"/gu)?.length).toBe(3);
     expect(waveACss).toMatch(/\.wa-diags-loading-open\s*\{\s*min-height:\s*21rem;\s*\}/u);
 

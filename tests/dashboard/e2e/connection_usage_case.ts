@@ -25,6 +25,49 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
   test.describe("Connection provider usage recovery", () => {
     test.skip(mode !== "portable", "uses the read-only portable API fixture");
 
+    test("a stopped app review shows held capacity and estimated monthly spend only in the open row", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const url = "https://host.example.com/account/resume/" + "A".repeat(24) + "." + "B".repeat(43);
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(request.method());
+        }
+      });
+      await page.route(
+        value => value.pathname === `/api/v1/connections/${CONNECTION.id}/usage`,
+        route => route.fulfill({ json: { usage: {
+          status: "available", provider: "takoform-v1", asOf: "2026-12-29T00:00:00Z",
+          periodStart: "2026-12-01T00:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
+          budgets: [{
+            asset: "USD", limit: "10.00", remaining: "9.95448015", spent: "0.00194053",
+            spentIsEstimate: true, held: "0.04357932",
+            periodStart: "2026-12-27T12:00:00Z", periodEnd: "2027-01-01T00:00:00Z",
+          }],
+          resumeUrl: url,
+        } } }),
+      );
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const row = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
+      await expect(row.locator("summary")).not.toContainText("$9.95");
+      await expect(row.locator("summary")).not.toContainText("Estimated spend");
+      await row.locator("summary").click();
+      const usage = row.getByTestId("connection-usage-summary");
+      await expect(usage).toContainText("Connection allowance (USD)");
+      await expect(usage).toContainText("For your monthly account limit, see Billing and usage.");
+      await expect(usage).toContainText("$9.95448015");
+      await expect(usage).toContainText("Estimated spend this month $0.00194053");
+      await expect(usage).toContainText(
+        "$0.04357932 reserved. This is already deducted from the available balance. Charges depend on actual usage.",
+      );
+      await expect(usage).toContainText("Reporting period");
+      await expect(usage).toContainText("Allowance period");
+      const link = usage.getByRole("link", { name: "Review stopped apps on host.example.com" });
+      await expect(link).toHaveAttribute("href", url);
+      await expect(link).toHaveAttribute("rel", /noreferrer/u);
+      expect(writes).toEqual([]);
+    });
+
     test("install return stays with the workspace that opened provider setup", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const target = "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fnotes.git&ref=main";
@@ -153,10 +196,44 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       for (const address of ["other.example/hashicorp/aws", "cloudflare/cloudflare"]) {
         await input.fill(address);
         await input.press("Enter");
-        await expect(finder).toContainText("No authentication method is available");
+        await expect(finder).toContainText("unavailable under the current connection policy");
         await expect(page.locator("#connection-provider")).toHaveValue("aws");
         await expect(page.locator("#connection-generic-provider")).toHaveCount(0);
       }
+    });
+
+    test("an allowed custom Registry provider can use generic credentials without a guided recipe", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const source = "registry.example.com/team/service";
+      const recipe = REFERENCE_CREDENTIAL_RECIPES.find((item) => item.id === "generic-env");
+      expect(recipe).toBeDefined();
+      const saves: unknown[] = [];
+      await page.route(url => url.pathname === "/api/v1/credential-recipes", route =>
+        route.fulfill({ json: { recipes: [recipe], allowedProviders: [source], oauthHelpers: [] } }));
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        if (route.request().method() === "POST") {
+          saves.push(route.request().postDataJSON());
+          return route.fulfill({ status: 400, json: { error: { code: "invalid_request" } } });
+        }
+        return route.fulfill({ json: { connections: [] } });
+      });
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await page.locator("[data-add-connection]").click();
+      const finder = page.getByRole("search", { name: "Find a provider or enter its source" });
+      await expect(finder).toBeVisible();
+      await finder.getByRole("textbox").fill(source);
+      await finder.getByRole("textbox").press("Enter");
+      await expect(page.locator("#connection-generic-provider")).toHaveValue(source);
+      await expect(page.locator("#connection-generic-provider")).toHaveAttribute("readonly", "");
+      await page.locator("#connection-generic-env-name-0").fill("SERVICE_TOKEN");
+      await page.locator("#connection-generic-env-value-0").fill("synthetic-only");
+      await page.getByRole("button", { name: "Save connection", exact: true }).click();
+      await expect.poll(() => saves.length).toBe(1);
+      expect(saves[0]).toMatchObject({
+        provider: source,
+        credentialRecipe: { id: "generic-env", authMode: "env" },
+        values: { SERVICE_TOKEN: "synthetic-only" },
+      });
     });
 
     test("saved connections open while setup is pending and opening Add is cancellable", async ({ page }) => {
@@ -208,8 +285,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
     });
 
     test("brief and background visits skip provider reads while an explicit open stays immediate", async ({ page }) => {
-      // Hold the app clock while a real viewport observer reports both rows.
-      // A direct open must not have to wait for the optional badge reads.
+      // A visible but closed row must not read live provider usage.
       const start = Date.parse("2026-12-13T00:00:00Z");
       await page.clock.install({ time: start });
       await page.clock.pauseAt(start + 30_000);
@@ -246,7 +322,9 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       await rows.first().locator("summary").click();
       await expect(rows.last()).toBeInViewport();
       await page.clock.runFor(500);
-      await expect(rows.last().getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      expect(reads).toEqual(["pc_dwell_first"]);
+      await rows.last().locator("summary").click();
+      await expect(rows.last().getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
       expect(reads).toEqual(["pc_dwell_first", "pc_dwell_second"]);
     });
 
@@ -283,7 +361,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       expect(usage).toEqual([]);
     });
 
-    test("only nearby usage badges load eagerly and any row can be opened directly", async ({ page }) => {
+    test("scrolling the connection list makes no usage requests and any row can be opened directly", async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 640 });
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const connections = Array.from({ length: 20 }, (_, i) => ({
@@ -299,18 +377,17 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       const rows = page.locator(".conn-details");
       await expect(rows).toHaveCount(20);
-      await expect(rows.first().getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      expect(reads).toEqual([]);
       await expect(rows.nth(11)).not.toBeInViewport();
-      expect(reads).not.toContain("pc_scroll_11");
       await rows.nth(11).scrollIntoViewIfNeeded();
-      await expect(rows.nth(11).getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      expect(reads).toEqual([]);
       await rows.last().scrollIntoViewIfNeeded();
+      expect(reads).toEqual([]);
       await rows.last().locator("summary").click();
       await expect(rows.last().getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
       await rows.first().scrollIntoViewIfNeeded();
       await expect(rows.first()).toBeInViewport();
-      expect(reads).toContain("pc_scroll_19");
-      expect(reads).not.toContain("pc_scroll_18");
+      expect(reads).toEqual(["pc_scroll_19"]);
       expect(new Set(reads).size).toBe(reads.length);
     });
 
@@ -417,9 +494,10 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await page.goto("/connections", { waitUntil: "domcontentloaded" });
         const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
         await expect(connection).toBeVisible();
-        await expect.poll(() => usageReads).toBe(1);
+        expect(usageReads).toBe(0);
         await connection.locator("summary").click();
         const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
+        await expect.poll(() => usageReads).toBe(1);
         await expect(usageReadState.getByText("Usage unavailable", { exact: true })).toBeVisible();
 
         const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
@@ -437,7 +515,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
 
         releaseRetry.resolve();
         await expect(connection.getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
-        await expect(connection.locator("[data-testid='conn-usage-inline']")).toContainText("3 / 10 runs");
+        await expect(connection.locator("summary")).not.toContainText("3 / 10 runs");
         await expect(connection.locator("summary")).toBeFocused();
         expect(usageReads).toBe(2);
         expect(writes).toEqual([]);
@@ -470,6 +548,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
               json: {
                 usage: {
                   status: "unavailable",
+                  reason: "unauthorized",
                   provider: "cloudflare",
                   manageUrl: "https://dash.cloudflare.com/billing",
                 },
@@ -484,6 +563,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
               json: {
                 usage: {
                   status: "unavailable",
+                  reason: "provider_unreachable",
                   provider: "cloudflare",
                   manageUrl: "https://dash.cloudflare.com/billing",
                 },
@@ -503,13 +583,15 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await page.goto("/connections", { waitUntil: "domcontentloaded" });
         const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
         await expect(connection).toBeVisible();
-        await expect.poll(() => usageReads).toBe(1);
+        expect(usageReads).toBe(0);
         await connection.locator("summary").click();
+        await expect.poll(() => usageReads).toBe(1);
         const usageSummary = connection.getByTestId("connection-usage-summary");
         const manageLink = usageSummary.getByRole("link", { name: "Manage on provider" });
         const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
         const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
-        await expect(usageSummary).toContainText("Usage unavailable");
+        await expect(usageSummary).toContainText("Usage unavailable. Check the connection and its permission to read usage.");
+        await expect(connection.locator("summary")).not.toContainText("Check access");
         await expect(manageLink).toHaveAttribute("href", "https://dash.cloudflare.com/billing");
         await expect(retry).toBeVisible();
 
@@ -529,6 +611,8 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await expect(retry).toHaveAttribute("aria-disabled", "false");
         await expect(manageLink).toBeVisible();
 
+        await expect(usageSummary).toContainText("The provider could not return usage.");
+        await expect(connection.locator("summary")).not.toContainText("Usage read failed");
         // Second retry resolves available: focus moves cleanly to <summary> and usage renders.
         await retry.click();
         await secondRetryStarted.promise;
@@ -537,7 +621,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
 
         releaseSecondRetry.resolve();
         await expect(usageSummary).toContainText("4 / 10 runs");
-        await expect(connection.locator("[data-testid='conn-usage-inline']")).toContainText("4 / 10 runs");
+        await expect(connection.locator("summary")).not.toContainText("4 / 10 runs");
         await expect(connection.locator("summary")).toBeFocused();
         await expect(retry).toHaveCount(0);
         expect(usageReads).toBe(3);
@@ -548,7 +632,9 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       }
     });
 
-    test("a late response for the prior list revision cannot replace the current summary", async ({ page }) => {
+    for (const changed of [false, true]) test(
+      changed ? "a late response for the prior list revision cannot replace the current summary"
+        : "same-revision recheck refreshes only the selected summary and ignores the old response", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       let listReads = 0;
       let usageReads = 0;
@@ -556,8 +642,12 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       const releaseOldRead = Promise.withResolvers<void>();
       const oldReadReturned = Promise.withResolvers<void>();
       const writes: string[] = [];
+      const usagePaths: string[] = [];
       page.on("request", (request) => {
         const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/connections/") && url.pathname.endsWith("/usage")) {
+          usagePaths.push(url.pathname);
+        }
         if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
           writes.push(`${request.method()} ${url.pathname}`);
         }
@@ -568,7 +658,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
           listReads++;
           const direct = PORTABLE_PERSONAL_CONNECTIONS[0];
           const operator = PORTABLE_PERSONAL_CONNECTIONS[1];
-          const updatedAt = listReads === 1 ? "2026-12-01T00:00:00.000Z" : "2026-12-02T00:00:00.000Z";
+          const updatedAt = changed && listReads > 1 ? "2026-12-02T00:00:00.000Z" : "2026-12-01T00:00:00.000Z";
           return route.fulfill({
             json: { connections: [{ ...direct, updatedAt }, operator] },
           });
@@ -596,23 +686,27 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       });
       try {
         await page.goto("/connections", { waitUntil: "domcontentloaded" });
-        await oldReadStarted.promise;
         const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
         await connection.locator("summary").click();
+        await oldReadStarted.promise;
         const retained = await connection.elementHandle();
         await expect(connection.getByRole("button", { name: "Retry usage" })).toHaveCount(0);
         // Simulate the explicit connection check that refreshes this same
         // list, while the old revision's provider read is still outstanding.
         await connection.getByRole("button", { name: "Test connection", exact: true }).click();
-        const pill = connection.getByTestId("conn-usage-inline");
-        await expect(pill).toHaveText("8 / 10 runs");
+        const usageSummary = connection.getByTestId("connection-usage-summary");
+        await expect(usageSummary).toHaveText(/8 \/ 10 runs/u);
         expect(listReads).toBe(2);
         expect(usageReads).toBe(2);
+        expect(usagePaths).toEqual([
+          `/api/v1/connections/${CONNECTION.id}/usage`,
+          `/api/v1/connections/${CONNECTION.id}/usage`,
+        ]);
         expect(await retained?.evaluate(node => node.isConnected && node.hasAttribute("open"))).toBe(true);
         releaseOldRead.resolve();
         await oldReadReturned.promise;
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-        await expect(pill).toHaveText("8 / 10 runs");
+        await expect(usageSummary).toHaveText(/8 \/ 10 runs/u);
         expect(writes).toEqual(["POST " + check]);
       } finally {
         releaseOldRead.resolve();
@@ -946,18 +1040,25 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await returned.locator(".conn-apps").getByRole("button", { name: "Retry", exact: true }).click();
         await retryStarted.promise;
         await expect(restoredAppLink).toHaveCount(0);
-        // The usage read is still in flight. Retrying the app list must not
-        // conflate the two messages or repeat a provider read.
+        // Restoring and retrying the app list do not start a provider read.
         const appCheck = returned.locator(".conn-apps").getByRole("status");
         await expect(appCheck).toHaveText("Checking…");
         await expect(appCheck).toHaveAccessibleName("Used by");
-        const balance = returned.locator(".conn-usage-state").getByRole("status");
-        await expect(balance).toHaveText("Loading usage…");
+        expect(returnedBalanceReads).toBe(0);
+        await expect(returned.locator(".conn-usage-state")).toHaveCount(0);
         releaseRetry.resolve();
         await expect(returned.getByRole("link", { name: "Repository Office", exact: true })).toBeVisible();
         await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toBeVisible();
         await expect(appCheck).toHaveCount(0);
-        await expect(balance).toBeVisible();
+        // A restored detail can request usage without closing and reopening it.
+        const showUsage = returned.getByRole("button", { name: "Show usage", exact: true });
+        await showUsage.focus();
+        await page.keyboard.press("Enter");
+        await expect(returned.locator("summary")).toBeFocused();
+        await expect(returned).toHaveAttribute("open", "");
+        await expect(showUsage).toHaveCount(0);
+        const balance = returned.locator(".conn-usage-state").getByRole("status");
+        await expect(balance).toHaveText("Loading usage…");
         releaseBalance.resolve();
         await expect(returned.getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
         await expect(balance).toHaveCount(0);

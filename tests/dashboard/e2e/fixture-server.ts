@@ -2,6 +2,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { resolvePortablePort } from "./portable-origin.ts";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   PORTABLE_AUTHORITY_GUARD,
   PORTABLE_APPS,
   PORTABLE_APP_MEMBERS,
@@ -22,7 +23,9 @@ import {
 
 const port = resolvePortablePort();
 
-const distRoot = resolve(import.meta.dir, "../../../dashboard/dist");
+const distRoot = process.env.TAKOSUMI_E2E_DIST_ROOT
+  ? resolve(process.env.TAKOSUMI_E2E_DIST_ROOT)
+  : resolve(import.meta.dir, "../../../dashboard/dist");
 const indexFile = Bun.file(join(distRoot, "index.html"));
 if (!(await indexFile.exists())) {
   throw new Error(
@@ -67,7 +70,7 @@ function page(value: unknown, field: string): unknown {
 // Per-app install attempt routes, including the workspace-less collection and
 // the legacy workspace collection alias. Cases that need a particular app
 // (connections, settings, failures) stub these with their own fixture instance.
-const installAttempts = createInstallAttemptFixture({ workspaceId: "ws_alpha" });
+const installAttempts = createInstallAttemptFixture({ ...PORTABLE_CUSTOMER_EXECUTION, workspaceId: "ws_alpha" });
 
 async function installAttemptResponse(request: Request, url: URL): Promise<Response | undefined> {
   const text = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();

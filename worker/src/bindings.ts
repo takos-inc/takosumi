@@ -34,6 +34,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_SHARED_AUTH_CLIENT_AUTH_METHOD?: string;
   readonly TAKOSUMI_SHARED_AUTH_SESSION_SECRET?: string;
   readonly TAKOSUMI_CAPSULE_OWNER_SUBJECT?: import("../../deploy/shared/runtime-composition/accounts_oidc_client_registration.ts").CapsuleOwnerSubjectPort;
+  /** Private issuer entrypoint; never carries a signing key into this Worker. */
+  readonly TAKOSUMI_FEDERATED_ASSERTION_ISSUER?: import("../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts").HostedFederatedAssertionPort;
   /** Explicit rollback switch for the Phase 3 legacy Workspace mutation freeze. */
   readonly TAKOSUMI_ACCOUNTS_WORKSPACE_MUTATIONS_FROZEN?: string;
   /** ISO date or HTTP-date announced as `Sunset` on legacy Workspace routes. */
@@ -263,6 +265,17 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * handoff links (no billing HTML proxying or client-certificate mTLS).
    */
   readonly TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN?: string;
+  /** Operator-reviewed HTTPS origin for payment setup. Never taken from a browser command. */
+  readonly TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN?: string;
+  /** Private, explicit Takoserver Account billing RPC for the current browser RP session. */
+  readonly TAKOSUMI_WEB_BILLING?: {
+    webBilling(input: {
+      v: 1;
+      subject: string;
+      sid: string;
+      command: import("../../deploy/platform/web-billing.ts").WebBillingCommand;
+    }): Promise<Response>;
+  };
   /** Dedicated AES-GCM/HKDF state secret for Takoform v1 Direct Login flows. */
   readonly TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET?: string;
   /**
@@ -272,6 +285,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_TAKOFORM_RUNNER_MODE?: string;
   /** Digest-pinned public OCI Runner image (`<registry>/<repo>@sha256:<64-hex>`). */
   readonly TAKOSUMI_TAKOFORM_RUNNER_IMAGE?: string;
+  /** Private transport to the operator's execution Host. Never a user-selected URL. */
+  readonly TAKOSUMI_EXECUTION_HOST?: { fetch(request: Request): Promise<Response> };
   /**
    * Optional comma/whitespace-separated provider allowlist ceiling enforced
    * across compatibility checks, policy evaluation, and Runner execution.

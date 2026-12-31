@@ -229,16 +229,20 @@ const IS_ACCOUNT_AUTHENTICATION_FENCED_SQL = `
 
 // Each lookup uses the existing (bucket, key) primary key. Revocation is row
 // presence, whereas a decoded null alias/lock is absent in the identity store.
-const FIND_HOSTED_GRANT_AUTHORITY_SQL = `
-  SELECT hosted_grant.document AS grant_document,
+function hostedGrantAuthoritySql(mode: "token" | "linked"): string {
+  // A token supplies its own session to match. A linked RP only has a SID,
+  // so read the session key and invitation from the very same snapshot.
+  const linked = mode === "linked";
+  return `
+  SELECT hosted_grant.document AS grant_document,${linked ? " account.document AS account_document," : ""}
     (SELECT document FROM ${d1AccountsTableNames.documents}
       WHERE bucket = 'authentication_generations' AND key = ?2) AS generation_document
   FROM ${d1AccountsTableNames.documents} hosted_grant
+  JOIN ${d1AccountsTableNames.documents} account
+    ON account.bucket = 'accounts' AND account.key = ?2
   WHERE hosted_grant.bucket = 'hosted_oidc_grants' AND hosted_grant.key = ?1
-    AND EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} account
-      WHERE account.bucket = 'accounts' AND account.key = ?2
-        AND json_extract(account.document, '$.subject') = ?2
-        AND json_type(account.document, '$.disabledAt') IS NULL)
+    AND json_extract(account.document, '$.subject') = ?2
+    AND json_type(account.document, '$.disabledAt') IS NULL
     AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} alias
       WHERE alias.bucket = 'canonical_accounts' AND alias.key = ?2
         AND json_type(alias.document) <> 'null')
@@ -251,9 +255,23 @@ const FIND_HOSTED_GRANT_AUTHORITY_SQL = `
             AND operation.key = json_extract(lock.document, '$.operationId')
             AND json_extract(operation.document, '$.status') = 'active'))
     AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents}
-      WHERE bucket = 'hosted_oidc_revoked_sessions' AND key = ?3)
+      WHERE bucket = 'hosted_oidc_revoked_sessions' AND key = ${linked
+        ? "json_extract(hosted_grant.document, '$.issuerSessionId')" : "?3"})
     AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents}
-      WHERE bucket = 'hosted_oidc_revoked_clients' AND key = ?4)`;
+      WHERE bucket = 'hosted_oidc_revoked_clients' AND key = ${linked ? "?3" : "?4"})`;
+}
+
+const FIND_HOSTED_GRANT_AUTHORITY_SQL = hostedGrantAuthoritySql("token");
+const FIND_LINKED_GRANT_AUTHORITY_SQL = hostedGrantAuthoritySql("linked");
+
+const CURRENT_CANONICAL_ACCOUNT_SQL = `
+  FROM ${d1AccountsTableNames.documents} a
+  WHERE a.bucket = 'accounts' AND a.key = ?1
+    AND json_extract(a.document, '$.subject') = ?1
+    AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} alias
+      WHERE alias.bucket = 'canonical_accounts' AND alias.key = ?1
+        AND json_type(alias.document) <> 'null')
+    AND (${IS_ACCOUNT_AUTHENTICATION_FENCED_SQL}) = 0`;
 
 interface HostedGrantAuthorityRow {
   readonly grant_document: string | null;
@@ -760,17 +778,19 @@ export class D1AccountsStore implements AccountsStore {
    * In particular do not follow an alias to a different payer. */
   async isCurrentCanonicalAccount(subject: TakosumiSubject): Promise<boolean> {
     await this.initialize();
-    const row = await this.#db.prepare(`
-      SELECT 1 AS current_account
-      FROM ${d1AccountsTableNames.documents} a
-      WHERE a.bucket = 'accounts' AND a.key = ?1
-        AND json_extract(a.document, '$.subject') = ?1
-        AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} alias
-          WHERE alias.bucket = 'canonical_accounts' AND alias.key = ?1
-            AND json_type(alias.document) <> 'null')
-        AND (${IS_ACCOUNT_AUTHENTICATION_FENCED_SQL}) = 0`)
+    const row = await this.#db.prepare(`SELECT 1 AS current_account ${CURRENT_CANONICAL_ACCOUNT_SQL}`)
       .bind(subject).first<{ readonly current_account: number }>();
     return row?.current_account === 1;
+  }
+
+  /** Use the live account and its authentication fence together for invitations. */
+  async findCurrentCanonicalAccount(subject: TakosumiSubject): Promise<TakosumiAccountRecord | undefined> {
+    await this.initialize();
+    const row = await this.#db.prepare(`SELECT a.document ${CURRENT_CANONICAL_ACCOUNT_SQL}`)
+      .bind(subject).first<{ document: string }>();
+    if (!row) return undefined;
+    const account = JSON.parse(row.document) as TakosumiAccountRecord | null;
+    return account?.subject === subject && account.disabledAt === undefined ? account : undefined;
   }
 
   async isAccountAuthenticationFenced(subject: TakosumiSubject): Promise<boolean> {
@@ -811,6 +831,26 @@ export class D1AccountsStore implements AccountsStore {
     return row ? decodeHostedGrantAuthority(row) : undefined;
   }
 
+  /** A linked session has no caller-supplied issuer session ID. The issuer
+   * checks expiry, scopes and the invitation immediately on this live read. */
+  async findLinkedHostedGrantAuthority(
+    input: Pick<HostedGrantAuthorityInput, "sid" | "subject" | "clientId">,
+  ): Promise<(HostedGrantAuthoritySnapshot & { readonly account: TakosumiAccountRecord }) | undefined> {
+    await this.initialize();
+    const row = await this.#db.prepare(FIND_LINKED_GRANT_AUTHORITY_SQL)
+      .bind(input.sid, input.subject, input.clientId)
+      .first<HostedGrantAuthorityRow & { account_document: string }>();
+    if (!row) return undefined;
+    const snapshot = decodeHostedGrantAuthority(row);
+    if (!snapshot) return undefined;
+    const { grant } = snapshot;
+    if (grant.sid !== input.sid || grant.subject !== input.subject || grant.clientId !== input.clientId ||
+        typeof grant.issuerSessionId !== "string" || !grant.issuerSessionId.trim()) return undefined;
+    const account = JSON.parse(row.account_document) as TakosumiAccountRecord | null;
+    return account && account.subject === input.subject && account.disabledAt === undefined
+      ? { ...snapshot, account } : undefined;
+  }
+
   async findHostedGrantAuthorityWithAccessToken(input: HostedGrantAuthorityInput, token: string) {
     await this.initialize();
     const row = await this.#db.prepare(FIND_HOSTED_GRANT_WITH_ACCESS_TOKEN_SQL)
@@ -821,6 +861,9 @@ export class D1AccountsStore implements AccountsStore {
     return record ? { record, authority: decodeHostedGrantAuthority(row) } : undefined;
   }
   findHostedOidcGrantForSession(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<HostedOidcGrantRecord | undefined> { return this.#hosted.findHostedOidcGrantForSession(input); }
+  hasHostedOidcGrantHistoryForSession(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<boolean | undefined> { return this.#hosted.hasHostedOidcGrantHistoryForSession(input); }
+  hasHostedOidcFirstPartyDecline(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<boolean | undefined> { return this.#hosted.hasHostedOidcFirstPartyDecline(input); }
+  recordHostedOidcFirstPartyDecline(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject; declinedAt: number}): Promise<void> { return this.#hosted.recordHostedOidcFirstPartyDecline(input); }
   findHostedOidcGrantForCode(authorizationCodeHash: string): Promise<HostedOidcGrantRecord | undefined> { return this.#hosted.findHostedOidcGrantForCode(authorizationCodeHash); }
   revokeHostedOidcGrant(sid: string, now: number): Promise<void> { return this.#hosted.revokeHostedOidcGrant(sid, now); }
   revokeHostedOidcSessionGrants(issuerSessionId: string, now: number): Promise<void> { return this.#hosted.revokeHostedOidcSessionGrants(issuerSessionId, now); }

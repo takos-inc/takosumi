@@ -1,10 +1,12 @@
 # Dashboard browser E2E
 
-Takosumi's portable gate runs a real Chrome browser against the built dashboard
-and a same-origin, authenticated mock API. It does not deploy, use a provider,
-or require credentials. The fixture covers dashboard bootstrap, Workspace
-switching, `/new`, repository-owned launcher URLs, and ObjectBucket customer-key
-controls.
+Takosumi's portable runner builds the dashboard into a private temporary dist
+for each invocation, serves that exact build to a real Chrome browser, and
+removes it after Playwright exits. Runs do not share or clear `dashboard/dist`.
+The browser uses a same-origin, authenticated mock API. It requires no cloud
+credentials and performs no deployments. The fixture covers dashboard bootstrap,
+Workspace switching, `/new`, repository-owned launcher URLs, and ObjectBucket
+customer-key controls.
 
 The `public-live` profile is a separate unauthenticated, read-only release
 probe. It needs only the official dashboard base URL and the exact lowercase
@@ -112,6 +114,34 @@ bun run dashboard:e2e:public-live
 The same two values may be supplied explicitly for operator tooling with
 `--base-url <http(s)-url>` and `--worker-version-id <lowercase-uuid>` (or
 `--expected-worker-version-id`) on the direct runner command.
+
+Shared staging uses an external OIDC issuer. To check a signed-out install,
+supply the exact app and issuer Worker Versions to this separate profile.
+
+```bash
+TAKOSUMI_E2E_BASE_URL=https://app-staging.takosumi.com \
+TAKOSUMI_E2E_EXPECTED_WORKER_VERSION_ID="<app-worker-uuid>" \
+TAKOSUMI_E2E_SHARED_AUTH_ISSUER_ORIGIN=https://auth-staging.takos.jp \
+TAKOSUMI_E2E_EXPECTED_ISSUER_VERSION_ID="<issuer-worker-uuid>" \
+bun scripts/run-dashboard-browser-e2e.ts shared-staging-signed-out
+```
+
+The runner selects one fixed case and accepts no Playwright arguments. It
+requires the two exact staging origins and immutable Version UUIDs, and uses
+fresh cookie-free request contexts. It fetches only allowlisted app documents,
+the signed-out dashboard session and issuer discovery/JWKS. A fresh Chromium
+page loads the real install link. It permits only the required app GETs and
+intercepts the issuer authorization navigation with a local 204. This keeps
+the original document available while the browser checks the JSON response.
+On Linux the probe launches with a temporary home to avoid selecting an
+operator's client certificate. The probe discards that home on exit.
+Edge telemetry is fulfilled locally. Redirects, writes, an unexpected sign-in page,
+wrong destinations or Version headers, unexpected login JSON, OAuth
+client/callback/scope/PKCE changes, or a changed install return path fail the
+case. It checks that the SPA starts exactly one JSON login from the canonical
+`/new` path with the source intact, but never contacts the issuer authorization
+endpoint. There is no sign-in submission or install. The authenticated return
+journey has its own checks below.
 
 The shared-account install-return profile is a separately selected staging
 journey. It requires the staging app URL, external storage state, both

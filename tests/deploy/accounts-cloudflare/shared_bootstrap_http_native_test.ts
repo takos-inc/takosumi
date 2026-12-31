@@ -130,7 +130,9 @@ afterAll(async () => {
   if (built) await rm(built.directory, { recursive: true, force: true });
 });
 
-const clients = AUTH_STAGING_CLIENTS.map((client) => ({ ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account" }));
+const clients = AUTH_STAGING_CLIENTS.map((client) => "clientSecretEnv" in client
+  ? { ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account" }
+  : { ...client, tokenEndpointAuthMethod: "none", enabled: true });
 const bindings = {
   TAKOSUMI_ENVIRONMENT: "staging",
   TAKOSUMI_REQUEST_PHASE_DIAGNOSTICS: "true",
@@ -147,8 +149,7 @@ const bindings = {
     { providerId: "github", protocol: "oauth2", verificationProfile: "github-oauth", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback` },
   ]),
   TAKOSUMI_VERSION_METADATA: { id: "fixture-bootstrap-native" },
-  ...Object.fromEntries(["R2_ARTIFACTS", "R2_SOURCE", "R2_STATE", "R2_BACKUPS", "COORDINATION", "RUN_OWNER", "RUNNER"].map((name) => [name, {}])),
-  ...Object.fromEntries(["TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET", "TAKOSUMI_ACCOUNT_SESSION_HASH_SALT", "TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET", "TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET", "TAKOSUMI_ACCOUNTS_SUBJECT_SECRET", "TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET", "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET", "TAKOSUMI_SECRET_STORE_PASSPHRASE", "TAKOSUMI_DEPLOY_CONTROL_TOKEN"].map((name) => [name, "fixture-only-not-a-real-secret-32-bytes"])),
+  ...Object.fromEntries(["TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET", "TAKOSUMI_ACCOUNT_SESSION_HASH_SALT", "TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET", "TAKOSUMI_ACCOUNTS_SUBJECT_SECRET", "TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET", "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET", "TAKOSUMI_SECRET_STORE_PASSPHRASE", "TAKOSUMI_DEPLOY_CONTROL_TOKEN"].map((name) => [name, "fixture-only-not-a-real-secret-32-bytes"])),
 };
 
 for (const mode of ["baseline","disconnect","organization"]) test(`native default Accounts HTTP bootstrap ${mode} preserves its original lifetime`, async () => {

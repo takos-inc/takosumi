@@ -92,6 +92,9 @@ describe("P0 Runner arbitrary provider RCE guard", () => {
       ],
       requireMirror: true,
     });
+    expect(operatorProviderPolicyCeilingFromEnv({
+      [TAKOSUMI_ALLOWED_PROVIDERS_ENV]: "registry.internal.example:8443/acme/widgets",
+    })?.allowedProviders).toEqual(["registry.internal.example:8443/acme/widgets"]);
 
     // Malformed provider addresses fail closed.
     expect(() =>
@@ -547,6 +550,28 @@ describe("P0 Runner arbitrary provider RCE guard", () => {
       credential: "session",
     });
     expect(patchRes?.status).toBe(403);
+
+    const consentUrl = new URL(`https://app.example.test/api/v1/workspaces/${ws.id}`);
+    const consentRes = await handleAuthenticatedControlRoute({
+      request: new Request(consentUrl, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ policy: {
+          customerComputeCommands: { localExec: true, externalDataSource: true },
+        } }),
+      }),
+      url: consentUrl, store: accountsStore,
+      operations: service.operations as never, subject, credential: "session",
+    });
+    expect(consentRes?.status).toBe(200);
+    const malformedConsent = await handleAuthenticatedControlRoute({
+      request: new Request(consentUrl, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ policy: { customerComputeCommands: { localExec: "true" } } }),
+      }),
+      url: consentUrl, store: accountsStore,
+      operations: service.operations as never, subject, credential: "session",
+    });
+    expect(malformedConsent?.status).toBe(400);
 
     // Direct WorkspacesService mutation also rejects forbidden policy.
     await expect(
@@ -1789,16 +1814,52 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
       expect(
         await coreService.operations.resolveStableSourceTag(
           "https://github.com/example/app.git",
-          { accountId: "tsub_worker_native_tag" },
+          { accountId: "tsub_worker_native_tag", currentCommit: "b".repeat(40),
+            ...(i % 2 === 0 ? { metadataOnly: true as const } : {}) },
         ),
       ).toEqual({ tag: "v1.0.0", commit: "a".repeat(40) });
     }
+    expect(coreService.operations.canReadStableSourceTagWithoutRun()).toBe(true);
     expect(calls).toBe(4);
     const counts = await store.countAccountRunQuotaUsage(
       "tsub_worker_native_tag",
       { daySinceMs: 0, monthSinceMs: 0 },
     );
     expect(counts).toEqual({ active: 0, lastDay: 0, lastMonth: 0 });
+    await expect(coreService.operations.resolveStableSourceTag(
+      "https://github.com/example/app.git",
+      { accountId: "tsub_worker_native_tag", metadataOnly: true },
+    )).rejects.toMatchObject({ code: "invalid_argument" });
+    for (const usesContainer of [true, undefined] as const) {
+      let unexpectedJobs = 0;
+      const fallback = await createTakosumiService({
+        ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+        runtimeConfig: { environment: "test" },
+        opentofuControlStore: new InMemoryOpenTofuControlStore(),
+        opentofuRunner: {
+          ...(usesContainer === undefined ? {} : { resolveStableSourceTagUsesContainer: usesContainer }),
+          async resolveStableSourceTag() {
+            unexpectedJobs++;
+            return { tag: "v1.0.0", commit: "a".repeat(40) };
+          },
+        } as unknown as Parameters<typeof createTakosumiService>[0]["opentofuRunner"],
+        secretCrypto: new PartitionedSecretBoundaryCrypto({ globalPassphrase: TEST_SECRET }),
+        runtimeEnv: {
+          TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+          TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+          [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+          [RUN_QUOTA_MAX_PER_DAY_ENV]: "1",
+          [RUN_QUOTA_MAX_PER_MONTH_ENV]: "1",
+        },
+      });
+      expect(fallback.operations.canReadStableSourceTagWithoutRun()).toBe(false);
+      await expect(fallback.operations.resolveStableSourceTag(
+        "https://github.com/example/app.git",
+        { accountId: "tsub_worker_native_tag", currentCommit: "b".repeat(40), metadataOnly: true },
+      )).rejects.toMatchObject({ code: "failed_precondition",
+        message: "Run-free source tag metadata is unavailable" });
+      expect(unexpectedJobs).toBe(0);
+    }
   });
 
   test("[P0-2] TAKOSUMI_DISABLE_SOURCE_BUILD blocks InstallConfig writes, Plan/Apply creation, and Runner dispatch", async () => {

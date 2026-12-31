@@ -9,7 +9,9 @@ credentials, and release records never belong in this public repository.
 
 Publication, local recovery, and platform deployment have separate authorities:
 
-- `takosumi-runner-image build` is the only runner image publication mutation.
+- `takosumi-runner-image build` owns image publication for the Cloudflare
+  reference composition. The external GHCR handoff below has no access to
+  its registry, publication journal or Worker deployment.
 - `takosumi-runner-image recover-journal` is the only operation that can bind a
   replacement local publication-journal inode. It writes private local metadata
   only and never calls a registry or provider.
@@ -33,6 +35,95 @@ All commands are exposed through Takosumi's single `bun run deploy` entrypoint.
 requires a bounded named `--review` identity. `recover-journal` always requires
 both `--execute` and a named reviewer. `reconcile` is image-readback-only and
 never accepts `--execute`.
+
+## Staging a verified image for an external execution host
+
+The Cloudflare reference composition above publishes to its own registry.
+An external execution host may instead consume a public GHCR digest. The
+existing Publish Runner Image workflow has a separate staging path for the
+standard Runner. It never changes a running host or publishes a Git release.
+
+1. Review a successful standard Runner proof on the same branch. Record its
+   full source commit and numeric workflow run ID. The signed artifact must
+   still be available. Check that the source is an ancestor and that the
+   Runner and proof workflow have not changed.
+2. Select `staging` in Publish Runner Image. Enter
+   `staging-native-<40 lowercase hex characters>-<proof run ID>` as the tag.
+   The staging repository is public, so only use the public standard image.
+   The separate `release` option rebuilds a release image and requires an
+   explicit release tag. It refuses the staging prefix.
+3. Read-only verification binds both signed files to the same GitHub-hosted
+   workflow, repository and commit. The publishing job checks the signed
+   archive digest again, loads the existing image and verifies the Linux
+   amd64 identity and manifest descriptor. It writes only the new staging
+   tag after an explicit missing-manifest response.
+4. Compare the registry manifest by digest with the signed descriptor. Use
+   only this digest in the external host's own mirror and deployment review.
+   A failed or interrupted push requires inspection of that exact reference.
+   If the tag exists, never overwrite it. A missing result or digest mismatch
+   must keep the previous image active until reconciled.
+
+### Rotate an attached staging customer image
+
+Use the existing staging customer Container surface. The image of an
+enrolled customer host stays pinned when Takoserver updates its own
+Compute deployment. For code-only maintenance, compare each service
+against its own pin and keep all bindings and runtime settings unchanged.
+
+For an image update, keep the current operator pin and a separate candidate
+pin outside the repository. Use the same customer, verified connection and
+Workspace. Derive the new profile IDs from the connection revision and
+the new image digest. The standard Web runner, active Compute image and
+mirrored image in the same Cloudflare account must agree on the candidate
+digest. Preserve both the Workspace and personal options.
+
+If a recheck or credential update already changed the connection revision,
+the active deployment can still identify its old image. The release command
+requires a matching historical Workspace registration, both original profiles
+in the serving Web configuration, the private dependencies and the same
+verified owner and account. This allows code maintenance with the existing
+configuration. The old identity cannot authorize a launch. Only the current
+verified revision can define the replacement profiles. An active old
+registration blocks image rotation until its owner retires it. A missing or
+ambiguous record stops the operation.
+
+1. Reconcile running tasks, uncertain results and outstanding approvals.
+   The customer retires existing registrations from settings. An operator
+   cannot transfer consent or remove a registration through this operation.
+   Use fresh target profiles with no registration or run history. Read
+   the current state again immediately before changing the authority.
+2. If code has changed, review and deploy that code separately while the
+   old pair is intact. An image update requires unchanged code. Run each
+   step with a clean reviewed commit and the private pin files.
+
+```sh
+bun run deploy -- takosumi-customer-container-staging image-plan \
+  --role authority --pin "$CURRENT_PIN" --next-pin "$NEXT_PIN"
+bun run deploy -- takosumi-customer-container-staging image-update \
+  --role authority --pin "$CURRENT_PIN" --next-pin "$NEXT_PIN" \
+  --predecessor "$VERSION" --confirmation "$REVIEWED_PLAN" --reviewer "$REVIEWER"
+```
+
+3. Inspect the serving authority and repeat both commands for `--role host`
+   using the host's own predecessor and plan. Only the authority's pin and
+   then the host's digest and matching Container image can change. Keep
+   the same Durable Object namespace, storage, private routes and owner.
+4. Use the existing `takosumi-platform-staging-customer-runner` surface
+   after both dependencies serve the new pins. Replace only the two profile
+   IDs, their digest and their positions in the enabled list. Changing Web
+   defaults, the connection or who pays requires a different operation.
+5. The customer registers the replacement option, accepts its costs and
+   selects it in settings. A new run needs new evidence and approval.
+   Check the actual launch and the user's app before reporting success.
+
+Switching the authority first prevents the old host from verifying new
+requests. The initial D1 check alone cannot exclude a concurrent action.
+If a registration or launch raced the switch, the readback reports
+`customer_staging_image_switched_reconcile_before_continuing` and the
+host cannot advance. Keep the registration and resolve any pending work.
+Re-read both serving versions, registrations and active tasks before
+continuing from the first incomplete step. Never infer success from an upload or roll back to reactivate an old
+registration. Do not repeat a task whose outcome is unknown.
 
 ## Source and configuration gates
 

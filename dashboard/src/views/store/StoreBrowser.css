@@ -310,20 +310,9 @@
   margin-top: 0;
   flex: none;
 }
-/* Reserve the localized Install width while checking existing apps. Otherwise
-   the category can jump to a new line on every card and displace Back focus. */
-.tcs-page-list .tcs-card-actions:empty { pointer-events: none; }
-.tcs-page-list .tcs-card-actions::before {
-  content: attr(data-action-label);
-  visibility: hidden;
-  border: 1px solid transparent;
-}
-.tcs-page-list .tcs-card-actions::before,
-.tcs-page-list .tcs-card-actions > * {
-  grid-area: 1 / 1;
-  justify-content: center;
-}
-.tcs-page-list .tcs-card-actions::before,
+/* The heading already has a full-card hit target. Leave room for the
+   description when there is no installed app or pending action. */
+.tcs-page-list .tcs-card-actions:empty { display: none; }
 .tcs-page-list .tcs-card-actions .tcs-btn {
   display: inline-flex;
   align-items: center;
@@ -501,6 +490,27 @@
   min-width: 44px;
   min-height: 44px;
   white-space: nowrap;
+}
+.tcs-source-outage {
+  flex-wrap: wrap;
+  gap: 0 var(--tg-s-2, 8px);
+  margin-bottom: var(--tg-s-2, 8px);
+  padding: 0 0 0 var(--tg-s-2, 8px);
+  border: 0;
+  border-inline-start: 2px solid var(--tg-warn, #b26a09);
+  border-radius: 0;
+  background: transparent;
+}
+.tcs-source-outage > span { min-width: 0; flex: 1 1 18rem; overflow-wrap: anywhere; }
+.tcs-source-outage .tcs-btn {
+  padding-inline: var(--tg-s-2, 8px);
+}
+.tcs-source-outage .tcs-outage-settings {
+  color: var(--tg-accent-text);
+  background: transparent;
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
 .tcs-inventory { justify-content: space-between; }
 .tcs-inventory span { min-width: 0; overflow-wrap: anywhere; }
@@ -752,7 +762,6 @@
     height: 48px;
     border-radius: 12px;
   }
-  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     width: auto;
     min-width: 78px;
@@ -827,7 +836,6 @@
   .tcs-page-list .tcs-app-mono {
     font-size: min(1rem, 18px);
   }
-  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-width: 72px;
     padding-inline: 11px;
@@ -839,7 +847,6 @@
 @container dashboard-shell (width < 18rem) {
   .tcs-page-list .tcs-card-top { grid-template-columns: auto minmax(0, 1fr); }
   .tcs-page-list .tcs-card-actions { grid-column: 1 / -1; justify-self: start; min-width: 0; }
-  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-width: 0;
     max-width: 100%;
@@ -854,7 +861,6 @@
 @media (pointer: coarse), (max-width: 640px) {
   .tcs-btn,
   .tcs-btn.tcs-sm,
-  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-height: 44px;
   }

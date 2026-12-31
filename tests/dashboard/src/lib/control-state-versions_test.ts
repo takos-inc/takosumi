@@ -184,6 +184,31 @@ describe("listActivity", () => {
 });
 
 describe("getStateVersion", () => {
+  test.each([
+    [200, { status: 0, code: "request_timeout" }],
+    [403, { status: 403, isHttpStatusFallback: true }],
+    [404, { status: 404, isHttpStatusFallback: true }],
+  ] as const)("a stalled current version body preserves HTTP %i and releases the read", async (status, expected) => {
+    jest.useFakeTimers();
+    let signal: AbortSignal | null | undefined;
+    globalThis.fetch = async (_url, options) => {
+      signal = options?.signal;
+      const response = Response.json({}, { status });
+      Object.defineProperty(response, "json", { value: () => new Promise(() => {}) });
+      return response;
+    };
+    try {
+      const result = getStateVersion("state_1").catch(error => error);
+      await new Promise<void>(resolve => realSetImmediate(resolve));
+      jest.advanceTimersByTime(30_000);
+      await expect(result).resolves.toMatchObject(expected);
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+
   test("GETs the stateVersion route and unwraps `stateVersion`", async () => {
     const captured = stubFetch({ stateVersion: STATE_VERSION });
     const got = await getStateVersion("state 1");

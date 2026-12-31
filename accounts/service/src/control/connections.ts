@@ -55,6 +55,7 @@ import type {
   ProviderBindings,
   ProviderBindingSet,
   ProviderConnection,
+  ConnectionUsageSummary,
 } from "takosumi-contract/connections";
 import { isWorkspaceBindableOperatorConnection } from "takosumi-contract/connections";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
@@ -122,6 +123,8 @@ import {
   booleanValue,
   connectionCredentialFiles,
   connectionScopeHints,
+  FEDERATED_LEASE_PROVENANCE,
+  hasReservedAutoConnectProviderSettings,
   isJsonValue,
   isPlainJsonObject,
   jsonRecordValue,
@@ -205,9 +208,7 @@ export async function handleConnections(
       return errorJson("connection_not_found", "connection not found", 404);
     }
     return await connectionItemOp(
-      operations,
-      store,
-      ctx.session,
+      ctx,
       connectionId,
       segments[2],
     );
@@ -670,6 +671,9 @@ async function createControlConnection(
       );
     }
   }
+  if (hasReservedAutoConnectProviderSettings(body.scopeHints)) {
+    return errorJson("invalid_request", "scopeHints.providerSettings contains reserved fields.", 400);
+  }
   const scopeHints = connectionScopeHints(body.scopeHints);
   // The display hint is optional. If supplied, compare it with the recipe's
   // non-secret endpoint before saving. Never project values from the vault.
@@ -747,12 +751,11 @@ async function createControlConnection(
  * (404).
  */
 async function connectionItemOp(
-  operations: ControlPlaneOperations,
-  store: AccountsStore,
-  session: ControlSession,
+  ctx: ControlDispatchContext,
   connectionId: string,
   op: "test" | "revoke",
 ): Promise<Response> {
+  const { operations, session } = ctx;
   if (!connectionId) {
     return errorJson("connection_not_found", "connection not found", 404);
   }
@@ -774,8 +777,13 @@ async function connectionItemOp(
   if (!workspaceId) {
     if (connection.scope === "personal" && connection.ownerAccountId === session.subject && session.workspaceId === undefined) {
       if (op === "test") return json(await operations.testConnection(rawConnectionId, undefined, session.subject));
+      const withdrawal = await withdrawAutoConnectedPreset(ctx, connection);
+      if (withdrawal) return withdrawal;
+      if (!autoConnectedGrant(connection, session.subject)) {
+        const dismissal = await dismissMatchingLegacyPreset(ctx, connection);
+        if (dismissal) return dismissal;
+      }
       await operations.revokeConnection(rawConnectionId, undefined, session.subject);
-      await recordAutoConnectPresetDismissals(operations, store, session.subject, connection);
       return new Response(null, { status: 204 });
     }
     return errorJson("connection_not_found", "connection not found", 404);
@@ -819,7 +827,6 @@ async function connectionItemOp(
     managementAuthority(),
     session.subject,
   );
-  await recordAutoConnectPresetDismissals(operations, store, session.subject, connection);
   return new Response(null, { status: 204 });
 }
 
@@ -893,6 +900,15 @@ async function connectionItemUsage(
   session: ControlSession,
   connectionId: string,
 ): Promise<Response> {
+  const reply = (usage: ConnectionUsageSummary) => {
+    // Reopening an application requires the signed-in owner in a browser.
+    // Mobile and API clients keep the read-only usage projection.
+    if (session.credential !== "session" && usage.resumeUrl !== undefined) {
+      const { resumeUrl: _resumeUrl, ...readonlyUsage } = usage;
+      return json({ usage: readonlyUsage }, 200, { "cache-control": "no-store" });
+    }
+    return json({ usage }, 200, { "cache-control": "no-store" });
+  };
   const limited = consumeConnectionUsageRateLimit(session.subject);
   if (limited) return limited;
   if (!connectionId) {
@@ -920,7 +936,7 @@ async function connectionItemUsage(
       const usage = operations.readConnectionUsage
         ? await operations.readConnectionUsage(rawConnectionId, undefined, session.subject)
         : { status: "unsupported" as const };
-      return json({ usage }, 200, { "cache-control": "no-store" });
+      return reply(usage);
     }
     return errorJson("connection_not_found", "connection not found", 404);
   }
@@ -953,7 +969,7 @@ async function connectionItemUsage(
         session.subject,
       )
     : { status: "unsupported" as const };
-  return json({ usage }, 200, { "cache-control": "no-store" });
+  return reply(usage);
 }
 
 async function resolveConnectionItemTarget(
@@ -1152,6 +1168,9 @@ async function startConnectionOAuth(
     return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
   }
   const body = (await readJsonObject(request)) ?? {};
+  if (hasReservedAutoConnectProviderSettings(body.scopeHints)) {
+    return errorJson("invalid_request", "scopeHints.providerSettings contains reserved fields.", 400);
+  }
   // Legacy-route telemetry: the request still named a Workspace.
   if (body.workspaceId !== undefined) markWorkspaceBody?.();
   if (session.workspaceId !== undefined) return errorJson("app_access_denied", "An account credential is required.", 403);
@@ -1338,6 +1357,9 @@ export async function completeConnectionOAuth(
     return redirectToConnections(url, { error: "oauth_failed" });
   }
   const createRequest = completed.request;
+  if (hasReservedAutoConnectProviderSettings(createRequest.scopeHints)) {
+    return redirectToConnections(url, { error: "oauth_failed" });
+  }
   const workspaceId = createRequest.workspaceId;
   // The subject is the account that initiated `start` (signed into the state).
   // Its absence means an unsigned/legacy state we will not trust for a mint.
@@ -1753,6 +1775,9 @@ async function pollTakoformV1DirectLogin(
       (result.request.workspaceId !== undefined && result.request.workspaceId !== workspaceId))) {
     return errorJson("invalid_request", "The Direct Login result changed its account or Workspace.", 400, request);
   }
+  if (hasReservedAutoConnectProviderSettings(result.request.scopeHints)) {
+    return errorJson("invalid_request", "Direct Login returned reserved connection settings.", 400);
+  }
   const paidWorkspaceId = pendingReconnect?.workspaceId ?? workspaceId;
   const paidFailure = await officialConnectionManagementFailure({
     request, operations, store, session, workspaceId: paidWorkspaceId,
@@ -2140,26 +2165,73 @@ function normalizedEndpointOrigin(raw: unknown): string | undefined {
   }
 }
 
-function connectionMatchesAutoConnectPreset(
+export function connectionMatchesAutoConnectPreset(
   connection: ProviderConnection,
   preset: TakoformV1PresetHost,
 ): boolean {
   if (connection.scope === "operator") return false;
+  const presetId = connection.scopeHints?.providerSettings?.presetId;
   const settingsEndpoint = normalizedEndpointOrigin(
     connection.scopeHints?.providerSettings?.endpoint,
   );
-  if (settingsEndpoint && settingsEndpoint === preset.endpoint) return true;
-  if (connection.scopeHints?.providerSettings?.presetId === preset.id) {
-    return true;
-  }
   const configEndpoint = normalizedEndpointOrigin(
     connection.scopeHints?.providerConfig?.endpoint,
   );
-  if (configEndpoint && configEndpoint === preset.endpoint) return true;
+  // A saved destination is authoritative. A reused label or preset id must
+  // never make a credential for another Host suppress this preset.
+  const hasSavedEndpoint = connection.scopeHints?.providerSettings?.endpoint !== undefined ||
+    connection.scopeHints?.providerConfig?.endpoint !== undefined;
+  if (hasSavedEndpoint) {
+    if (!settingsEndpoint && !configEndpoint) return false;
+    return (settingsEndpoint === undefined || settingsEndpoint === preset.endpoint) &&
+      (configEndpoint === undefined || configEndpoint === preset.endpoint);
+  }
+  if (presetId) return presetId === preset.id;
   return (
     connection.credentialRecipe?.id === TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID &&
     connection.displayName === preset.label
   );
+}
+
+const AUTO_CONNECT_ORIGIN = "federated-preset-v1";
+const AUTO_CONNECT_RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function autoConnectedGrant(connection: ProviderConnection, subject: string):
+  | { readonly endpoint: string; readonly audience: string; readonly presetId: string; readonly grantId: string; readonly version: number }
+  | undefined {
+  const settings = connection.scopeHints?.providerSettings;
+  const endpoint = normalizedEndpointOrigin(settings?.endpoint);
+  const audience = settings?.federatedAudience;
+  const presetId = settings?.presetId;
+  const grantId = settings?.federatedGrantId;
+  const version = settings?.federatedGrantVersion;
+  const sidDigest = settings?.federatedSidDigest;
+  if (connection.scope !== "personal" || connection.ownerAccountId !== subject ||
+    connection.credentialRecipe?.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID ||
+    settings?.autoConnectOrigin !== AUTO_CONNECT_ORIGIN || !endpoint ||
+    typeof audience !== "string" || !audience ||
+    typeof presetId !== "string" || !presetId ||
+    typeof grantId !== "string" || !grantId || grantId.length > 256 ||
+    typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
+    typeof sidDigest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(sidDigest)) return undefined;
+  return { endpoint, audience, presetId, grantId, version };
+}
+
+async function autoConnectSidDigest(sid: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sid)));
+  return `sha256:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function autoConnectNeedsRenewal(connection: ProviderConnection, currentSidDigest: string): boolean {
+  if (connection.status === "revoked") return false;
+  if (connection.status === "expired" || connection.status === "error") return true;
+  // Rows written before the request-boundary fence had no server issuance
+  // marker. Revalidate their grant with Host before exposing a trusted UI tag.
+  if (connection.scopeHints?.providerSettings?.federatedLeaseProvenance !== FEDERATED_LEASE_PROVENANCE) return true;
+  if (connection.scopeHints?.providerSettings?.federatedSidDigest !== currentSidDigest) return true;
+  const expiresAt = connection.expiresAt && Date.parse(connection.expiresAt);
+  return !expiresAt || !Number.isFinite(expiresAt) ||
+    expiresAt - Date.now() <= AUTO_CONNECT_RENEW_BEFORE_MS;
 }
 
 async function readOwnedConnectionsForAutoConnect(
@@ -2190,32 +2262,95 @@ async function readOwnedConnectionsForAutoConnect(
   return await ownerConnectionsWithoutReader(operations, subject, true);
 }
 
-async function recordAutoConnectPresetDismissals(
-  operations: ControlPlaneOperations,
-  store: AccountsStore,
-  subject: string,
-  connection: ProviderConnection,
-): Promise<void> {
-  const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
-  if (
-    !presets?.length ||
-    typeof store.markAutoConnectPresetDismissed !== "function"
-  ) {
-    return;
-  }
-  const dismissedAt = new Date().toISOString();
-  for (const preset of presets) {
-    if (!connectionMatchesAutoConnectPreset(connection, preset)) continue;
-    try {
-      await store.markAutoConnectPresetDismissed(
-        subject,
-        preset.id,
-        dismissedAt,
-      );
-    } catch {
-      // Best-effort dismissal recording must never fail a completed revoke.
+async function issueAutoConnectAssertion(ctx: ControlDispatchContext, audience: string): Promise<string | undefined> {
+  const { session, issuer, issueFederatedAssertion } = ctx;
+  const sid = session.federatedGrantSid;
+  if (!issuer || !sid || typeof issueFederatedAssertion !== "function") return undefined;
+  const iat = Math.floor(Date.now() / 1000);
+  const assertion = await issueFederatedAssertion({
+    iss: issuer, aud: audience, sub: session.subject, jti: crypto.randomUUID(),
+    iat, exp: iat + FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS, sid,
+  });
+  return typeof assertion === "string" && assertion.trim() ? assertion : undefined;
+}
+
+async function revokeRemoteAutoConnectGrant(
+  ctx: ControlDispatchContext, endpoint: string, grantId: string, assertion: string,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FEDERATED_AUTO_CONNECT_TIMEOUT_MS);
+  try {
+    const response = await (ctx.federatedLoginFetch ?? fetch)(
+      `${endpoint}/takoform/v1/login/federated/revoke`,
+      { method: "POST", headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ assertion, grantId }), redirect: "manual", signal: controller.signal },
+    );
+    if (response.status !== 200 ||
+      !response.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+      await response.body?.cancel().catch(() => undefined);
+      return false;
     }
+    const body = await readBoundedResponseText(response, 1_024);
+    if (!body) return false;
+    const parsed: unknown = JSON.parse(body);
+    return isRecord(parsed) && parsed.revoked === true;
+  } catch { return false; }
+  finally { clearTimeout(timer); }
+}
+
+/** A durable dismissal precedes remote and local revocation, including retries. */
+async function withdrawAutoConnectedPreset(ctx: ControlDispatchContext, connection: ProviderConnection): Promise<Response | undefined> {
+  const grant = autoConnectedGrant(connection, ctx.session.subject);
+  if (!grant) return undefined; // Manual Direct Login has independent authority.
+  const mark = ctx.store.markAutoConnectPresetDismissed;
+  if (typeof mark !== "function")
+    return errorJson("feature_unavailable", "Connection withdrawal is temporarily unavailable.", 503);
+  try {
+    await mark.call(ctx.store, ctx.session.subject, grant.presetId, new Date().toISOString());
+  } catch {
+    return errorJson("feature_unavailable", "Connection withdrawal is temporarily unavailable.", 503);
   }
+  if (typeof ctx.operations.suspendPersonalConnectionForWithdrawal !== "function")
+    return errorJson("feature_unavailable", "Connection withdrawal is temporarily unavailable.", 503);
+  try {
+    const suspended = await ctx.operations.suspendPersonalConnectionForWithdrawal(connection.id, ctx.session.subject);
+    const currentGrant = autoConnectedGrant(suspended, ctx.session.subject);
+    if (!currentGrant || currentGrant.grantId !== grant.grantId || currentGrant.version !== grant.version)
+      return errorJson("feature_unavailable", "Connection changed during withdrawal; retry.", 503);
+  } catch {
+    return errorJson("feature_unavailable", "Connection changed during withdrawal; retry.", 503);
+  }
+  const currentPreset = ctx.operations.takoformV1DirectLogin?.autoConnectPresets?.().find((preset) =>
+    preset.id === grant.presetId && preset.endpoint === grant.endpoint &&
+    (preset.federatedAudience ?? preset.endpoint) === grant.audience);
+  if (!currentPreset) {
+    return errorJson("feature_unavailable", "Remote connection withdrawal is pending an operator preset check.", 503);
+  }
+  const assertion = await issueAutoConnectAssertion(ctx, currentPreset.federatedAudience ?? currentPreset.endpoint)
+    .catch(() => undefined);
+  if (!assertion || !await revokeRemoteAutoConnectGrant(ctx, grant.endpoint, grant.grantId, assertion))
+    return errorJson("feature_unavailable", "Remote connection withdrawal is pending; retry after signing in.", 503);
+  return undefined;
+}
+
+async function dismissMatchingLegacyPreset(
+  ctx: ControlDispatchContext,
+  connection: ProviderConnection,
+): Promise<Response | undefined> {
+  const settings = connection.scopeHints?.providerSettings;
+  if (typeof settings?.presetId !== "string" || !normalizedEndpointOrigin(settings.endpoint)) return undefined;
+  const preset = ctx.operations.takoformV1DirectLogin?.autoConnectPresets?.().find((entry) =>
+    entry.id === settings.presetId && connectionMatchesAutoConnectPreset(connection, entry));
+  if (!preset) return undefined;
+  const mark = ctx.store.markAutoConnectPresetDismissed;
+  if (typeof mark !== "function")
+    return errorJson("feature_unavailable", "Connection withdrawal is temporarily unavailable.", 503);
+  try {
+    await mark.call(ctx.store, ctx.session.subject, preset.id, new Date().toISOString());
+  } catch {
+    return errorJson("feature_unavailable", "Connection withdrawal is temporarily unavailable.", 503);
+  }
+  return undefined;
 }
 
 async function readBoundedResponseText(
@@ -2257,7 +2392,9 @@ async function readBoundedResponseText(
 function parseFederatedLoginResponse(jsonBody: unknown):
   | {
       readonly token: string;
-      readonly expiresAt?: string;
+      readonly expiresAt: string;
+      readonly grantId: string;
+      readonly version: number;
     }
   | undefined {
   if (!isRecord(jsonBody)) return undefined;
@@ -2279,6 +2416,10 @@ function parseFederatedLoginResponse(jsonBody: unknown):
         : "";
   if (!rawToken || rawToken.length > 16_384) return undefined;
   const sessionObj = isRecord(jsonBody.session) ? jsonBody.session : undefined;
+  const grantId = sessionObj?.grantId;
+  const version = sessionObj?.version;
+  if (typeof grantId !== "string" || !grantId || grantId.length > 256 ||
+    typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return undefined;
   const rawExpiresAt =
     typeof credential?.expiresAt === "string"
       ? credential.expiresAt
@@ -2291,10 +2432,8 @@ function parseFederatedLoginResponse(jsonBody: unknown):
     rawExpiresAt && Number.isFinite(Date.parse(rawExpiresAt))
       ? new Date(Date.parse(rawExpiresAt)).toISOString()
       : undefined;
-  return {
-    token: rawToken,
-    ...(expiresAt ? { expiresAt } : {}),
-  };
+  if (!expiresAt || Date.parse(expiresAt) <= Date.now()) return undefined;
+  return { token: rawToken, expiresAt, grantId, version };
 }
 
 /**
@@ -2315,6 +2454,7 @@ export async function ensureAutoConnectedTakoformPresets(
     session.credential !== "session" ||
     session.workspaceId !== undefined ||
     session.appIds !== undefined ||
+    !session.federatedGrantSid ||
     !issuer ||
     typeof issueFederatedAssertion !== "function"
   ) {
@@ -2322,6 +2462,9 @@ export async function ensureAutoConnectedTakoformPresets(
   }
   const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
   if (!presets || presets.length === 0) return false;
+  if (typeof store.isAutoConnectPresetDismissed !== "function" ||
+    typeof store.markAutoConnectPresetDismissed !== "function" ||
+    typeof store.claimAutoConnectPresetAttempt !== "function") return false;
   if (ctx.officialManagementAuthorization) {
     // These account GETs can create a Provider Connection as a convenience.
     // Keep discovery available without doing that paid management write.
@@ -2343,29 +2486,44 @@ export async function ensureAutoConnectedTakoformPresets(
       : FEDERATED_AUTO_CONNECT_TIMEOUT_MS;
 
   try {
+    const currentSidDigest = await autoConnectSidDigest(session.federatedGrantSid);
     const owned =
       existingConnections !== undefined
         ? existingConnections
         : await readOwnedConnectionsForAutoConnect(operations, session.subject);
-    const activeOwned = owned.filter((conn) => conn.status !== "revoked");
-    const candidates: TakoformV1PresetHost[] = [];
+    const candidates: Array<{ preset: TakoformV1PresetHost; renewal?: ProviderConnection }> = [];
+    let reverifiedPending = false;
     for (const preset of presets) {
-      if (
-        activeOwned.some((conn) =>
-          connectionMatchesAutoConnectPreset(conn, preset),
-        )
-      ) {
-        continue;
-      }
       if (
         typeof store.isAutoConnectPresetDismissed === "function" &&
         (await store.isAutoConnectPresetDismissed(session.subject, preset.id))
       ) {
         continue;
       }
-      candidates.push(preset);
+      const matches = owned.filter((conn) => connectionMatchesAutoConnectPreset(conn, preset));
+      if (matches.length > 1) continue; // Ambiguous ownership is never auto-repaired.
+      const existing = matches[0];
+      if (!existing) {
+        candidates.push({ preset });
+        continue;
+      }
+      // A manual Direct Login or a legacy row lacks this explicit origin and
+      // must never be silently converted into a federated credential.
+      const grant = autoConnectedGrant(existing, session.subject);
+      if (!grant || grant.presetId !== preset.id || grant.endpoint !== preset.endpoint ||
+        grant.audience !== (preset.federatedAudience ?? preset.endpoint)) continue;
+      if (!autoConnectNeedsRenewal(existing, currentSidDigest)) {
+        if (existing.status === "pending") {
+          try {
+            await operations.testConnection(existing.id, undefined, session.subject);
+            reverifiedPending = true;
+          } catch { /* Keep the existing ID and retry on a later authenticated read. */ }
+        }
+        continue;
+      }
+      candidates.push({ preset, renewal: existing });
     }
-    if (candidates.length === 0) return false;
+    if (candidates.length === 0) return reverifiedPending;
 
     const { recipes } = await operations.listCredentialRecipes();
     const recipe = recipes.find(
@@ -2402,8 +2560,9 @@ export async function ensureAutoConnectedTakoformPresets(
       if (!providerAllowed) return false;
     }
 
-    // Pre-check account connection quota before minting any remote session.
-    if (typeof operations.getRunQuotaStatus === "function") {
+    // Only new Connections consume quota; an existing grant keeps its ID.
+    let canCreate = true;
+    if (candidates.some(({ renewal }) => !renewal) && typeof operations.getRunQuotaStatus === "function") {
       const quota = await operations
         .getRunQuotaStatus({ accountId: session.subject })
         .catch(() => undefined);
@@ -2411,24 +2570,27 @@ export async function ensureAutoConnectedTakoformPresets(
         quota?.resources?.maxConnections !== undefined &&
         quota.resources.connections >= quota.resources.maxConnections
       ) {
-        return false;
+        canCreate = false;
       }
     }
-    if (typeof operations.assertCanCreateConnection === "function") {
+    if (candidates.some(({ renewal }) => !renewal) && typeof operations.assertCanCreateConnection === "function") {
       try {
         await operations.assertCanCreateConnection({
           scope: "personal",
           ownerAccountId: session.subject,
         });
       } catch {
-        return false;
+        canCreate = false;
       }
     }
+    const eligibleCandidates = candidates.filter(({ renewal }) => renewal
+      ? typeof operations.reconnectConnection === "function" : canCreate);
+    if (eligibleCandidates.length === 0) return reverifiedPending;
 
     const fetchImpl = ctx.federatedLoginFetch ?? fetch;
     const inflight = autoConnectInflightMap(operations);
     const results = await Promise.all(
-      candidates.map((preset) => {
+      eligibleCandidates.map(({ preset, renewal }) => {
         const key = `${session.subject}\u0000${preset.id}`;
         const existingTask = inflight.get(key);
         if (existingTask) return existingTask;
@@ -2466,7 +2628,6 @@ export async function ensureAutoConnectedTakoformPresets(
               return false;
             }
             const directAccount = await store.findAccount(subject);
-            let account = directAccount;
             if (typeof store.findCanonicalAccount === "function") {
               const canonicalAccount = await store.findCanonicalAccount(subject);
               if (
@@ -2483,36 +2644,9 @@ export async function ensureAutoConnectedTakoformPresets(
                 // Broken or chained canonical_accounts mapping: fail closed.
                 return false;
               }
-              account = canonicalAccount ?? directAccount;
             }
-            const localEmail =
-              typeof account?.email === "string" ? account.email.trim() : "";
-            const sessionEmail =
-              typeof session.email === "string" ? session.email.trim() : "";
-            const trimmedEmail = localEmail || sessionEmail;
-            // Prefer local/canonical Accounts authority when present; fall back
-            // to the authenticated shared-auth session profile only when no
-            // local email exists, and strictly require explicit
-            // `emailVerified === true` (never fabricate `email_verified: true`).
-            const emailVerified =
-              localEmail !== ""
-                ? account?.emailVerified === true
-                : account?.emailVerified === false
-                  ? false
-                  : sessionEmail !== "" && session.emailVerified === true;
-            const iat = Math.floor(Date.now() / 1000);
-            const claims: Record<string, unknown> = {
-              iss: issuer,
-              aud: preset.federatedAudience ?? origin,
-              sub: session.subject,
-              ...(trimmedEmail ? { email: trimmedEmail } : {}),
-              email_verified: emailVerified,
-              jti: crypto.randomUUID(),
-              iat,
-              exp: iat + FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS,
-            };
-            const assertion = await issueFederatedAssertion(claims);
-            if (typeof assertion !== "string" || assertion.trim().length === 0) {
+            const assertion = await issueAutoConnectAssertion(ctx, preset.federatedAudience ?? origin);
+            if (!assertion) {
               cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
               logAutoConnectPresetFailure(preset.id, "assertion_empty");
               return false;
@@ -2525,7 +2659,9 @@ export async function ensureAutoConnectedTakoformPresets(
             let parsedResponse:
               | {
                   readonly token: string;
-                              readonly expiresAt?: string;
+                  readonly expiresAt: string;
+                  readonly grantId: string;
+                  readonly version: number;
                 }
               | undefined;
             try {
@@ -2540,6 +2676,10 @@ export async function ensureAutoConnectedTakoformPresets(
                   body: JSON.stringify({
                     assertion,
                     label: preset.label,
+                    ...(renewal ? {
+                      previousGrantId: autoConnectedGrant(renewal, session.subject)!.grantId,
+                      previousVersion: autoConnectedGrant(renewal, session.subject)!.version,
+                    } : {}),
                   }),
                   redirect: "manual",
                   signal: controller.signal,
@@ -2548,7 +2688,7 @@ export async function ensureAutoConnectedTakoformPresets(
               const isRedirect =
                 response.type === "opaqueredirect" ||
                 (response.status >= 300 && response.status < 400);
-              if (isRedirect || !response.ok) {
+              if (isRedirect || response.status !== 200) {
                 await response.body?.cancel().catch(() => undefined);
                 cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
                 logAutoConnectPresetFailure(
@@ -2587,6 +2727,12 @@ export async function ensureAutoConnectedTakoformPresets(
               logAutoConnectPresetFailure(preset.id, "invalid_payload");
               return false;
             }
+            if (renewal && (parsedResponse.grantId !== autoConnectedGrant(renewal, session.subject)?.grantId ||
+              parsedResponse.version !== autoConnectedGrant(renewal, session.subject)!.version + 1)) {
+              cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
+              logAutoConnectPresetFailure(preset.id, "invalid_payload");
+              return false;
+            }
 
             if (
               typeof store.isAutoConnectPresetDismissed === "function" &&
@@ -2595,19 +2741,31 @@ export async function ensureAutoConnectedTakoformPresets(
                 preset.id,
               ))
             ) {
+              // The login assertion's jti was consumed by the successful
+              // exchange. Revoke must use a fresh issuer assertion.
+              const currentPreset = operations.takoformV1DirectLogin?.autoConnectPresets?.().find((entry) =>
+                entry.id === preset.id && entry.endpoint === origin &&
+                (entry.federatedAudience ?? entry.endpoint) === (preset.federatedAudience ?? origin));
+              if (currentPreset) {
+                const revokeAssertion = await issueAutoConnectAssertion(ctx, currentPreset.federatedAudience ?? origin)
+                  .catch(() => undefined);
+                if (revokeAssertion) await revokeRemoteAutoConnectGrant(ctx, origin, parsedResponse.grantId, revokeAssertion);
+              }
               return false;
             }
             const latestOwned = await readOwnedConnectionsForAutoConnect(
               operations,
               session.subject,
             );
-            if (
-              latestOwned.some(
-                (conn) =>
-                  conn.status !== "revoked" &&
-                  connectionMatchesAutoConnectPreset(conn, preset),
-              )
-            ) {
+            const latestMatches = latestOwned.filter((conn) => connectionMatchesAutoConnectPreset(conn, preset));
+            if (renewal) {
+              const current = latestMatches.length === 1 ? latestMatches[0] : undefined;
+              const currentGrant = current && autoConnectedGrant(current, session.subject);
+              const previousGrant = autoConnectedGrant(renewal, session.subject)!;
+              if (!current || current.id !== renewal.id || !currentGrant ||
+                currentGrant.grantId !== previousGrant.grantId ||
+                currentGrant.version !== previousGrant.version || current.status === "revoked") return false;
+            } else if (latestMatches.length > 0) {
               return false;
             }
 
@@ -2615,8 +2773,7 @@ export async function ensureAutoConnectedTakoformPresets(
               [envNames.endpointEnvName]: origin,
               [envNames.tokenEnvName]: parsedResponse.token,
             };
-            const created = await operations.createConnection(
-              {
+            const request: CreateConnectionRequest = {
                 provider: providerSource,
                 credentialRecipe: {
                   id: recipe.id,
@@ -2630,20 +2787,25 @@ export async function ensureAutoConnectedTakoformPresets(
                   providerSettings: {
                     endpoint: origin,
                     presetId: preset.id,
+                    autoConnectOrigin: AUTO_CONNECT_ORIGIN,
+                    federatedGrantId: parsedResponse.grantId,
+                    federatedGrantVersion: parsedResponse.version,
+                    federatedAudience: preset.federatedAudience ?? origin,
+                    federatedSidDigest: currentSidDigest,
+                    federatedLeaseProvenance: FEDERATED_LEASE_PROVENANCE,
                   },
                 },
-                ...(parsedResponse.expiresAt
-                  ? { expiresAt: parsedResponse.expiresAt }
-                  : {}),
+                expiresAt: parsedResponse.expiresAt,
                 values,
-              },
-              undefined,
-              session.subject,
-            );
+              };
+            const saved = renewal
+              ? await operations.reconnectConnection?.(renewal.id, request, undefined, session.subject)
+              : await operations.createConnection(request, undefined, session.subject);
+            if (!saved) return false;
             succeeded = true;
             try {
               await operations.testConnection(
-                created.connection.id,
+                saved.connection.id,
                 undefined,
                 session.subject,
               );
@@ -2699,7 +2861,7 @@ export async function ensureAutoConnectedTakoformPresets(
         return task;
       }),
     );
-    return results.some(Boolean);
+    return reverifiedPending || results.some(Boolean);
   } catch {
     return false;
   }

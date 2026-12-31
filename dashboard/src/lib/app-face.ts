@@ -39,7 +39,11 @@ export function appMonogram(name: string): string {
     .map((segment) => Array.from(segment.replace(/[^\p{L}\p{N}]+/gu, "")))
     .filter((chars) => chars.length > 0);
   if (segments.length >= 2) {
-    return (segments[0]![0]! + segments[1]![0]!).toUpperCase();
+    const second = segments[1]!;
+    // A separated Japanese possessive prefix is not an initial.
+    const initial = second[0] === "の" && second[1] && /[\p{Script=Han}\p{Script=Katakana}]/u.test(second[1])
+      ? second[1] : second[0]!;
+    return (segments[0]![0]! + initial).toUpperCase();
   }
   const chars = segments[0] ?? [];
   if (chars.length === 0) return "?";
@@ -120,4 +124,33 @@ export function resolveAppIcon(
     }
   }
   return { emoji: icon };
+}
+
+/**
+ * Rendering the management UI must not invoke an installed app. An image
+ * declared by a screen can be a paid Worker request, even for a plain SVG.
+ * Prefer separate catalog artwork and keep the launch metadata untouched.
+ */
+export function managedAppIcon(
+  screens: readonly { readonly url: string; readonly icon?: string }[],
+  artwork?: string,
+): { readonly imageSrc?: string; readonly emoji?: string } {
+  const first = screens[0];
+  const face = resolveAppIcon(first?.icon, first?.url);
+  for (const image of [artwork, face.imageSrc]) {
+    // A repository path is not a dashboard asset. Do not resolve it against
+    // the current page or guess an external repository URL.
+    if (!image || (!isUrlString(image) && !/^\/(?![/\\])/u.test(image))) continue;
+    try {
+      const target = new URL(image, globalThis.location?.origin);
+      if (target.username || target.password || target.hash) continue;
+      // Include secondary screens, upgrades from HTTP and alternate ports.
+      const host = target.hostname.replace(/\.$/u, "");
+      if (screens.some(screen => new URL(screen.url).hostname.replace(/\.$/u, "") === host)) continue;
+      return { ...face, imageSrc: image };
+    } catch {
+      // An invalid address cannot establish an independent image host.
+    }
+  }
+  return face.emoji ? { emoji: face.emoji } : {};
 }

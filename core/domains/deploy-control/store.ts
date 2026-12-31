@@ -24,6 +24,15 @@ export {
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
 export type { StoredSecretBlob, StoredSecretBlobKind } from "../../shared/sealed-material.ts";
 import {
+  MODULE_SECRET_KIND,
+  moduleSecretBlobMatchesScope,
+  moduleSecretGenerationPrefix,
+  moduleSecretOwnerRef,
+} from "./module_secret_material.ts";
+import { bakeWorkspacePolicy, canonicalPolicyJson, workspacePolicyCeiling } from "./provider_policy.ts";
+import { hasValidDerivedTargetSeal, reAdoptionTargetInstallConfigId } from "../capsules/repository_re_adoption.ts";
+import { repositoryModuleSecretNames } from "../capsules/repository_install_ux_compiler.ts";
+import {
   assertRunQuotaCountsWithinLimit,
   hasRunCountQuota,
   isPlatformFaultRunErrorCode,
@@ -231,6 +240,7 @@ export {
   applyRunRunnerUsagePending,
 } from "./run_finalization.ts";
 import type {
+  AppExecutionApproval,
   CapsuleCompatibilityLevel,
   CapsuleCompatibilityReport,
   CapsulePublicOriginReservation,
@@ -267,6 +277,7 @@ import type {
   OutputAllowlistEntry,
   SourceBuildConfig,
 } from "takosumi-contract/install-configs";
+import { normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
 import type { ActivityEvent } from "takosumi-contract/activity";
 import type { ActivityServiceStore } from "../activity/store.ts";
 import {
@@ -388,6 +399,7 @@ export function parseStoredCapsuleRootModuleVariableDeclarations(
       entry,
       ["name", "type", "hasDefault"],
       `stored Capsule root module variable declarations[${index}]`,
+      ["sensitive", "ephemeral"],
     );
     const name = requiredStoredString(declaration.name, "name");
     if (names.has(name)) {
@@ -415,8 +427,19 @@ export function parseStoredCapsuleRootModuleVariableDeclarations(
         declaration.hasDefault,
         "hasDefault",
       ),
+      ...(Object.hasOwn(declaration, "sensitive")
+        ? { sensitive: storedVariableBooleanMetadata(declaration.sensitive, "sensitive") }
+        : {}),
+      ...(Object.hasOwn(declaration, "ephemeral")
+        ? { ephemeral: storedVariableBooleanMetadata(declaration.ephemeral, "ephemeral") }
+        : {}),
     };
   });
+}
+
+function storedVariableBooleanMetadata(value: unknown, name: string): boolean | null {
+  if (value === null || typeof value === "boolean") return value;
+  throw new TypeError(`stored Capsule root module variable ${name} is invalid`);
 }
 
 /**
@@ -703,6 +726,7 @@ export interface PlanRunInputs {
   readonly runnerAssignment?: PlanRun["runnerAssignment"];
   readonly planRunId: string;
   readonly variables: Readonly<Record<string, JsonValue>>;
+  readonly protectedModuleInputs?: PlanRun["protectedModuleInputs"];
   readonly rollbackInstallConfig?: PlanRun["rollbackInstallConfig"];
   /**
    * Private Plan-time fence for host-materialized, non-secret module values.
@@ -1023,7 +1047,43 @@ export function initialInstallPlanIdentityMatches(plan: PlanRun): boolean {
     initial.ownerAccountId.trim() !== "" &&
     Number.isSafeInteger(initial.ownershipEpoch) && initial.ownershipEpoch >= 0 &&
     Number.isSafeInteger(initial.managementEpoch) && initial.managementEpoch >= 0 &&
-    plan.sourceSnapshotId !== undefined && plan.sourceSnapshotId.trim() !== "";
+    plan.sourceSnapshotId !== undefined && plan.sourceSnapshotId.trim() !== "" &&
+    (initial.authorizedCreate === undefined ||
+      initialInstallCreateScopeMatchesPlan(plan));
+}
+
+/** Only an operator-reviewed interface identity can accompany a create grant.
+ * Clients can acknowledge it but never supply an endpoint or subject. */
+export function validInstallerMcpReview(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+    Object.keys(value).length !== 1 || !Object.hasOwn(value, "definitionDigest")) return false;
+  const { definitionDigest } = value as Record<string, unknown>;
+  return typeof definitionDigest === "string" && /^sha256:[a-f0-9]{64}$/u.test(definitionDigest);
+}
+
+/** A create grant is tied to this immutable first-install source and runner, never a later selection. */
+function initialInstallCreateScopeMatchesPlan(plan: PlanRun): boolean {
+  const scope = plan.initialInstall?.authorizedCreate;
+  if (!scope || plan.source.kind !== "git" ||
+    scope.sourceSnapshotId !== plan.sourceSnapshotId ||
+    scope.runnerProfileId !== plan.runnerProfileId ||
+    scope.sourceCommit !== plan.source.commit ||
+    !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(scope.sourceCommit) ||
+    typeof scope.connectionId !== "string" || scope.connectionId.trim() === "" ||
+    !Number.isSafeInteger(scope.maxAdditions) || scope.maxAdditions < 1 ||
+    scope.maxAdditions > 64 || !validInstallerMcpReview(scope.installerMcp) || !Array.isArray(scope.allowedResources) ||
+    scope.allowedResources.length < 1 || scope.allowedResources.length > 64) return false;
+  const keys = new Set<string>();
+  for (const entry of scope.allowedResources) {
+    if (!entry || typeof entry.providerSource !== "string" ||
+      entry.providerSource.trim() === "" || typeof entry.type !== "string" ||
+      entry.type.trim() === "") return false;
+    const key = `${entry.providerSource}\u0000${entry.type}`;
+    if (keys.has(key)) return false;
+    keys.add(key);
+  }
+  return true;
 }
 
 /** Pure current-row matcher for the Capsule admission fence. */
@@ -1283,6 +1343,7 @@ function planRunPreparationIdentity(run: PlanRun) {
     runnerProfileId: run.runnerProfileId,
     variablesDigest: run.variablesDigest,
     executionInputsDigest: run.executionInputsDigest,
+    protectedModuleInputs: run.protectedModuleInputs,
     runnerAssignment: run.runnerAssignment,
     rollbackInstallConfig: run.rollbackInstallConfig,
     requiredProviders: run.requiredProviders,
@@ -1571,6 +1632,27 @@ export interface CommitCapsuleForceRemovalInput {
   readonly expected: CapsuleAbandonmentExpected;
   readonly expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority;
   readonly updatedAt: string;
+  /** Optional caller authority fence; null means legacy Workspace-owner fallback. */
+  readonly expectedAppAuthority?: {
+    readonly ownerAccountId: string;
+    readonly ownershipEpoch: number;
+    readonly requireCurrentMembership: boolean;
+  } | null;
+  /** Required with null app authority to fence the Workspace owner identity. */
+  readonly expectedWorkspaceOwnerId?: string;
+  /** Server-derived terminal failure, never sourced from the removal request. */
+  readonly undispatchedDestroy?: {
+    readonly planId: string;
+    readonly planUpdatedAt: number;
+    readonly planDigest: string;
+    readonly attemptId: string;
+    readonly attemptUpdatedAt: number;
+  };
+  /** Optional CAS over the exact install settings reviewed by the caller. */
+  readonly expectedReview?: {
+    readonly installConfigId: string;
+    readonly updatedAt: string;
+  };
 }
 
 export type CommitCapsuleForceRemovalResult = CommitCapsuleAbandonmentResult;
@@ -1806,6 +1888,36 @@ export function assertCapsuleForceRemovalInput(
   input: CommitCapsuleForceRemovalInput,
 ): void {
   assertCapsuleAbandonmentInput(input);
+  if (input.expectedAppAuthority !== undefined && input.expectedAppAuthority !== null) {
+    if (
+      typeof input.expectedAppAuthority.ownerAccountId !== "string" ||
+      input.expectedAppAuthority.ownerAccountId.trim().length === 0 ||
+      !Number.isSafeInteger(input.expectedAppAuthority.ownershipEpoch) ||
+      input.expectedAppAuthority.ownershipEpoch < 0 ||
+      typeof input.expectedAppAuthority.requireCurrentMembership !== "boolean"
+    ) throw new TypeError("expectedAppAuthority is invalid");
+    if (input.expectedWorkspaceOwnerId !== undefined) {
+      throw new TypeError("expectedWorkspaceOwnerId is only valid for Workspace-owner fallback");
+    }
+  }
+  if (input.expectedAppAuthority === null &&
+      (typeof input.expectedWorkspaceOwnerId !== "string" ||
+       input.expectedWorkspaceOwnerId.trim().length === 0)) {
+    throw new TypeError("expectedWorkspaceOwnerId is required for Workspace-owner fallback");
+  }
+  if (input.expectedReview !== undefined &&
+      (typeof input.expectedReview.installConfigId !== "string" ||
+       input.expectedReview.installConfigId.trim().length === 0 ||
+       typeof input.expectedReview.updatedAt !== "string" ||
+       input.expectedReview.updatedAt.trim().length === 0)) {
+    throw new TypeError("expectedReview is invalid");
+  }
+  const retired = input.undispatchedDestroy;
+  if (retired && (!input.expectedReview || input.expectedAppAuthority === undefined ||
+      input.expected.status !== "error" || !retired.planId || !retired.planDigest || !retired.attemptId ||
+      !Number.isSafeInteger(retired.planUpdatedAt) || !Number.isSafeInteger(retired.attemptUpdatedAt))) {
+    throw new TypeError("Incomplete failed destroy evidence");
+  }
 }
 
 export function capsuleLifecycleMutationPatch(
@@ -1969,16 +2081,211 @@ export function capsuleLifecycleMutationAlreadyApplied(
 
 /**
  * Complete initial deployment intent for one Capsule. InstallConfig,
- * Capsule, binding-set (including explicit empty), and epoch 1 must appear as
- * one store commit; no generic post-create binding writer participates.
+ * Capsule, optional sealed module inputs, binding-set (including explicit
+ * empty), and epoch 1 must appear as one store commit.
  */
 export interface CapsuleInitialAuthorityInput {
   readonly installConfig: InstallConfig;
   readonly capsule: Capsule;
+  /** Sealed module inputs committed in the same create-only authority unit. */
+  readonly moduleSecretBlob?: StoredSecretBlob;
   /** Physical app ownership initialized atomically with the Capsule. */
   readonly initialOwnership?: CapsuleOwnership;
   readonly providerBindingSet: ProviderBindingSet;
   readonly expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority;
+}
+
+/** A named secret declaration and its sealed payload must be one initial unit. */
+export function initialAuthorityModuleSecretValid(
+  input: CapsuleInitialAuthorityInput,
+): boolean {
+  if (Object.hasOwn(input.installConfig, "moduleSecretGeneration")) return false;
+  const declared = Object.hasOwn(input.installConfig, "moduleSecretNames");
+  const blob = input.moduleSecretBlob;
+  if (!declared) return blob === undefined;
+  if (!blob) return false;
+  const ownerRef = moduleSecretOwnerRef(input.capsule.id);
+  return blob.id === `secret_${ownerRef}` &&
+    blob.connectionId === ownerRef &&
+    blob.workspaceId === input.capsule.workspaceId &&
+    blob.kind === MODULE_SECRET_KIND;
+}
+
+export function initialAuthorityModuleSecretReplayMatches(
+  expected: StoredSecretBlob | undefined,
+  observed: StoredSecretBlob | undefined,
+): boolean {
+  return expected === undefined
+    ? observed === undefined
+    : observed !== undefined && stableStringify(expected) === stableStringify(observed);
+}
+
+/** Generic config writers may retain a sealed profile, never mint or alter one. */
+export function installConfigSecretProfileUnchanged(
+  current: InstallConfig | undefined,
+  candidate: InstallConfig,
+): boolean {
+  const candidateSealed = Object.hasOwn(candidate, "moduleSecretNames") ||
+    Object.hasOwn(candidate, "moduleSecretGeneration");
+  if (!candidateSealed) return !current ||
+    (!Object.hasOwn(current, "moduleSecretNames") &&
+      !Object.hasOwn(current, "moduleSecretGeneration"));
+  return current !== undefined &&
+    current.id === candidate.id &&
+    current.workspaceId === candidate.workspaceId &&
+    Object.hasOwn(current, "moduleSecretNames") &&
+    stableStringify(current.moduleSecretNames) === stableStringify(candidate.moduleSecretNames) &&
+    current.moduleSecretGeneration === candidate.moduleSecretGeneration &&
+    Object.hasOwn(current, "moduleSecretGeneration") ===
+      Object.hasOwn(candidate, "moduleSecretGeneration");
+}
+
+/** A successor carries the existing Capsule's sealed profile; it cannot grant a new one. */
+export async function authorizedModuleSecretSuccessor(
+  store: Pick<OpenTofuControlStore,
+    "getCapsule" | "listCapsules" | "getInstallConfig" | "getSecretBlob" |
+    "getSource" | "getSourceSnapshot" | "getWorkspace" |
+    "getLatestCapsuleCompatibilityReportForSourceSnapshot" | "getAppBillingOwnership">,
+  target: InstallConfig,
+): Promise<boolean> {
+  const names = target.moduleSecretNames;
+  if (!Array.isArray(names) || names.length === 0 ||
+      names.some((name, index) => typeof name !== "string" ||
+        index > 0 && names[index - 1]! >= name) ||
+      names.some((name) => Object.hasOwn(target.variableMapping, name)) ||
+      target.workspaceId === undefined) return false;
+  const reAdoption = target.internal?.reAdoption;
+  const bake = target.internal?.workspacePolicyBake;
+  if ((reAdoption === undefined) === (bake === undefined)) return false;
+  const predecessorId = reAdoption?.previousInstallConfigId ?? bake?.previousInstallConfigId;
+  const predecessorDigest = reAdoption?.previousInstallConfigDigest ?? bake?.previousInstallConfigDigest;
+  if (!predecessorId || !predecessorDigest || predecessorId === target.id) return false;
+  const predecessor = await store.getInstallConfig(predecessorId);
+  if (!predecessor || predecessor.workspaceId !== target.workspaceId ||
+      (predecessor.modulePath ?? ".") !== (target.modulePath ?? ".") ||
+      await stableJsonDigest(predecessor) !== predecessorDigest) return false;
+  const oldNames = predecessor.moduleSecretNames;
+  const hadProfile = Object.hasOwn(predecessor, "moduleSecretNames");
+  if (hadProfile && stableStringify(oldNames) !== stableStringify(names)) return false;
+  const targetGeneration = target.moduleSecretGeneration;
+  const oldGeneration = predecessor.moduleSecretGeneration;
+  const replacing = reAdoption !== undefined &&
+    targetGeneration === target.id && targetGeneration !== oldGeneration;
+  if (!replacing && (!hadProfile || targetGeneration !== oldGeneration ||
+      Object.hasOwn(target, "moduleSecretGeneration") !==
+        Object.hasOwn(predecessor, "moduleSecretGeneration"))) return false;
+  if (bake && replacing) return false;
+  const candidates = reAdoption
+    ? [await store.getCapsule(reAdoption.capsuleId)]
+    : await store.listCapsules(target.workspaceId);
+  for (const capsule of candidates) {
+    if (!capsule || capsule.workspaceId !== target.workspaceId ||
+        capsule.installConfigId !== predecessor.id ||
+        reAdoption && reAdoption.capsuleId !== capsule.id) continue;
+    const currentOwner = await store.getAppBillingOwnership(capsule.id);
+    if (!currentOwner?.ownerAccountId || !Number.isSafeInteger(currentOwner.ownershipEpoch)) continue;
+    if (replacing) {
+      if (reAdoption?.previousOwnerAccountId !== currentOwner.ownerAccountId ||
+          reAdoption.previousOwnershipEpoch !== currentOwner.ownershipEpoch ||
+          !Number.isSafeInteger(reAdoption.previousManagementEpoch)) continue;
+    } else {
+      if (oldGeneration === undefined) {
+        if (currentOwner.ownershipEpoch !== 0) continue;
+      } else {
+        const origin = await store.getInstallConfig(oldGeneration);
+        const originReceipt = origin?.internal?.reAdoption;
+        if (origin?.id !== oldGeneration || origin.moduleSecretGeneration !== oldGeneration ||
+            originReceipt?.capsuleId !== capsule.id ||
+            originReceipt.previousOwnerAccountId !== currentOwner.ownerAccountId ||
+            originReceipt.previousOwnershipEpoch !== currentOwner.ownershipEpoch) continue;
+      }
+      const blob = await store.getSecretBlob(moduleSecretOwnerRef(capsule.id, oldGeneration));
+      if (!blob || !await moduleSecretBlobMatchesScope(blob, {
+        workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+        sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+        ownerAccountId: currentOwner.ownerAccountId, names,
+        ...(oldGeneration === undefined ? {} : { generation: oldGeneration }),
+      })) continue;
+    }
+    const source = await store.getSource(capsule.sourceId);
+    if (!source || source.workspaceId !== capsule.workspaceId ||
+        source.ownerCapsuleId !== capsule.id) continue;
+    if (reAdoption) {
+      const snapshotId = target.internal?.sourceSnapshotId;
+      const snapshot = snapshotId ? await store.getSourceSnapshot(snapshotId) : undefined;
+      if (!snapshot || snapshot.repositoryManifest?.status !== "present") continue;
+      const manifest = snapshot.repositoryManifest;
+      const scopePath = snapshot.path === "" ? "." : snapshot.path;
+      const modulePath = target.modulePath ?? ".";
+      const repositoryPath = scopePath === "." ? modulePath
+        : modulePath === "." ? scopePath
+        : `${scopePath}/${modulePath}`;
+      const module = manifest.document.install.modules[repositoryPath];
+      const reviewedNames = module?.inputs?.filter((input) =>
+        input.secret === true && input.required === true && input.source.kind === "user"
+      ).map((input) => input.name).sort();
+      const report = snapshot && module
+        ? await store.getLatestCapsuleCompatibilityReportForSourceSnapshot(
+          snapshot.id, { sourceId: source.id, capsuleId: capsule.id },
+        )
+        : undefined;
+      const reviewedDocument = module
+        ? { ...manifest.document,
+          install: { ...manifest.document.install,
+            modules: { [modulePath]: module } } } as typeof manifest.document
+        : undefined;
+      const reportNames = report && reviewedDocument
+        ? repositoryModuleSecretNames(reviewedDocument, report, modulePath)
+        : undefined;
+      if (!await hasValidDerivedTargetSeal(target) ||
+          target.id !== await reAdoptionTargetInstallConfigId({
+            scopeRef: capsuleScopeRef(capsule), capsuleId: capsule.id,
+            actorSubject: reAdoption.actorSubject,
+            idempotencyKeyHash: reAdoption.idempotencyKeyHash,
+          }) ||
+          reAdoption.sourceSnapshotId !== snapshotId ||
+          !snapshot || snapshot.workspaceId !== capsule.workspaceId ||
+          snapshot.sourceId !== capsule.sourceId || snapshot.url !== source.url ||
+          snapshot.path !== source.defaultPath ||
+          manifest.digest !== target.internal?.repositoryInstallUxDigest ||
+          stableStringify(reviewedNames) !== stableStringify(names) ||
+          stableStringify(reportNames) !== stableStringify(names) ||
+          !target.sourceSelector ||
+          (predecessor.sourceSelector !== undefined &&
+            (normalizeInstallConfigSourceUrl(predecessor.sourceSelector.url) !==
+                normalizeInstallConfigSourceUrl(source.url) ||
+              predecessor.sourceSelector.path !== source.defaultPath)) ||
+          normalizeInstallConfigSourceUrl(target.sourceSelector.url) !==
+            normalizeInstallConfigSourceUrl(source.url) ||
+          target.sourceSelector.path !== source.defaultPath) continue;
+      return true;
+    }
+    if (!bake || bake.workspaceId !== capsule.workspaceId) continue;
+    const workspace = await store.getWorkspace(capsule.workspaceId);
+    const ceiling = workspacePolicyCeiling(workspace?.policy);
+    const bakedPolicy = bakeWorkspacePolicy(ceiling, predecessor.policy);
+    if (!ceiling || !bakedPolicy ||
+        stableStringify(bakedPolicy) !== stableStringify(target.policy) ||
+        await stableJsonDigest(JSON.parse(canonicalPolicyJson(ceiling))) !== bake.workspacePolicyDigest) continue;
+    const bakedPolicyDigest = await stableJsonDigest(JSON.parse(canonicalPolicyJson(bakedPolicy)));
+    const targetIdDigest = await stableJsonDigest({
+      kind: "workspace_policy_bake_v1", workspaceId: capsuleScopeRef(capsule),
+      capsuleId: capsule.id, installConfigId: predecessor.id,
+      installConfigDigest: predecessorDigest, bakedPolicyDigest,
+    });
+    if (target.id !== `icfg_${targetIdDigest.replace(/^sha256:/u, "").slice(0, 16)}`) continue;
+    const { reAdoption: _oldReAdoption, ...preservedInternal } = predecessor.internal ??
+      { reason: "per_install_overrides" as const };
+    void _oldReAdoption;
+    const expected: InstallConfig = {
+      ...predecessor, id: target.id, workspaceId: target.workspaceId,
+      policy: bakedPolicy,
+      internal: { ...preservedInternal, reason: "per_install_overrides", workspacePolicyBake: bake },
+      createdAt: target.createdAt, updatedAt: target.updatedAt,
+    };
+    if (stableStringify(expected) === stableStringify(target)) return true;
+  }
+  return false;
 }
 
 export type CapsuleInitialAuthorityResult =
@@ -2017,6 +2324,20 @@ export function capsuleWithOwnershipForAdmission(
 export interface CapsuleInstallConfigRebindInput {
   readonly capsuleId: string;
   readonly targetInstallConfigId: string;
+  /** Sealed candidate for an explicit generation change, never a config field. */
+  readonly moduleSecretBlob?: StoredSecretBlob;
+  /** Value-free immutable owner and predecessor receipt for an explicit change. */
+  readonly moduleSecretTransition?: {
+    readonly ownerAccountId: string;
+    readonly ownershipEpoch: number;
+    readonly managementEpoch: number;
+    readonly predecessorInstallConfigId: string;
+    readonly predecessorInstallConfigDigest: string;
+    readonly targetInstallConfigId: string;
+    readonly targetInstallConfigDigest: string;
+    readonly previousGeneration?: string;
+    readonly targetGeneration: string;
+  };
   /**
    * Optional exact active Workspace-management authority captured before
    * asynchronous rebind preparation. New rebinds require this authority (or
@@ -2046,6 +2367,132 @@ export interface CapsuleInstallConfigRebindInput {
       InstallConfigCommittedPostApplyRecoveryProof;
   };
   readonly updatedAt: string;
+}
+
+export type ModuleSecretRebindMode = "ordinary" | "inherit" | "replacement" | "replayed";
+
+export function moduleSecretGenerationOwnerMatches(
+  owner: Pick<CapsuleOwnership, "ownerAccountId" | "ownershipEpoch" | "managementEpoch">,
+  capsuleId: string,
+  generation: string | undefined,
+  origin?: InstallConfig,
+): boolean {
+  if (generation === undefined) {
+    return owner.ownershipEpoch === 0 && owner.managementEpoch === 0;
+  }
+  const receipt = origin?.internal?.reAdoption;
+  return origin?.id === generation && origin.moduleSecretGeneration === generation &&
+    receipt?.capsuleId === capsuleId &&
+    receipt.previousOwnerAccountId === owner.ownerAccountId &&
+    receipt.previousOwnershipEpoch === owner.ownershipEpoch &&
+    receipt.previousManagementEpoch === owner.managementEpoch;
+}
+
+/** Checks the complete value-free transition before any Capsule pointer write. */
+export async function moduleSecretRebindValid(
+  input: CapsuleInstallConfigRebindInput,
+  capsule: Capsule,
+  predecessor: InstallConfig | undefined,
+  target: InstallConfig | undefined,
+  owner: Pick<CapsuleOwnership, "ownerAccountId" | "ownershipEpoch" | "managementState" | "managementEpoch"> | undefined,
+  existingTargetBlob?: StoredSecretBlob,
+  generationConfig?: InstallConfig,
+): Promise<ModuleSecretRebindMode | undefined> {
+  if (!target || target.id !== input.targetInstallConfigId) return undefined;
+  const replay = capsule.installConfigId === target.id;
+  if (replay && input.expected.installConfigId === target.id) {
+    if (target.moduleSecretGeneration === target.id ||
+        input.moduleSecretBlob !== undefined || input.moduleSecretTransition !== undefined) {
+      return undefined;
+    }
+    if (!Object.hasOwn(target, "moduleSecretNames")) return "replayed";
+    return owner?.managementState === "active" &&
+        moduleSecretGenerationOwnerMatches(owner, capsule.id, target.moduleSecretGeneration, generationConfig) &&
+        existingTargetBlob &&
+        await moduleSecretBlobMatchesScope(existingTargetBlob, {
+          workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+          sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+          ownerAccountId: owner.ownerAccountId, names: target.moduleSecretNames!,
+          ...(target.moduleSecretGeneration === undefined ? {} :
+            { generation: target.moduleSecretGeneration }),
+        })
+      ? "replayed" : undefined;
+  }
+  if (!predecessor || predecessor.id !== input.expected.installConfigId ||
+      predecessor.workspaceId !== capsule.workspaceId ||
+      target.workspaceId !== capsule.workspaceId ||
+      await stableJsonDigest(predecessor) !== input.expected.installConfigDigest ||
+      await stableJsonDigest(target) !== input.expected.targetInstallConfigDigest) return undefined;
+  const oldNames = predecessor.moduleSecretNames;
+  const newNames = target.moduleSecretNames;
+  const hadProfile = Object.hasOwn(predecessor, "moduleSecretNames");
+  const hasProfile = Object.hasOwn(target, "moduleSecretNames");
+  if (hadProfile && (!hasProfile || stableStringify(oldNames) !== stableStringify(newNames)) ||
+      hasProfile && (!Array.isArray(newNames) || newNames.length === 0) ||
+      !hasProfile && Object.hasOwn(target, "moduleSecretGeneration") ||
+      !hadProfile && Object.hasOwn(predecessor, "moduleSecretGeneration") ||
+      // Moving a module needs a new secret review only when a protected
+      // binding is involved. Ordinary revisions may change their module path.
+      ((hadProfile || hasProfile) &&
+        (predecessor.modulePath ?? ".") !== (target.modulePath ?? "."))) return undefined;
+  const oldGeneration = predecessor.moduleSecretGeneration;
+  const targetGeneration = target.moduleSecretGeneration;
+  const replacement = hasProfile && targetGeneration === target.id &&
+    targetGeneration !== oldGeneration;
+  if (hasProfile && !hadProfile && !replacement) return undefined;
+  if (!replay && capsule.installConfigId !== predecessor.id) return undefined;
+  if (replacement) {
+    const receipt = input.moduleSecretTransition;
+    const blob = input.moduleSecretBlob;
+    const adoption = target.internal?.reAdoption;
+    if (!receipt || !blob || !adoption || !owner ||
+        owner.managementState !== "active" ||
+        receipt.ownerAccountId !== owner.ownerAccountId ||
+        receipt.ownershipEpoch !== owner.ownershipEpoch ||
+        receipt.managementEpoch !== owner.managementEpoch ||
+        receipt.predecessorInstallConfigId !== predecessor.id ||
+        receipt.predecessorInstallConfigDigest !== input.expected.installConfigDigest ||
+        receipt.targetInstallConfigId !== target.id ||
+        receipt.targetInstallConfigDigest !== input.expected.targetInstallConfigDigest ||
+        receipt.previousGeneration !== oldGeneration ||
+        receipt.targetGeneration !== target.id ||
+        adoption.capsuleId !== capsule.id ||
+        adoption.previousInstallConfigId !== predecessor.id ||
+        adoption.previousInstallConfigDigest !== input.expected.installConfigDigest ||
+        adoption.previousCapsuleStatus !== input.expected.status ||
+        adoption.previousStateGeneration !== input.expected.currentStateGeneration ||
+        adoption.previousStateVersionId !== input.expected.currentStateVersionId ||
+        adoption.previousExecutionAuthorityEpoch !== input.expected.executionAuthorityEpoch ||
+        adoption.previousOwnerAccountId !== owner.ownerAccountId ||
+        adoption.previousOwnershipEpoch !== owner.ownershipEpoch ||
+        adoption.previousManagementEpoch !== owner.managementEpoch ||
+        input.expectedWorkspaceManagementAuthority === undefined) return undefined;
+    if (!await moduleSecretBlobMatchesScope(blob, {
+      workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+      sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+      ownerAccountId: owner.ownerAccountId, names: newNames!, generation: target.id,
+    })) return undefined;
+    if (replay) {
+      return existingTargetBlob && stableStringify(existingTargetBlob) === stableStringify(blob)
+        ? "replayed" : undefined;
+    }
+    return existingTargetBlob === undefined ? "replacement" : undefined;
+  }
+  if (input.moduleSecretBlob !== undefined || input.moduleSecretTransition !== undefined ||
+      targetGeneration !== oldGeneration ||
+      Object.hasOwn(target, "moduleSecretGeneration") !==
+        Object.hasOwn(predecessor, "moduleSecretGeneration") ||
+      !replay && capsule.installConfigId !== predecessor.id) return undefined;
+  if (!hasProfile) return replay ? "replayed" : "ordinary";
+  if (!owner || owner.managementState !== "active" ||
+      !moduleSecretGenerationOwnerMatches(owner, capsule.id, targetGeneration, generationConfig) ||
+      !existingTargetBlob || !await moduleSecretBlobMatchesScope(existingTargetBlob, {
+        workspaceId: capsule.workspaceId, capsuleId: capsule.id,
+        sourceId: capsule.sourceId, modulePath: target.modulePath ?? ".",
+        ownerAccountId: owner.ownerAccountId, names: newNames!,
+        ...(targetGeneration === undefined ? {} : { generation: targetGeneration }),
+      })) return undefined;
+  return replay ? "replayed" : "inherit";
 }
 
 export interface CapsuleProviderBindingSetReplacement {
@@ -2970,6 +3417,11 @@ export function sourceSyncRunImmutableIdentityMatches(
     left.kind === right.kind &&
     left.workspaceId === right.workspaceId &&
     left.sourceId === right.sourceId &&
+    left.coordinatorPlanId === right.coordinatorPlanId &&
+    left.runnerProfileId === right.runnerProfileId &&
+    left.actorAccountId === right.actorAccountId &&
+    left.ownershipEpoch === right.ownershipEpoch &&
+    left.appManagementEpoch === right.appManagementEpoch &&
     left.url === right.url &&
     left.ref === right.ref &&
     left.path === right.path &&
@@ -3122,6 +3574,8 @@ type RunManagementMetadata = {
   readonly sourceSyncAutoUpdateTargets?: readonly SourceSyncAutoUpdateTarget[];
   readonly sourceSyncPlanPreparation?: SourceSyncPlanPreparation;
   readonly scheduledSystemOrigin?: true;
+  readonly appExecutionApproval?: AppExecutionApproval;
+  readonly capsuleExecutionAuthorityEpoch?: number;
 };
 export type StoredManagedRun = StoredRunRecord & RunManagementMetadata;
 export type StoredSourceSyncRun = SourceSyncRun & StoredManagedRun;
@@ -3186,7 +3640,11 @@ export function sourceSyncRunStoredIdentityMatches(
   right: StoredRunRecord,
 ): boolean {
   return isSourceSyncRunRecord(left) && isSourceSyncRunRecord(right) &&
-    left.id === right.id && left.workspaceId === right.workspaceId;
+    left.id === right.id && left.workspaceId === right.workspaceId &&
+    left.runnerProfileId === right.runnerProfileId &&
+    left.actorAccountId === right.actorAccountId &&
+    left.ownershipEpoch === right.ownershipEpoch &&
+    left.appManagementEpoch === right.appManagementEpoch;
 }
 
 /** Missing or corrupt historical authority cannot authorize a fresh lease. */
@@ -3266,8 +3724,14 @@ export function publicStoredRun<T extends StoredRunRecord>(run: T): T {
     sourceSyncAutoUpdateTargets: _sourceSyncAutoUpdateTargets,
     sourceSyncPlanPreparation: _sourceSyncPlanPreparation,
     scheduledSystemOrigin: _scheduledSystemOrigin,
+    appExecutionApproval: _appExecutionApproval,
     ...publicRun
   } = run as StoredManagedRun;
+  if (isPublicRunRecord(run) && run.type === "compatibility_check") {
+    const { capsuleExecutionAuthorityEpoch: _capsuleExecutionAuthorityEpoch, ...compatibilityPublicRun } =
+      publicRun as Run & RunManagementMetadata;
+    return compatibilityPublicRun as T;
+  }
   return publicRun as T;
 }
 
@@ -3300,6 +3764,15 @@ export function preserveStoredRunManagementAuthority<T extends StoredRunRecord>(
     ...((current as StoredManagedRun).sourceSyncPlanPreparation !== undefined
       ? { sourceSyncPlanPreparation: (current as StoredManagedRun).sourceSyncPlanPreparation }
       : {}),
+    ...(isPublicRunRecord(current) && current.type === "compatibility_check" &&
+        (current as StoredManagedRun).appExecutionApproval !== undefined
+      ? { appExecutionApproval: (current as StoredManagedRun).appExecutionApproval }
+      : {}),
+    ...(isPublicRunRecord(current) && current.type === "compatibility_check" &&
+        (current as StoredManagedRun).appExecutionApproval !== undefined &&
+        (current as StoredManagedRun).capsuleExecutionAuthorityEpoch !== undefined
+      ? { capsuleExecutionAuthorityEpoch: (current as StoredManagedRun).capsuleExecutionAuthorityEpoch }
+      : {}),
     ...(scheduledSystemOrigin ? { scheduledSystemOrigin: true as const } : {}),
   } as T;
 }
@@ -3324,6 +3797,11 @@ export function storeRunManagementAuthority<T extends StoredRunRecord>(
   assertWorkspaceManagementAuthorityInput(authority, run.workspaceId);
   return {
     ...publicStoredRun(run),
+    ...(isPublicRunRecord(run) && run.type === "compatibility_check" &&
+        (run as StoredManagedRun).appExecutionApproval !== undefined
+      ? { appExecutionApproval: (run as StoredManagedRun).appExecutionApproval,
+        capsuleExecutionAuthorityEpoch: (run as StoredManagedRun).capsuleExecutionAuthorityEpoch }
+      : {}),
     workspaceManagementAuthority: {
       workspaceId: authority.workspaceId,
       managementState: "active",
@@ -3340,9 +3818,17 @@ export type BeginCompatibilityCheckRunResult =
 export function assertCompatibilityCheckRunAdmissionInput(
   run: Run,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
+  checkLeaseSelection = false,
 ): void {
   assertWorkspaceManagementAuthorityInput(authority, run.workspaceId);
   assertRunningCompatibilityCheckRun(run);
+  if (leaseToken !== undefined && !/^[A-Za-z0-9_-]{16,128}$/u.test(leaseToken)) {
+    throw new TypeError("Compatibility lease token is invalid");
+  }
+  if (checkLeaseSelection && (run.runnerProfileId !== undefined) !== (leaseToken !== undefined)) {
+    throw new TypeError("A selected compatibility Runner requires one physical lease");
+  }
 }
 
 function assertRunningCompatibilityCheckRun(run: Run): void {
@@ -3355,6 +3841,37 @@ function assertRunningCompatibilityCheckRun(run: Run): void {
     run.finishedAt !== undefined || run.errorCode !== undefined ||
     run.compatibilityReportId !== undefined
   ) throw new TypeError("Compatibility admission requires one new running analysis");
+  if (run.runnerProfileId !== undefined &&
+    (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(run.runnerProfileId) ||
+      !run.actorAccountId?.trim() || !run.ownerCapsuleId?.trim() ||
+      !run.sourceArchiveRef?.trim() ||
+      !Number.isSafeInteger(run.heartbeatAt) || (run.heartbeatAt ?? 0) <= 0 ||
+      typeof run.requireProviderMirror !== "boolean" ||
+      (run.allowedProviders !== undefined &&
+        (!Array.isArray(run.allowedProviders) ||
+          run.allowedProviders.some((provider) => typeof provider !== "string" || !provider.trim()))) ||
+      (run.ownershipEpoch === undefined) !== (run.appManagementEpoch === undefined) ||
+      (run.ownershipEpoch !== undefined &&
+        (!Number.isSafeInteger(run.ownershipEpoch) || run.ownershipEpoch < 0 ||
+          !Number.isSafeInteger(run.appManagementEpoch) || run.appManagementEpoch! < 0)))) {
+    throw new TypeError("Compatibility Runner authority is incomplete");
+  }
+  const privateRun = run as Run & RunManagementMetadata;
+  if (privateRun.appExecutionApproval !== undefined &&
+    (run.runnerProfileId === undefined || run.capsuleId !== undefined ||
+      run.ownerCapsuleId !== privateRun.appExecutionApproval.capsuleId ||
+      run.actorAccountId !== privateRun.appExecutionApproval.actor ||
+      run.runnerProfileId !== privateRun.appExecutionApproval.runnerProfileId ||
+      run.ownershipEpoch !== privateRun.appExecutionApproval.ownershipEpoch ||
+      run.appManagementEpoch !== privateRun.appExecutionApproval.appManagementEpoch ||
+      !Number.isSafeInteger(privateRun.capsuleExecutionAuthorityEpoch) ||
+      (privateRun.capsuleExecutionAuthorityEpoch ?? 0) < 1)) {
+    throw new TypeError("Compatibility app execution approval is incomplete");
+  }
+  if (privateRun.appExecutionApproval === undefined &&
+    privateRun.capsuleExecutionAuthorityEpoch !== undefined) {
+    throw new TypeError("Compatibility execution epoch has no approval");
+  }
 }
 
 /** Adopt only the same started analysis and its stored original authority. */
@@ -3377,13 +3894,28 @@ export function compatibilityCheckRunAdmissionMatches(
     current.sourceId === candidate.sourceId &&
     (current.capsuleId ?? undefined) === (candidate.capsuleId ?? undefined) &&
     current.sourceSnapshotId === candidate.sourceSnapshotId &&
-    current.createdBy === candidate.createdBy;
+    current.runnerProfileId === candidate.runnerProfileId &&
+    current.actorAccountId === candidate.actorAccountId &&
+    current.ownerCapsuleId === candidate.ownerCapsuleId &&
+    current.ownershipEpoch === candidate.ownershipEpoch &&
+    current.appManagementEpoch === candidate.appManagementEpoch &&
+    current.sourceArchiveRef === candidate.sourceArchiveRef &&
+    current.modulePath === candidate.modulePath &&
+    current.requireProviderMirror === candidate.requireProviderMirror &&
+    stableStringify(current.allowedProviders ?? []) === stableStringify(candidate.allowedProviders ?? []) &&
+    current.installPlanId === candidate.installPlanId &&
+    current.createdBy === candidate.createdBy &&
+    stableStringify((current as StoredManagedRun).appExecutionApproval ?? null) ===
+      stableStringify((candidate as StoredManagedRun).appExecutionApproval ?? null) &&
+    (current as StoredManagedRun).capsuleExecutionAuthorityEpoch ===
+      (candidate as StoredManagedRun).capsuleExecutionAuthorityEpoch;
 }
 
 export interface CommitCompatibilityCheckRunInput {
   readonly expectedRunningRun: Run;
   readonly terminalRun: Run;
   readonly report: CapsuleCompatibilityReport;
+  readonly leaseToken?: string;
 }
 
 export type CommitCompatibilityCheckRunResult =
@@ -3757,6 +4289,7 @@ export interface OpenTofuControlStore
   beginCompatibilityCheckRun(
     run: Run,
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority,
+    leaseToken?: string,
   ): Promise<BeginCompatibilityCheckRunResult>;
   commitCompatibilityCheckRun(
     input: CommitCompatibilityCheckRunInput,
@@ -4076,6 +4609,8 @@ export interface OpenTofuControlStore
   ): Promise<boolean>;
   getSecretBlob(connectionId: string): Promise<StoredSecretBlob | undefined>;
   deleteSecretBlob(connectionId: string): Promise<boolean>;
+  /** Destroyed-Capsule-only cleanup of all immutable noninitial generations. */
+  deleteModuleSecretGenerations?(capsuleId: string): Promise<void>;
 
   // Source records (public fields + internal hook-secret hash / lastSeenCommit /
   // autoSync). The hook secret plaintext is NEVER stored.
@@ -5416,13 +5951,14 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   async beginCompatibilityCheckRun(
     run: Run,
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority,
+    leaseToken?: string,
   ): Promise<BeginCompatibilityCheckRunResult> {
     ({ run, expectedWorkspaceManagementAuthority } = structuredClone({ run, expectedWorkspaceManagementAuthority }));
-    assertCompatibilityCheckRunAdmissionInput(run, expectedWorkspaceManagementAuthority);
+    assertCompatibilityCheckRunAdmissionInput(run, expectedWorkspaceManagementAuthority, leaseToken, true);
     if (this.#runLeases.has(run.id)) return { status: "conflict" };
     const current = this.#runs.get(run.id);
     if (current !== undefined) {
-      return compatibilityCheckRunAdmissionMatches(current, run, expectedWorkspaceManagementAuthority)
+      return !leaseToken && compatibilityCheckRunAdmissionMatches(current, run, expectedWorkspaceManagementAuthority)
         ? { status: "existing", run: publicStoredRun(current) as Run }
         : { status: "conflict" };
     }
@@ -5432,6 +5968,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       expectedWorkspaceManagementAuthority,
     );
     this.#runs.set(run.id, storeRunManagementAuthority(run, expectedWorkspaceManagementAuthority));
+    if (leaseToken) this.#runLeases.set(run.id, leaseToken);
     return { status: "created", run: publicStoredRun(run) };
   }
 
@@ -5441,15 +5978,16 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     input = structuredClone(input);
     input = { ...input, report: compatibilityCheckReportForStorage(input.report) };
     assertCommitCompatibilityCheckRunInput(input);
-    if (this.#runLeases.has(input.expectedRunningRun.id)) return { status: "conflict" };
     const current = this.#runs.get(input.expectedRunningRun.id);
     const currentReport = this.#capsuleCompatibilityReports.get(input.report.id);
     const disposition = compatibilityCheckRunCommitDisposition(current, currentReport, input);
     if (disposition === "conflict") return { status: "conflict" };
     if (disposition === "commit") {
+      if ((this.#runLeases.get(input.expectedRunningRun.id) ?? undefined) !== input.leaseToken) return { status: "conflict" };
       const terminal = preserveStoredRunManagementAuthority(input.terminalRun, current);
       this.#capsuleCompatibilityReports.set(input.report.id, structuredClone(input.report));
       this.#runs.set(input.terminalRun.id, structuredClone(terminal));
+      this.#runLeases.delete(input.terminalRun.id);
     }
     return {
       status: disposition === "commit" ? "committed" : "replayed",
@@ -6355,6 +6893,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   }
 
   async putInstallConfig(config: InstallConfig): Promise<InstallConfig> {
+    if (!installConfigSecretProfileUnchanged(this.#installConfigs.get(config.id), config)) {
+      throw new TypeError("InstallConfig sealed module profile requires initial authority");
+    }
     const stored = preserveStoredInstallConfigManagementAuthority(
       config,
       this.#installConfigs.get(config.id),
@@ -6379,6 +6920,12 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       );
     }
     if (this.#installConfigs.has(config.id)) return false;
+    if (Object.hasOwn(config, "moduleSecretNames") ||
+        Object.hasOwn(config, "moduleSecretGeneration")) {
+      if (!await authorizedModuleSecretSuccessor(this, config)) {
+        throw new TypeError("InstallConfig sealed module profile requires a current Capsule successor");
+      }
+    }
     if (config.workspaceId !== undefined) {
       assertWorkspaceManagementAdmission(
         this.#workspaces.has(config.workspaceId)
@@ -6407,6 +6954,10 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       current.workspaceId !== undefined ||
       replacement.id !== expected.id ||
       replacement.workspaceId !== undefined ||
+      Object.hasOwn(expected, "moduleSecretNames") ||
+      Object.hasOwn(replacement, "moduleSecretNames") ||
+      Object.hasOwn(expected, "moduleSecretGeneration") ||
+      Object.hasOwn(replacement, "moduleSecretGeneration") ||
       Array.from(this.#capsules.values()).some(
         (capsule) => capsule.installConfigId === expected.id,
       )
@@ -6550,6 +7101,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       assertWorkspaceManagementAuthorityInput(input.expectedWorkspaceManagementAuthority, input.capsule.workspaceId);
     }
     const { providerBindingSet } = input;
+    if (!initialAuthorityModuleSecretValid(input)) return Promise.resolve({ status: "conflict" });
     const installConfig = publicStoredInstallConfig(input.installConfig);
     const capsule = normalizeCapsule(capsuleWithoutOwnership(input.capsule));
     const ownership = input.initialOwnership;
@@ -6570,11 +7122,19 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       capsule.id,
       capsule.environment,
     );
+    const existingSecretBlob = this.#secretBlobs.get(moduleSecretOwnerRef(capsule.id));
+    const candidateSecretBlob = input.moduleSecretBlob;
+    const secretIdOccupiedByOtherOwner = candidateSecretBlob !== undefined &&
+      [...this.#secretBlobs.values()].some((blob) =>
+        blob.id === candidateSecretBlob.id &&
+        blob.connectionId !== candidateSecretBlob.connectionId);
+    if (secretIdOccupiedByOtherOwner) return Promise.resolve({ status: "conflict" });
     if (
       existingConfig ||
       existingCapsule ||
       existingBinding ||
-      existingBindingSlot
+      existingBindingSlot ||
+      existingSecretBlob
     ) {
       const epoch = this.#capsuleExecutionAuthorityEpochs.get(capsule.id);
       return Promise.resolve(
@@ -6586,7 +7146,8 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
           stableStringify(publicStoredInstallConfig(existingConfig)) === stableStringify(installConfig) &&
           stableStringify(capsuleWithScopeRef(existingCapsule)) ===
             stableStringify(capsuleWithScopeRef(capsule)) &&
-          stableStringify(existingBinding) === stableStringify(providerBindingSet)
+          stableStringify(existingBinding) === stableStringify(providerBindingSet) &&
+          initialAuthorityModuleSecretReplayMatches(input.moduleSecretBlob, existingSecretBlob)
           ? { status: "replayed", capsule: existingCapsule }
           : { status: "conflict" },
       );
@@ -6638,6 +7199,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     this.#capsules.set(capsule.id, capsule);
     if (ownership) this.#capsuleOwnership.set(capsule.id, structuredClone(ownership));
     this.#providerBindingSets.set(providerBindingSet.id, providerBindingSet);
+    if (input.moduleSecretBlob) {
+      this.#secretBlobs.set(input.moduleSecretBlob.connectionId, structuredClone(input.moduleSecretBlob));
+    }
     // The Workspace's owner/admin people join a new app as members only when
     // the app's owner is the Workspace's owner. An app installed by someone
     // else is that person's alone (TASK-0118 P9.1-c).
@@ -7221,6 +7785,37 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     ) {
       return Promise.resolve({ kind: "conflict", current });
     }
+    if (input.expectedReview !== undefined &&
+        (current.installConfigId !== input.expectedReview.installConfigId ||
+         current.updatedAt !== input.expectedReview.updatedAt)) {
+      return Promise.resolve({ kind: "conflict", current });
+    }
+    if (input.expectedAppAuthority !== undefined) {
+      if (input.expectedAppAuthority === null) {
+        const workspace = this.#workspaces.get(current.workspaceId);
+        if (workspace?.ownerUserId !== input.expectedWorkspaceOwnerId ||
+            this.#capsuleOwnership.has(current.id)) {
+          return Promise.resolve({ kind: "conflict", current });
+        }
+      } else {
+        const authority = input.expectedAppAuthority;
+        const ownership = this.#capsuleOwnership.get(current.id);
+        if (ownership?.ownerAccountId !== authority.ownerAccountId ||
+            ownership.ownershipEpoch !== authority.ownershipEpoch ||
+            ownership.managementState !== "active") {
+          return Promise.resolve({ kind: "conflict", current });
+        }
+        if (authority.requireCurrentMembership) {
+          const member = this.#workspaceMembers.get(
+            workspaceMemberKey(current.workspaceId, authority.ownerAccountId),
+          );
+          if (!member || member.status !== "active" ||
+              (!member.roles.includes("owner") && !member.roles.includes("admin"))) {
+            return Promise.resolve({ kind: "conflict", current });
+          }
+        }
+      }
+    }
     const applyInFlight = Array.from(this.#runs.values()).some(
       (row) =>
         isApplyRunRecord(row) &&
@@ -7230,6 +7825,28 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     if (applyInFlight) {
       return Promise.resolve({ kind: "conflict", current });
     }
+    const retired = input.undispatchedDestroy;
+    const attempt = retired && this.#runs.get(retired.attemptId);
+    const destroyPlanPending = Array.from(this.#runs.values()).some((row) => {
+      if (!isPlanRunRecord(row) || row.operation !== "destroy" ||
+          row.capsuleId !== current.id || row.appliedApplyRunId !== undefined) return false;
+      const generating = row.status === "queued" || row.status === "running";
+      if (!generating && row.status !== "waiting_approval" && row.status !== "succeeded") return false;
+      if (generating) return true;
+      if (retired && row.status === "succeeded" && row.id === retired.planId &&
+        row.updatedAt === retired.planUpdatedAt && row.planDigest === retired.planDigest &&
+        attempt && isApplyRunRecord(attempt) && attempt.operation === "destroy" &&
+        attempt.capsuleId === current.id && attempt.workspaceId === current.workspaceId &&
+        attempt.status === "failed" && attempt.planRunId === row.id &&
+        attempt.updatedAt === retired.attemptUpdatedAt) return false;
+      return (row.capsuleCurrentStateVersionId ?? null) === (current.currentStateVersionId ?? null) &&
+        row.baseStateGeneration === current.currentStateGeneration &&
+        (row.capsuleExecutionAuthorityEpoch === undefined ||
+         row.capsuleExecutionAuthorityEpoch === epoch) &&
+        (row.ownershipEpoch === undefined || row.ownershipEpoch === current.ownershipEpoch) &&
+        (row.appManagementEpoch === undefined || row.appManagementEpoch === current.managementEpoch);
+    });
+    if (destroyPlanPending) return Promise.resolve({ kind: "conflict", current });
     const updated = capsuleForceRemovalTerminalCapsule(current, input.updatedAt);
     if (bindingCandidates.length > 0) {
       for (const [key, candidate] of this.#providerBindingSets) {
@@ -7301,6 +7918,31 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     const observedConfig = this.#installConfigs.get(
       observedCapsule.installConfigId,
     );
+    const predecessor = this.#installConfigs.get(input.expected.installConfigId);
+    const observedSecretOwner = this.#capsuleOwnership.get(observedCapsule.id);
+    const targetGeneration = observedTarget?.moduleSecretGeneration;
+    const existingTargetBlob = observedTarget &&
+      Object.hasOwn(observedTarget, "moduleSecretNames")
+      ? this.#secretBlobs.get(moduleSecretOwnerRef(observedCapsule.id, targetGeneration))
+      : undefined;
+    const generationConfig = targetGeneration
+      ? this.#installConfigs.get(targetGeneration)
+      : undefined;
+    const moduleSecretMode = await moduleSecretRebindValid(
+      input,
+      observedCapsule,
+      predecessor ? publicStoredInstallConfig(predecessor) : undefined,
+      observedTarget ? publicStoredInstallConfig(observedTarget) : undefined,
+      observedSecretOwner,
+      existingTargetBlob,
+      generationConfig ? publicStoredInstallConfig(generationConfig) : undefined,
+    );
+    if (moduleSecretMode === undefined ||
+        (input.targetInstallConfigId !== observedCapsule.installConfigId &&
+          observedTarget && Object.hasOwn(observedTarget, "moduleSecretNames") &&
+          !await authorizedModuleSecretSuccessor(this, publicStoredInstallConfig(observedTarget)))) {
+      return { status: "conflict", capsule: observedCapsule };
+    }
     const bindingReplacement = input.providerBindingSetReplacement;
     const observedBindingSet = bindingReplacement
       ? memoryProviderBindingSetForCapsule(
@@ -7391,6 +8033,18 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     ) {
       return { status: "conflict", capsule };
     }
+    const secretOwnerRef = Object.hasOwn(target, "moduleSecretNames")
+      ? moduleSecretOwnerRef(capsule.id, target.moduleSecretGeneration)
+      : undefined;
+    const currentSecretBlob = secretOwnerRef
+      ? this.#secretBlobs.get(secretOwnerRef)
+      : undefined;
+    if (moduleSecretMode === "replacement"
+      ? currentSecretBlob !== undefined
+      : secretOwnerRef !== undefined &&
+        stableStringify(currentSecretBlob) !== stableStringify(existingTargetBlob)) {
+      return { status: "conflict", capsule };
+    }
     if (capsule.installConfigId === input.targetInstallConfigId) {
       return bindingReplacement === undefined ||
           (currentBindingSet !== undefined &&
@@ -7417,6 +8071,10 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     if (
       !observedConfig ||
       currentConfig !== observedConfig ||
+      (input.targetInstallConfigId !== observedCapsule.installConfigId &&
+        observedSecretOwner &&
+        (this.#capsuleOwnership.get(capsule.id)?.ownerAccountId !== observedSecretOwner.ownerAccountId ||
+          this.#capsuleOwnership.get(capsule.id)?.ownershipEpoch !== observedSecretOwner.ownershipEpoch)) ||
       capsule.installConfigId !== observedCapsule.installConfigId ||
       capsule.installConfigId !== input.expected.installConfigId ||
       observedConfigDigest !== input.expected.installConfigDigest ||
@@ -7538,6 +8196,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
         bindingReplacement.target.id,
         bindingReplacement.target,
       );
+    }
+    if (moduleSecretMode === "replacement" && input.moduleSecretBlob) {
+      this.#secretBlobs.set(input.moduleSecretBlob.connectionId, structuredClone(input.moduleSecretBlob));
     }
     this.#capsuleExecutionAuthorityEpochs.set(capsule.id, epoch + 1);
     this.#capsules.set(capsule.id, updated);
@@ -8319,6 +8980,20 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
 
   deleteSecretBlob(connectionId: string): Promise<boolean> {
     return Promise.resolve(this.#secretBlobs.delete(connectionId));
+  }
+
+  deleteModuleSecretGenerations(capsuleId: string): Promise<void> {
+    const capsule = this.#capsules.get(capsuleId);
+    if (!capsule || capsule.id !== capsuleId || capsule.status !== "destroyed") {
+      return Promise.reject(new TypeError("module secret generations require terminal Capsule"));
+    }
+    const prefix = moduleSecretGenerationPrefix(capsuleId);
+    for (const [ownerRef, blob] of this.#secretBlobs) {
+      if (ownerRef.startsWith(prefix) && blob.kind === MODULE_SECRET_KIND &&
+        blob.connectionId === ownerRef && blob.id === `secret_${ownerRef}` &&
+        blob.workspaceId === capsule.workspaceId) this.#secretBlobs.delete(ownerRef);
+    }
+    return Promise.resolve();
   }
 
   putSource(source: StoredSource): Promise<StoredSource> {

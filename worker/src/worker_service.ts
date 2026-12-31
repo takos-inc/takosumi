@@ -1,4 +1,6 @@
+import { bindOwnedCompatibility, customerCompatibilityReader } from "./run_owner_compatibility.ts";
 import { resolvedRunnerProfiles } from "./connection_runner_profiles.ts";
+import { createD1CustomerRunnerRegistrationPort, withD1CustomerRunnerEnrollment } from "./d1_customer_runner_registrations.ts";
 import { connectionReceiptProbe } from "./connection_recovery.ts";
 import { resolveD1RunnerExecutors } from "./d1_connection_runner.ts";
 import { bindRunOwnerDispatch, type RunOwnerDispatch } from "./committed_apply_recovery.ts";
@@ -26,6 +28,9 @@ import type { EnqueueSourceSync } from "../../core/domains/sources/mod.ts";
 import type { CapsuleCoordination } from "../../core/domains/deploy-control/capsule_lease.ts";
 import { requireRuntimeBindingDerivationKey } from "../../core/domains/deploy-control/runtime_binding_derivation_key.ts";
 import { D1GitInstallPlanStore } from "../../core/domains/install-plans/d1_store.ts";
+import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID, DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
+import { sourceCreatorPlanMatchesSource } from "../../core/domains/sources/retirement_policy.ts";
 import { d1AccountResourceReader } from "../../core/domains/account-resources/read.ts";
 import { D1AppAuthorizationStore } from "../../core/domains/app-authorization/store.ts";
 import { D1AppMintLeaseStore } from "../../core/domains/app-authorization/mint-leases.ts";
@@ -50,11 +55,18 @@ import {
   backupObjectReaderFromR2,
 } from "./backup_artifact_store.ts";
 import { StaticSecretConnectionVault } from "../../core/adapters/vault/mod.ts";
+import { cloudflareWorkerGitHttpsProbe } from "../../providers/git/https-probe-worker.ts";
 import {
+  configuredTakoformRunnerHost,
   createTakoformEphemeralRunnerManager,
   takoformRunnerRequired,
   type TakoformEphemeralRunnerManager,
 } from "./takoform_ephemeral_runner.ts";
+import { approvedRevisionRun } from "./approved_revision_run.ts";
+import { approvedInstallRun } from "./approved_install_run.ts";
+import { approvedAppOperation } from "./approved_app_operation.ts";
+import { approvedAppCompatibility } from "./approved_app_compatibility.ts";
+import { approvedPreparation } from "./approved_preparation.ts";
 import { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
 import {
   createCompositeReleaseActivator,
@@ -108,12 +120,71 @@ import {
   type AccountsOidcModuleVariableAccountsLedger,
   type AccountsOidcModuleVariableControlLedger,
 } from "../../deploy/platform/accounts_oidc_module_variable_materializer.ts";
-import { AUTH_PRODUCTION_ISSUER, AUTH_STAGING_ISSUER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
+import { createSignInIssuerUpdateHold } from "../../deploy/platform/sign_in_issuer_update_hold.ts";
+import { AUTH_PRODUCTION_ISSUER, AUTH_PRODUCTION_WORKER, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
 import { decideInterfaceAppAccess } from "../../core/domains/app-ownership/interface-app-decision.ts";
 import {
   createTakosumiRuntimeInputOidcClientSource,
   type RuntimeInputCapsulePublicOrigin,
 } from "../../deploy/platform/runtime_input_oidc_client_source.ts";
+
+type OfficialSharedOidcEnvironment = Partial<Pick<CloudflareWorkerEnv,
+  "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" |
+  "TAKOSUMI_SHARED_AUTH_ORIGIN" | "TAKOSUMI_SHARED_AUTH_ISSUER" |
+  "TAKOSUMI_ACCOUNTS_ISSUER" | "TAKOSUMI_CAPSULE_OWNER_SUBJECT"
+>> & { readonly TAKOSUMI_AUTH_WORKER_NAME?: string };
+
+/** Only the two official issuer transitions can use the private owner-subject
+ * authority. Existing Capsule clients retain the old app issuer exactly;
+ * fresh clients use the dedicated issuer and ask that issuer for their owner. */
+export function officialSharedOidcTargetFromEnv(env: OfficialSharedOidcEnvironment) {
+  const stagingApp = "https://app-staging.takosumi.com";
+  const productionApp = "https://app.takosumi.com";
+  const target = env.TAKOSUMI_ENVIRONMENT === "staging"
+    ? { app: stagingApp, issuer: AUTH_STAGING_ISSUER }
+    : env.TAKOSUMI_ENVIRONMENT === "production"
+      ? { app: productionApp, issuer: AUTH_PRODUCTION_ISSUER }
+      : undefined;
+  const officialValues = [stagingApp, productionApp, AUTH_STAGING_ISSUER, AUTH_PRODUCTION_ISSUER];
+  const officialOrigin = typeof env.TAKOSUMI_SHARED_AUTH_ORIGIN === "string" &&
+    officialValues.includes(env.TAKOSUMI_SHARED_AUTH_ORIGIN);
+  const officialIssuer = officialValues.includes(env.TAKOSUMI_ACCOUNTS_ISSUER ?? "") ||
+    officialValues.includes(env.TAKOSUMI_SHARED_AUTH_ISSUER ?? "");
+  // The dedicated issuer also composes read-only Control operations through
+  // this Worker service. It is the issuer itself, never an RP app client.
+  const authSelf = target !== undefined &&
+    env.TAKOSUMI_AUTH_WORKER_NAME === (env.TAKOSUMI_ENVIRONMENT === "staging"
+      ? AUTH_STAGING_WORKER : AUTH_PRODUCTION_WORKER) &&
+    env.TAKOSUMI_ACCOUNTS_ISSUER === target.issuer &&
+    env.TAKOSUMI_SHARED_AUTH_PROFILE === undefined &&
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN === undefined &&
+    env.TAKOSUMI_SHARED_AUTH_ISSUER === undefined;
+  if (authSelf) return undefined;
+  if (env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account") {
+    if (officialOrigin || officialIssuer) throw new TypeError("official Capsule OIDC profile is invalid");
+    return undefined;
+  }
+  if (target && env.TAKOSUMI_SHARED_AUTH_ORIGIN === target.app) {
+    const legacy = env.TAKOSUMI_ACCOUNTS_ISSUER === target.app &&
+      env.TAKOSUMI_SHARED_AUTH_ISSUER === undefined;
+    const direct = env.TAKOSUMI_ACCOUNTS_ISSUER === target.issuer &&
+      env.TAKOSUMI_SHARED_AUTH_ISSUER === target.issuer;
+    if (!legacy && !direct) throw new TypeError("official Capsule OIDC issuer configuration is invalid");
+    const port = env.TAKOSUMI_CAPSULE_OWNER_SUBJECT;
+    if (!port || typeof port.ownerSubject !== "function") {
+      throw new TypeError("official Capsule owner subject authority is unavailable");
+    }
+    return {
+      issuer: target.issuer,
+      retainedIssuer: target.app,
+      ownerSubjectAuthority: { port },
+    };
+  }
+  if (officialOrigin || officialIssuer) {
+    throw new TypeError("official Capsule OIDC target is invalid");
+  }
+  return undefined;
+}
 
 export interface WorkerPrivateRunFilesComposition {
   /** Exact HTTPS or loopback Core endpoint delivered to the Runner. */
@@ -169,6 +240,7 @@ interface WorkerServiceOptions {
 
 export interface WorkerRunOwnerService extends CreatedTakosumiService {
   readonly dispatchOwnedRun: RunOwnerDispatch;
+  readonly inspectOwnedSource: ReturnType<typeof bindOwnedCompatibility>;
 }
 
 export function createWorkerServiceApp(
@@ -213,15 +285,59 @@ export async function createWorkerServiceApp(
       schemaMode: controlD1SchemaMode ?? "bootstrap",
     },
   );
-  const runnerExecutors = options.connectionRunners !== undefined
-    ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
+  const gitInstallPlanStore = new D1GitInstallPlanStore(env.TAKOSUMI_CONTROL_DB);
+  const hostOptions = (options.connectionRunners ?? []).flatMap(({ target, host }) => {
+    const profile = options.runnerProfiles?.find((item) => item.executorId === target.executorId);
+    if (target.computeProvider === "operator" || !profile || !host.imagePolicy) return [];
+    return [{
+      hostOptionId: profile.id,
+      profileId: profile.id,
+      destinationLabel: host.imagePolicy.label,
+      ...(host.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
+      ...(host.launchVerifier?.verifyBeforeRegistration ? { offerVerifier: host.launchVerifier } : {}),
+      target,
+      imagePolicy: host.imagePolicy,
+      canRunInWorkspace: host.canRunInWorkspace,
+    }];
+  });
+  // Seed a reviewed catalog without granting access. Profile discovery, each
+  // hosted command and the final dispatch check read the current enrollment.
+  const gatedConnections = options.connectionRunners?.map(({ target, host }) => {
+    if (target.computeProvider === "operator") return { target, host };
+    const option = hostOptions.find((entry) => entry.target === target);
+    const profile = options.runnerProfiles?.find((item) => item.executorId === target.executorId);
+    if (!option || !profile) return { target, host: { ...host, availabilityVerifier: async () => false } };
+    const gated = withD1CustomerRunnerEnrollment(env.TAKOSUMI_CONTROL_DB, option, { target, host, profile });
+    return { target, host: gated.host };
+  });
+  const runnerExecutors = gatedConnections !== undefined
+    ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, { ...options, connectionRunners: gatedConnections })
     : options.runnerExecutors;
   const runnerProfiles = resolvedRunnerProfiles(options, runnerExecutors);
+  const customerRegistrations = createD1CustomerRunnerRegistrationPort(
+    env.TAKOSUMI_CONTROL_DB,
+    hostOptions.filter((entry) => runnerExecutors?.has(entry.target.executorId)),
+  );
+  const configuredRunnerHost = configuredTakoformRunnerHost(env);
+  const defaultRunnerPresentation = configuredRunnerHost ? {
+    profileId: options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
+    executorId: DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
+    connectionName: configuredRunnerHost.label,
+    computeProvider: "operator" as const,
+  } : undefined;
   const adapters = createWorkerAdapters(env);
   const enqueueRun = options.enqueueRun ?? openTofuRunOwnerEnqueuer(env);
   const enqueueSourceSync =
     options.enqueueSourceSync ?? openTofuRunOwnerSourceSyncEnqueuer(env);
   const capsuleCoordination = durableObjectCapsuleCoordination(env);
+  const hasOriginalRunnerLease = async (runId: string, kind: string, token?: string): Promise<boolean> => {
+    if (!token || token.length < 16) return false;
+    const row = await env.TAKOSUMI_CONTROL_DB.prepare(
+      "select lease_token,heartbeat_at from runs where id=? and type=? and status='running'",
+    ).bind(runId, kind).first<{ lease_token: string | null; heartbeat_at: number | null }>();
+    return row?.lease_token === token && typeof row.heartbeat_at === "number" &&
+      Number.isSafeInteger(row.heartbeat_at) && row.heartbeat_at + RUN_HEARTBEAT_STALE_MS > Date.now();
+  };
   let cachedTakoformRunner: TakoformEphemeralRunnerManager | undefined;
   let getTakoformRunner = (): TakoformEphemeralRunnerManager | undefined => undefined;
   const opentofuRunner = new CloudflareContainerOpenTofuRunner(env, {
@@ -389,17 +505,7 @@ export async function createWorkerServiceApp(
   // authority is the Accounts client the private runtime-binding lane already
   // registers. Same store, same issuer, same pairwise secret, same derivation
   // key: one Capsule keeps one client whichever lane hands it to the Worker.
-  const sharedStagingOidc =
-    env.TAKOSUMI_ENVIRONMENT === "staging" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    accountsIssuer === "https://app-staging.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === accountsIssuer;
-  const sharedProductionOidc =
-    env.TAKOSUMI_ENVIRONMENT === "production" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    accountsIssuer === "https://app.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === accountsIssuer;
-  const sharedOidc = sharedStagingOidc || sharedProductionOidc;
+  const officialOidc = officialSharedOidcTargetFromEnv(env);
   const runtimeInputOidcClientSource =
     accountsStore &&
       typeof accountsIssuer === "string" &&
@@ -417,16 +523,10 @@ export async function createWorkerServiceApp(
               opentofuControlStore.getCapsuleExecutionAuthorityEpoch(id),
           },
           accounts: accountsStore,
-          issuer: sharedProductionOidc
-            ? AUTH_PRODUCTION_ISSUER
-            : sharedStagingOidc
-              ? AUTH_STAGING_ISSUER
-              : accountsIssuer,
-          ...(sharedOidc
-            ? {
-                retainedIssuer: accountsIssuer,
-                ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
-              }
+          issuer: officialOidc?.issuer ?? accountsIssuer,
+          ...(officialOidc
+            ? { retainedIssuer: officialOidc.retainedIssuer,
+                ownerSubjectAuthority: officialOidc.ownerSubjectAuthority }
             : {}),
           pairwiseSubjectSecret,
           derivationKey: runtimeBindingDerivationKey,
@@ -446,6 +546,7 @@ export async function createWorkerServiceApp(
   );
   if (takoformRunnerRequired(env)) {
     const runnerVault = new StaticSecretConnectionVault({
+      gitHttpsProbe: cloudflareWorkerGitHttpsProbe,
       store: opentofuControlStore,
       crypto: secretCrypto,
       appAccessResolver: appOwnershipStore,
@@ -464,6 +565,149 @@ export async function createWorkerServiceApp(
         store: opentofuControlStore,
         accountResourceReader,
         vault: runnerVault,
+        ...(defaultRunnerPresentation ? {
+          reviewedExecution: {
+            binding: env.TAKOSUMI_EXECUTION_HOST,
+            profile: defaultRunnerPresentation.profileId,
+            vault: runnerVault,
+            approved: async (input, actor) => {
+              if (input.action === "compatibility_check" ||
+                  input.action === "compatibility_check_mirror_only") {
+                const run = await opentofuControlStore.getCompatibilityCheckRun(input.runId);
+                if (run?.createdBy?.startsWith("capsule-configuration-plan:") && run.actorAccountId)
+                  return approvedAppCompatibility(env.TAKOSUMI_CONTROL_DB,
+                    { ...input, action: "compatibility_check" }, actor);
+              }
+              if (input.action === "plan" || input.action === "apply" || input.action === "destroy") {
+                const apply = input.action === "plan" ? undefined :
+                  await opentofuControlStore.getApplyRun(input.runId);
+                const plan = input.action === "plan"
+                  ? await opentofuControlStore.getPlanRun(input.runId)
+                  : apply && await opentofuControlStore.getPlanRun(apply.planRunId);
+                if (plan?.runnerAssignment?.appExecutionApproval ||
+                  plan?.origin?.kind === "configuration" || plan?.origin?.kind === "rollback" ||
+                  plan?.origin?.kind === "update" || plan?.origin?.kind === "scheduled_uninstall" ||
+                  plan?.operation === "destroy")
+                  return approvedAppOperation(opentofuControlStore, hasOriginalRunnerLease,
+                    input, actor, appOwnershipStore);
+              }
+              const initial = input.action === "plan" || input.action === "apply"
+                ? await approvedInstallRun(opentofuControlStore, gitInstallPlanStore, hasOriginalRunnerLease, input, actor,
+                    appOwnershipStore)
+                : await approvedPreparation(opentofuControlStore, gitInstallPlanStore, hasOriginalRunnerLease, input, actor);
+              return initial ?? await approvedRevisionRun(opentofuControlStore, gitInstallPlanStore, hasOriginalRunnerLease,
+                input, actor, appOwnershipStore);
+            },
+          },
+        } : {}),
+        authorizeSourceSync: async (runId, workspaceId, leaseToken) => {
+          if (!await hasOriginalRunnerLease(runId, "source_sync", leaseToken)) return undefined;
+          const run = await opentofuControlStore.getSourceSyncRun(runId);
+          if (!run || run.workspaceId !== workspaceId) return undefined;
+          const source = await opentofuControlStore.getSource(run.sourceId);
+          if (!source || source.workspaceId !== workspaceId || source.status !== "active") return undefined;
+          const selectedProfileId = run.runnerProfileId ?? options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+          const selectedProfile = await opentofuControlStore.getRunnerProfile(selectedProfileId);
+          if (!selectedProfile || selectedProfile.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
+            !run.actorAccountId || !source.ownerCapsuleId) return undefined;
+          const capsule = await opentofuControlStore.getCapsule(source.ownerCapsuleId);
+          // A reviewed revision has a distinct coordinator. Imported apps may
+          // have no original installer record. approvedRevisionRun rechecks the
+          // exact frozen coordinator, epochs, and lease before paid dispatch.
+          const reviewedRevision = capsule && defaultRunnerPresentation && run.coordinatorPlanId;
+          const plan = !reviewedRevision && source.createdByInstallPlanId
+            ? await gitInstallPlanStore.get(source.createdByInstallPlanId) : undefined;
+          if (!reviewedRevision && (!plan || !sourceCreatorPlanMatchesSource(source, plan))) return undefined;
+          if (capsule) {
+            const ownership = await appOwnershipStore.getOwnership(capsule.id);
+            const installConfig = await opentofuControlStore.getInstallConfig(capsule.installConfigId);
+            if (capsule.workspaceId !== workspaceId || capsule.sourceId !== source.id ||
+              capsule.status === "destroyed" || !ownership ||
+              !installConfig || installConfig.runnerId !== selectedProfileId ||
+              ownership.managementState !== "active" || ownership.ownerAccountId !== run.actorAccountId ||
+              ownership.ownershipEpoch !== run.ownershipEpoch ||
+              ownership.managementEpoch !== run.appManagementEpoch) return undefined;
+            return run.actorAccountId;
+          } else if (!plan || plan.options.runnerProfileId !== selectedProfileId ||
+            plan.actorSubject !== run.actorAccountId || plan.phase !== "syncing_source" || !plan.expiresAt ||
+            !(Date.parse(plan.expiresAt) > Date.now()) || plan.creationAttempted) return undefined;
+          const workspacePreference = await gitInstallPlanStore.readRunnerPreference(run.actorAccountId, workspaceId);
+          const personalPreference = await gitInstallPlanStore.readRunnerPreference(run.actorAccountId);
+          const preference = workspacePreference.revision > 0 ? workspacePreference : personalPreference;
+          return preference.revision > 0 && preference.runnerProfileId === selectedProfileId
+            ? run.actorAccountId : undefined;
+        },
+        authorizeCompatibilityCheck: async (runId, workspaceId, leaseToken) => {
+          if (!await hasOriginalRunnerLease(runId, "compatibility_check", leaseToken)) return undefined;
+          const run = await opentofuControlStore.getCompatibilityCheckRun(runId);
+          if (run?.createdBy?.startsWith("capsule-configuration-plan:") && run.actorAccountId) {
+            const approved = await approvedAppCompatibility(env.TAKOSUMI_CONTROL_DB,
+              { action: "compatibility_check", runId, workspaceId,
+                runLease: { runId, leaseToken: leaseToken ?? "" } }, run.actorAccountId);
+            return approved?.accountId;
+          }
+          if (!run || run.type !== "compatibility_check" || run.status !== "running" ||
+            run.workspaceId !== workspaceId || !run.sourceId || !run.sourceSnapshotId ||
+            !run.runnerProfileId || !run.actorAccountId || !run.ownerCapsuleId ||
+            !run.startedAt || !(Date.parse(run.startedAt) + RUN_HEARTBEAT_STALE_MS > Date.now()) ||
+            !run.heartbeatAt || !(run.heartbeatAt + RUN_HEARTBEAT_STALE_MS > Date.now())) return undefined;
+          const [source, snapshot, profile] = await Promise.all([
+            opentofuControlStore.getSource(run.sourceId),
+            opentofuControlStore.getSourceSnapshot(run.sourceSnapshotId),
+            opentofuControlStore.getRunnerProfile(run.runnerProfileId),
+          ]);
+          if (!source || source.status !== "active" || source.workspaceId !== workspaceId ||
+            source.ownerCapsuleId !== run.ownerCapsuleId || !snapshot ||
+            snapshot.sourceId !== source.id || snapshot.archiveRef !== run.sourceArchiveRef ||
+            profile?.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID) return undefined;
+          const capsule = await opentofuControlStore.getCapsule(run.ownerCapsuleId);
+          if (capsule) {
+            const [ownership, config] = await Promise.all([
+              appOwnershipStore.getOwnership(capsule.id),
+              opentofuControlStore.getInstallConfig(capsule.installConfigId),
+            ]);
+            if (run.capsuleId !== capsule.id || capsule.sourceId !== source.id ||
+              capsule.workspaceId !== workspaceId || capsule.status === "destroyed" ||
+              !ownership || ownership.managementState !== "active" ||
+              ownership.ownerAccountId !== run.actorAccountId ||
+              ownership.ownershipEpoch !== run.ownershipEpoch ||
+              ownership.managementEpoch !== run.appManagementEpoch ||
+              config?.runnerId !== run.runnerProfileId) return undefined;
+            return run.actorAccountId;
+          } else {
+            const plan = run.installPlanId ? await gitInstallPlanStore.get(run.installPlanId) : undefined;
+            if (!plan || !sourceCreatorPlanMatchesSource(source, plan) ||
+              plan.actorSubject !== run.actorAccountId || plan.createdBy !== run.actorAccountId ||
+              plan.sourceSnapshotId !== snapshot.id || plan.options.runnerProfileId !== run.runnerProfileId ||
+              (plan.phase !== "compiling_install" && plan.phase !== "analyzing_compatibility") ||
+              !plan.expiresAt || !(Date.parse(plan.expiresAt) > Date.now()) || plan.creationAttempted ||
+              run.createdBy !== `git-install-plan:${plan.id}:${run.id.replace(/^ccr_/u, "")}`) return undefined;
+          }
+          const workspacePreference = await gitInstallPlanStore.readRunnerPreference(run.actorAccountId, workspaceId);
+          const personalPreference = await gitInstallPlanStore.readRunnerPreference(run.actorAccountId);
+          const preference = workspacePreference.revision > 0 ? workspacePreference : personalPreference;
+          return preference.revision > 0 && preference.runnerProfileId === run.runnerProfileId
+            ? run.actorAccountId : undefined;
+        },
+        authorizeCapsuleRun: async (capsuleId, workspaceId) => {
+          const capsule = await opentofuControlStore.getCapsule(capsuleId);
+          if (!capsule || capsule.workspaceId !== workspaceId || capsule.status === "destroyed") return undefined;
+          const [ownership, config] = await Promise.all([
+            appOwnershipStore.getOwnership(capsule.id),
+            opentofuControlStore.getInstallConfig(capsule.installConfigId),
+          ]);
+          // A reviewed operation may use the configured default for a legacy
+          // app. The private approval still names that exact active profile.
+          const profileId = config?.runnerId ?? (defaultRunnerPresentation
+            ? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID : undefined);
+          const profile = profileId ? await opentofuControlStore.getRunnerProfile(profileId) : undefined;
+          return ownership?.managementState === "active" && ownership.capsuleId === capsule.id &&
+            config?.id === capsule.installConfigId &&
+            (config.workspaceId === undefined || config.workspaceId === workspaceId) &&
+            profile?.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID &&
+            profile.lifecycle.state === "active" && profile.availability.state === "available"
+            ? ownership.ownerAccountId : undefined;
+        },
       });
       return cachedTakoformRunner;
     };
@@ -513,6 +757,7 @@ export async function createWorkerServiceApp(
     sourceCredentialDrivers:
       options.sourceCredentialDrivers ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.sourceCredentialDrivers,
+    gitHttpsProbe: cloudflareWorkerGitHttpsProbe,
     buildConnectionSetupRequest:
       options.buildConnectionSetupRequest ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.buildConnectionSetupRequest,
@@ -520,11 +765,10 @@ export async function createWorkerServiceApp(
     opentofuControlStore,
     ...(options.identityReconciliationAuthority ? { identityReconciliationAuthority: options.identityReconciliationAuthority } : {}),
     ...(moduleVariableMaterializer ? { moduleVariableMaterializer } : {}),
+    capsuleUpdateHold: createSignInIssuerUpdateHold({ ...(accountsStore ? { accounts: accountsStore } : {}) }),
     ...(runtimeBindingDerivationKey ? { runtimeBindingDerivationKey } : {}),
     ...(runtimeInputOidcClientSource ? { runtimeInputOidcClientSource } : {}),
-    gitInstallPlanStore: new D1GitInstallPlanStore(
-      env.TAKOSUMI_CONTROL_DB,
-    ),
+    gitInstallPlanStore,
     artifactReferenceAllocator: backupStorage.allocator,
     interfaceStores: createD1InterfaceStores(env.TAKOSUMI_CONTROL_DB),
     appOwnershipStore,
@@ -550,6 +794,9 @@ export async function createWorkerServiceApp(
     interfaceOAuth2ResourceAuthorizer,
     operatorCapabilities,
     opentofuRunner,
+    ...(mode !== "run-owner" && options.connectionRunners?.length
+      ? { readOwnedCustomerCompatibility: customerCompatibilityReader(env) }
+      : {}),
     ...(runnerExecutors
       ? { opentofuRunnerExecutors: runnerExecutors }
       : {}),
@@ -575,6 +822,23 @@ export async function createWorkerServiceApp(
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
       : {}),
+    // The catalog must always describe how consent is checked, even before
+    // anyone registers a customer-hosted target. The built-in execution
+    // provider has its own review and must remain discoverable in that case.
+    runnerRegistrations: customerRegistrations,
+    customerRunnerApprovalRequired: customerRegistrations.customerRunnerApprovalRequired,
+    ...(defaultRunnerPresentation ? {
+      defaultRunnerPresentation,
+      readOperatorInstallExecutionReview: async (input) =>
+        await getTakoformRunner()?.review?.(input) ?? { status: "unavailable" as const },
+      readOperatorInitialInstallBudgetReview: async (input) =>
+        await getTakoformRunner()?.reviewInitialInstallBudget?.(input) ?? { status: "unavailable" as const },
+      readOperatorPreparedInstallReview: async (input) =>
+        await getTakoformRunner()?.reviewPreparedInstall?.(input) ?? { status: "unavailable" as const },
+    } : {}),
+    ...(takoformRunnerRequired(env)
+      ? { requireExplicitInstallRunnerSelection: true }
+      : {}),
     ...(options.mountInternalLedgerRoutes === true
       ? { mountInternalLedgerRoutes: true }
       : {}),
@@ -586,6 +850,7 @@ export async function createWorkerServiceApp(
   ownNotificationOperations = service.operations;
   if (mode === "run-owner") {
     return Object.assign(service, {
+      inspectOwnedSource: bindOwnedCompatibility(env.TAKOSUMI_CONTROL_DB, opentofuControlStore, runnerExecutors),
       dispatchOwnedRun: bindRunOwnerDispatch(service, opentofuRunner,
         options.connectionRunners !== undefined && runnerExecutors
           ? (runId, workspaceId) => connectionReceiptProbe(env.TAKOSUMI_CONTROL_DB, runnerExecutors, runId, workspaceId)
@@ -740,6 +1005,7 @@ export function workerRepositoryOidcMaterializer(
   env: Partial<Pick<CloudflareWorkerEnv,
     "TAKOSUMI_ACCOUNTS_ISSUER" | "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET" |
     "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" | "TAKOSUMI_SHARED_AUTH_ORIGIN" |
+    "TAKOSUMI_SHARED_AUTH_ISSUER" |
     "TAKOSUMI_CAPSULE_OWNER_SUBJECT">>,
   input: {
     readonly control: AccountsOidcModuleVariableControlLedger;
@@ -748,29 +1014,19 @@ export function workerRepositoryOidcMaterializer(
 ) {
   const issuer = env.TAKOSUMI_ACCOUNTS_ISSUER;
   const pairwiseSubjectSecret = env.TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET;
+  const officialOidc = officialSharedOidcTargetFromEnv(env);
   if (!input.accounts ||
       typeof issuer !== "string" || issuer.length === 0 ||
       typeof pairwiseSubjectSecret !== "string" || pairwiseSubjectSecret.length === 0) {
     return undefined;
   }
-  const sharedStaging =
-    env.TAKOSUMI_ENVIRONMENT === "staging" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    issuer === "https://app-staging.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === issuer;
-  const sharedProduction =
-    env.TAKOSUMI_ENVIRONMENT === "production" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    issuer === "https://app.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === issuer;
-  const shared = sharedStaging || sharedProduction;
   return createTakosumiAccountsOidcModuleVariableMaterializer({
     control: input.control,
     accounts: input.accounts,
-    issuer: sharedProduction ? AUTH_PRODUCTION_ISSUER : sharedStaging ? AUTH_STAGING_ISSUER : issuer,
-    ...(shared ? {
-      retainedIssuer: issuer,
-      ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
+    issuer: officialOidc?.issuer ?? issuer,
+    ...(officialOidc ? {
+      retainedIssuer: officialOidc.retainedIssuer,
+      ownerSubjectAuthority: officialOidc.ownerSubjectAuthority,
     } : {}),
     pairwiseSubjectSecret,
   });

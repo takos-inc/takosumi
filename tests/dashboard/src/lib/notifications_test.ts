@@ -256,6 +256,10 @@ describe("attention settles with later Activity of the same app", () => {
         phase: "plan",
         errorCode: "apply_output_projection_failed",
       }),
+      appEvent("red_runtime", "run.failed", "cap_r", "2026-10-29T04:01:30.000Z", {
+        phase: "plan",
+        errorCode: "runtime_safety_mismatch",
+      }),
       appEvent("red_life", "run.failed", "cap_r", "2026-10-29T04:02:00.000Z", {
         phase: "plan",
         errorCode: "capsule_lifecycle_action_failed",
@@ -265,7 +269,7 @@ describe("attention settles with later Activity of the same app", () => {
         errorCode: "plan_failed",
       }),
     ];
-    expect(openIds(feed)).toEqual(["red_indet", "red_proj", "red_life"]);
+    expect(openIds(feed)).toEqual(["red_indet", "red_proj", "red_runtime", "red_life"]);
   });
 
   test("acknowledgement watermark is subject-scoped, syncs monotonically with server, and marks rows acknowledged", () => {

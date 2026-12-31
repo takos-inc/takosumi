@@ -13,21 +13,26 @@
  */
 import {
   type Component,
+  createMemo,
   ErrorBoundary,
   type JSX,
   Show,
   Suspense,
 } from "solid-js";
-import type { Run } from "../../lib/control-api-core.ts";
+import type { Capsule, Run } from "../../lib/control-api-core.ts";
+import { initialRetryScope, needsRecoveryQuote, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
+import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
 import type { RunCostDisplayState } from "../../lib/run-cost.ts";
 import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { billingSetupUrlForRunFailure } from "../../lib/run-errors.ts";
-import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
+import { hasPlatformExtensionCapability, isTakosEmbeddedRuntime, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import {
   canApproveRun,
   isDeployApprovalCandidate,
+  isFirstInstallReview,
 } from "../../lib/run-approval.ts";
 import { canCancelRun } from "../../lib/run-cancel.ts";
 import { operationLabel } from "../../lib/labels.ts";
@@ -124,10 +129,11 @@ export interface RunApprovalPanelProps {
     readonly error: () => string | null;
     readonly run: () => Promise<unknown>;
   };
+  readonly retryCapsule: () => Capsule | undefined;
   readonly retryPlan: {
     readonly busy: () => boolean;
     readonly error: () => string | null;
-    readonly run: () => Promise<unknown>;
+    readonly run: (offer?: InitialRetryOffer) => Promise<unknown>;
   };
   readonly preloadDecisionActions: () => void;
   readonly preloadRetryActions: () => void;
@@ -274,7 +280,11 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
   };
 
   const CostSummary = props.CostSummary;
+  const inDashboard = () => hasPlatformExtensionCapability("takosumi.web-billing.v1") && !isTakosEmbeddedRuntime();
   const r = () => props.run;
+  const retryScope = createMemo(() => initialRetryScope(r(), props.retryCapsule()), undefined, {
+    equals: sameRetryScope,
+  });
 
   return (
     <>
@@ -376,21 +386,68 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
               ? t("run.deploying")
               : props.costBlocked()
                 ? t("run.deployBlocked")
-                : t("run.deploy")}
+                : t(isFirstInstallReview(r()) ? "op.create" : "run.deploy")}
           </Button>
         </Show>
 
-        <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, undefined, runtimeStandaloneAccountOrigin()) : undefined}>
+        <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly() }) : undefined}>
           {(setupUrl) => (
             <Button
-              href={setupUrl()}
-              target="_blank"
+              href={inDashboard() ? "/account/usage?intent=management" : setupUrl()}
+              target={inDashboard() ? undefined : "_blank"}
               rel="noopener noreferrer"
               variant="primary"
             >
-              {t("runError.billingSetupCta")}
+              {t(setupUrl().endsWith("/payment-method") ? "runError.billingSetupCta" : "runError.billingReviewCta")}
             </Button>
           )}
+        </Show>
+
+        {/* Same-source first-install retries preserve their exact
+            review; an installed app's change repeats the change
+            its plan records (lib/run-retry.ts). */}
+        <Show
+          when={
+            Boolean(r().capsuleId) &&
+            props.ordinaryRetryAllowed() &&
+            ((isTerminalRunStatus(r().status) && r().status !== "succeeded") ||
+              props.isPolicyBlockedReview(r()) ||
+              props.connectionVerificationRequired())
+          }
+        >
+          <Show when={retryScope()} keyed fallback={
+            <Show when={needsRecoveryQuote(r(), props.retryCapsule())} fallback={
+              <Button
+                ref={(el: HTMLButtonElement) => {
+                  props.actionRefs.retryPlan = el;
+                }}
+                variant="secondary"
+                type="button"
+                disabled={props.restartFailedInitialPlan.busy()}
+                busy={props.retryPlan.busy()}
+                onPointerEnter={props.preloadRetryActions}
+                onFocus={props.preloadRetryActions}
+                onTouchStart={props.preloadRetryActions}
+                onClick={() => void props.retryPlan.run()}
+              >
+                {t("run.retryPlan")}
+              </Button>
+            }>
+              <RetryTermsUnavailable refresh={props.refetchCapsule} />
+            </Show>
+          }>
+            {(scope) => (
+              <InitialRetryButton
+                scope={scope}
+                blocked={props.restartFailedInitialPlan.busy() || props.isRouting()}
+                busy={props.retryPlan.busy()}
+                failed={() => Boolean(props.retryPlan.error())}
+                trigger={(el) => { props.actionRefs.retryPlan = el; }}
+                preload={props.preloadRetryActions}
+                submit={(offer) => props.retryPlan.run(offer)}
+              />
+            )}
+          </Show>
         </Show>
 
         {/* A failed first-install Plan must abandon its never-
@@ -408,35 +465,6 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
             onClick={() => void props.restartFailedInitialPlan.run()}
           >
             {t("run.restartLatestSource")}
-          </Button>
-        </Show>
-
-        {/* Same-source first-install retries preserve their exact
-            review; an installed app's change repeats the change
-            its plan records (lib/run-retry.ts). */}
-        <Show
-          when={
-            Boolean(r().capsuleId) &&
-            props.ordinaryRetryAllowed() &&
-            ((isTerminalRunStatus(r().status) && r().status !== "succeeded") ||
-              props.isPolicyBlockedReview(r()) ||
-              props.connectionVerificationRequired())
-          }
-        >
-          <Button
-            ref={(el: HTMLButtonElement) => {
-              props.actionRefs.retryPlan = el;
-            }}
-            variant="secondary"
-            type="button"
-            disabled={props.restartFailedInitialPlan.busy()}
-            busy={props.retryPlan.busy()}
-            onPointerEnter={props.preloadRetryActions}
-            onFocus={props.preloadRetryActions}
-            onTouchStart={props.preloadRetryActions}
-            onClick={() => void props.retryPlan.run()}
-          >
-            {t("run.retryPlan")}
           </Button>
         </Show>
 

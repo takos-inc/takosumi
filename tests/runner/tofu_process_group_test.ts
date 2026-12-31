@@ -1,3 +1,4 @@
+import "./toolchain_fixture_preload.ts";
 import { expect, test } from "bun:test";
 import {
   chmod,
@@ -196,7 +197,12 @@ evidence_root=${shellQuote(evidenceRoot)}
 ready="$evidence_root/$phase.$$.ready"
 marker="$evidence_root/$phase.$$.marker"
 (
-  secret="$(cat "$CLOUDFLARE_API_TOKEN_FILE")"
+  if [ "$phase" = init ]; then
+    test -z "\${CLOUDFLARE_API_TOKEN_FILE:-}"
+    secret="init-had-no-provider-file"
+  else
+    secret="$(cat "$CLOUDFLARE_API_TOKEN_FILE")"
+  fi
   printf 'ready' > "$ready"
   sleep ${descendantDelaySeconds}
   printf '%s' "$secret" > "$marker"

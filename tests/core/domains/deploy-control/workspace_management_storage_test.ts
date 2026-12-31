@@ -2563,6 +2563,35 @@ test("Compatibility settlement commits an admitted Run and report atomically whi
   }
 });
 
+test("leased compatibility settles only with its original token across adapters", async () => {
+  for (const { label, store, reopen } of await adapters()) {
+    const ws = workspace(`compatibility-lease-${label}`);
+    await store.putWorkspace(ws);
+    const authority: WorkspaceManagementAuthority = { workspaceId: ws.id, managementState: "active", managementEpoch: 1 };
+    const running: Run = { ...compatibilityRun(`compatibility-lease-run-${label}`, ws.id),
+      runnerProfileId: "opentofu-default", actorAccountId: "account_1", ownerCapsuleId: "cap_lease",
+      sourceArchiveRef: "archives/lease/source.tar.zst", modulePath: ".",
+      requireProviderMirror: false, heartbeatAt: Date.now() };
+    const token = "lease_token_0123456789abcdef";
+    expect((await store.beginCompatibilityCheckRun(running, authority, token)).status, label).toBe("created");
+    expect(await reopen().beginCompatibilityCheckRun(running, authority, "other_token_0123456789abcdef"), label)
+      .toEqual({ status: "conflict" });
+    const report: CapsuleCompatibilityReport = { id: `caprep-lease-${label}`, sourceId: running.sourceId!,
+      ...(running.capsuleId ? { capsuleId: running.capsuleId } : {}),
+      sourceSnapshotId: running.sourceSnapshotId!, level: "ready", findings: [], providerPackages: [],
+      rootProviderRequirements: [], resources: [], dataSources: [], provisioners: [],
+      createdAt: "2026-09-08T00:00:01.000Z" };
+    const terminal: Run = { ...running, status: "succeeded", compatibilityReportId: report.id,
+      finishedAt: "2026-09-08T00:00:02.000Z" };
+    const input: CommitCompatibilityCheckRunInput = { expectedRunningRun: running, terminalRun: terminal, report, leaseToken: token };
+    expect(await store.commitCompatibilityCheckRun({ ...input, leaseToken: "other_token_0123456789abcdef" }), label)
+      .toEqual({ status: "conflict" });
+    expect((await store.commitCompatibilityCheckRun(input)).status, label).toBe("committed");
+    expect((await reopen().commitCompatibilityCheckRun(input)).status, label).toBe("replayed");
+    expect((await reopen().getCompatibilityCheckRun(running.id))?.status, label).toBe("succeeded");
+  }
+});
+
 test("manual Backup settlement is atomic, replayable, and authority-fenced across adapters", async () => {
   for (const { label, store, reopen, database } of await adapters()) {
     const ws = workspace(`backup-settlement-${label}`);

@@ -197,13 +197,16 @@ export default function StoreDisplayOptionsPanel(
       </div>
       <Show when={props.showSourceControls}>
         <div class="tcs-servers">
-          <strong>{s("servers", props.locale)}</strong>
+          <strong tabindex="-1" data-store-heading>{s("servers", props.locale)}</strong>
           <ul ref={serversListRef}>
             <For each={serverBases()}>
               {(base) => (
                 <Show when={statusByBase().get(base)}>
                   {(st) => (
-                    <li>
+                    <li
+                      tabindex="-1"
+                      data-failed-store={!st().isDefault && !st().pending && !st().ok ? "" : undefined}
+                    >
                       <span
                         class="tcs-dot"
                         classList={{

@@ -73,10 +73,9 @@ function stagingEnv(db: SqliteFakeD1) {
     TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE: "predeployed",
     TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed",
     TAKOSUMI_ACCOUNTS_HOSTED_SESSION_POLICY: "true", TAKOSUMI_ACCOUNTS_WORKSPACE_BILLING_AUTHORITY: "takoserver.hosted.staging-test.v1",
-    TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(AUTH_STAGING_CLIENTS.map((client) => ({
-      ...client, allowedScopes: ["openid", "email", "offline_access"],
-      tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account",
-    }))),
+    TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(AUTH_STAGING_CLIENTS.map((client) => "clientSecretEnv" in client
+      ? { ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account" }
+      : { ...client, tokenEndpointAuthMethod: "none", enabled: true })),
     TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS: JSON.stringify([
       { providerId: "google", protocol: "oidc", verificationProfile: "google-oidc", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback`, issuer: "https://accounts.google.com", authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth", tokenEndpoint: "https://oauth2.googleapis.com/token", userInfoEndpoint: "https://openidconnect.googleapis.com/v1/userinfo", clientId: "synthetic-google-client" },
       { providerId: "github", protocol: "oauth2", verificationProfile: "github-oauth", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback`, issuer: "https://github.com", authorizationEndpoint: "https://github.com/login/oauth/authorize", tokenEndpoint: "https://github.com/login/oauth/access_token", userInfoEndpoint: "https://api.github.com/user", clientId: "synthetic-github-client" },
@@ -84,13 +83,10 @@ function stagingEnv(db: SqliteFakeD1) {
     TAKOSUMI_ACCOUNTS_DB: db,
     TAKOSUMI_ACCOUNT_SESSION_HASH_SALT: "local-test-only-session-salt",
     TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET: "local-test-only-hosted-secret",
-    TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET: "local-test-only-server-secret",
     TAKOSUMI_ACCOUNTS_SUBJECT_SECRET: "local-test-only-subject-secret",
     TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET: "local-test-only-google-secret",
     TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET: "local-test-only-github-secret",
     TAKOSUMI_VERSION_METADATA: { id: "accounts-proof-rpc-test" },
-    R2_ARTIFACTS: {}, R2_SOURCE: {}, R2_STATE: {}, R2_BACKUPS: {},
-    COORDINATION: {}, RUN_OWNER: {}, RUNNER: {},
   };
 }
 

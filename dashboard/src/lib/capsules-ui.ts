@@ -2,7 +2,7 @@
  * Shared Capsule-presentation helpers (list + detail).
  */
 import { t } from "../i18n/index.ts";
-import { type JsonValue } from "takosumi-contract";
+import { declaredStoreTitle, type JsonValue } from "takosumi-contract";
 import type { InstallConfig } from "./control-api.ts";
 
 export const PENDING_NEEDS_ATTENTION_AFTER_MS = 30 * 60 * 1000;
@@ -126,8 +126,8 @@ export function capsuleDisplayName(
   language: "ja" | "en",
 ): string | undefined {
   const store = config?.store;
-  if (!store) return undefined;
-  return store.name[language] ?? store.suggestedName;
+  const title = declaredStoreTitle(store);
+  return title && (title[language] ?? store?.suggestedName);
 }
 
 /** Friendly label for an ordinary OpenTofu Output key. */

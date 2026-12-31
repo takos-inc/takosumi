@@ -6,6 +6,7 @@
  * cross-cutting helpers from one place.
  */
 import type { LegacyWorkspaceUseRecorder } from "../legacy-workspace-telemetry.ts";
+import { FEDERATED_LEASE_PROVENANCE, isReservedAutoConnectProviderSettingKey } from "./parse.ts";
 import type {
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -93,7 +94,7 @@ import type {
 import type { JsonValue } from "takosumi-contract";
 import { appActionAllowed, type AppAccess, type AppAction } from "takosumi-contract/app-access";
 import type { AccountsStore } from "../store.ts";
-import type { TakoformV1ApprovedAllowance } from "../../../../core/api/takoform_v1_direct_login.ts";
+import { TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID, type TakoformV1ApprovedAllowance } from "../../../../core/api/takoform_v1_direct_login.ts";
 import {
   installedAppRevisionDelegates,
   installedAppSourceIsDesignated,
@@ -121,10 +122,23 @@ import { controllerErrorCode } from "./error-responses.ts";
 
 export { controlPlaneUnavailable, controllerErrorCode, controllerErrorResponse } from "./error-responses.ts";
 
-/**
- * Per-resource dispatch context: the inputs each `control/<resource>.ts`
- * handler receives from `handleControlRoute`'s dispatch table.
- */
+/** Private, authenticated handoff for one newly accepted install. Responses
+ * carry a status only. Client input cannot select a grant or wake a job. */
+export interface InstallPreparationInput {
+  readonly installPlanId: string;
+  readonly requestDigest: string;
+  readonly createdAt: string;
+}
+
+/** Paused is an affirmative stop before another autonomous command; unknown
+ * may have lost a command acknowledgement and permits reads only. */
+export type InstallPreparationStatus = "active" | "paused" | "unknown" | undefined;
+
+export interface InstallPreparationPort {
+  start(input: InstallPreparationInput): Promise<InstallPreparationStatus>;
+  status(installPlanId: string): Promise<InstallPreparationStatus>;
+}
+
 /**
  * The authenticated control-plane caller. `workspaceId` is the credential's own
  * Workspace restriction (a workspace-scoped PAT, or an OAuth access token bound
@@ -133,7 +147,10 @@ export { controlPlaneUnavailable, controllerErrorCode, controllerErrorResponse }
  * authorization decision can see it — see {@link canAccessWorkspace}.
  */
 export interface ControlSession {
+  readonly installPreparation?: InstallPreparationPort;
   readonly subject: string;
+  /** Hosted grant ID from a verified sealed external-OIDC RP cookie only. */
+  readonly federatedGrantSid?: string;
   /** Exact credential kind resolved by the Accounts bearer dispatcher. */
   readonly credential?: "session" | "personal-access-token" | "oauth-access-token";
   /**
@@ -180,6 +197,7 @@ export interface RunStreamTiming {
   readonly wait: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
+/** Shared inputs for a single authenticated Control operation. */
 export interface ControlDispatchContext {
   readonly diagnostics?: RequestPhaseObserver;
   readonly request: Request;
@@ -195,6 +213,8 @@ export interface ControlDispatchContext {
     endpoint: string,
   ) => Promise<TakoformV1ApprovedAllowance | undefined>;
   readonly issuer?: string;
+  /** Trusted dedicated app-login issuer selected by composition; never request-derived. */
+  readonly appSignInIssuer?: string;
   readonly session: ControlSession;
   /** True when the legacy Workspace create/member compatibility surfaces are frozen. */
   readonly workspaceMutationsFrozen?: boolean;
@@ -301,13 +321,48 @@ export function publicStateVersion(
   };
 }
 
-export type PublicProviderConnection = ProviderConnection;
+export type PublicProviderConnection = Omit<ProviderConnection, "scopeHints"> & {
+  readonly scopeHints?: ConnectionScopeHints;
+};
+
+function trustedAutoConnectOrigin(connection: ProviderConnection): boolean {
+  const settings = connection.scopeHints?.providerSettings;
+  if (connection.scope !== "personal" || !connection.ownerAccountId ||
+    connection.credentialRecipe?.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID ||
+    settings?.autoConnectOrigin !== "federated-preset-v1" ||
+    settings.federatedLeaseProvenance !== FEDERATED_LEASE_PROVENANCE ||
+    typeof settings.endpoint !== "string" || typeof settings.presetId !== "string" ||
+    !settings.presetId || typeof settings.federatedAudience !== "string" ||
+    typeof settings.federatedGrantId !== "string" || !settings.federatedGrantId ||
+    typeof settings.federatedGrantVersion !== "number" ||
+    !Number.isSafeInteger(settings.federatedGrantVersion) || settings.federatedGrantVersion < 1 ||
+    typeof settings.federatedSidDigest !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/u.test(settings.federatedSidDigest)) return false;
+  try {
+    const endpoint = new URL(settings.endpoint);
+    const audience = new URL(settings.federatedAudience);
+    return endpoint.protocol === "https:" && endpoint.origin === settings.endpoint &&
+      audience.protocol === "https:";
+  } catch { return false; }
+}
 
 /** Canonical account-plane Provider Connection view. */
 export function publicProviderConnection(
   connection: ProviderConnection,
 ): PublicProviderConnection {
-  return connection;
+  const { scopeHints, ...publicConnection } = connection;
+  if (!scopeHints) return publicConnection;
+  const { providerSettings, ...publicHints } = scopeHints;
+  if (!providerSettings) return { ...publicConnection, scopeHints: publicHints };
+  const visibleSettings = Object.fromEntries(Object.entries(providerSettings).filter(([key]) =>
+    !isReservedAutoConnectProviderSettingKey(key))) as Record<string, JsonValue>;
+  if (trustedAutoConnectOrigin(connection)) {
+    visibleSettings.autoConnectOrigin = "federated-preset-v1";
+  }
+  return { ...publicConnection, scopeHints: {
+    ...publicHints,
+    ...(Object.keys(visibleSettings).length ? { providerSettings: visibleSettings } : {}),
+  } };
 }
 
 export async function publicRun(

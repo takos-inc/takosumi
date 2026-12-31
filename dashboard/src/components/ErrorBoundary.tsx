@@ -31,48 +31,52 @@ function ErrorFallback(props: {
 
   return (
     <main class="auth-page">
-      <div class="sign-in-panel notfound-panel" role="alert">
-        <h1 class="sign-in-title">
-          {unrequested
-            ? t(offline() ? "errorBoundary.offlineTitle" : "errorBoundary.routeReconnected")
-            : t("errorBoundary.title")}
-        </h1>
-        <Show when={!unrequested || offline()}>
-          <p class="sign-in-sub">
+      <div class="sign-in-panel notfound-panel" role={checkingDashboardAsset(props.err) ? "status" : "alert"}>
+        <Show when={!checkingDashboardAsset(props.err)} fallback={
+          <p class="sign-in-sub">{t("common.loading")}</p>
+        }>
+          <h1 class="sign-in-title">
             {unrequested
-              ? t("errorBoundary.routeOffline")
-              : t(offline() ? "common.startupOffline" : "errorBoundary.body")}
-          </p>
-        </Show>
-        <Show
-          when={unrequested}
-          fallback={
+              ? t(offline() ? "errorBoundary.offlineTitle" : "errorBoundary.routeReconnected")
+              : t("errorBoundary.title")}
+          </h1>
+          <Show when={!unrequested || offline()}>
+            <p class="sign-in-sub">
+              {unrequested
+                ? t("errorBoundary.routeOffline")
+                : t(offline() ? "common.startupOffline" : "errorBoundary.body")}
+            </p>
+          </Show>
+          <Show
+            when={unrequested}
+            fallback={
+              <button
+                type="button"
+                class="tg-btn tg-btn-primary"
+                disabled={offline()}
+                aria-disabled={offline() || checkingDashboardAsset(props.err) ? "true" : undefined}
+                aria-busy={checkingDashboardAsset(props.err) ? "true" : undefined}
+                onClick={() => {
+                  if (!offline() && !checkingDashboardAsset(props.err)) {
+                    reloadDashboard(props.err);
+                  }
+                }}
+              >
+                {t("errorBoundary.reload")}
+              </button>
+            }
+          >
             <button
               type="button"
               class="tg-btn tg-btn-primary"
               disabled={offline()}
-              aria-disabled={offline() || checkingDashboardAsset(props.err) ? "true" : undefined}
-              aria-busy={checkingDashboardAsset(props.err) ? "true" : undefined}
               onClick={() => {
-                if (!offline() && !checkingDashboardAsset(props.err)) {
-                  reloadDashboard(props.err);
-                }
+                if (!offline()) props.reset();
               }}
             >
-              {t("errorBoundary.reload")}
+              {t("errorBoundary.tryAgain")}
             </button>
-          }
-        >
-          <button
-            type="button"
-            class="tg-btn tg-btn-primary"
-            disabled={offline()}
-            onClick={() => {
-              if (!offline()) props.reset();
-            }}
-          >
-            {t("errorBoundary.tryAgain")}
-          </button>
+          </Show>
         </Show>
       </div>
     </main>

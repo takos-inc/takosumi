@@ -56,7 +56,10 @@ export default {
           operatorRunnerProfileIds: ["cloud"],
         };
       },
-      workspaces: { getWorkspace: (id: string) => store.getWorkspace(id) },
+      workspaces: {
+        getWorkspace: (id: string) => store.getWorkspace(id),
+        listWorkspacesByOwner: (subject: string) => store.listWorkspacesByOwner(subject),
+      },
       members: { getMember: (workspaceId: string, accountId: string) => store.getWorkspaceMember(workspaceId, accountId) },
     } as unknown as ControlPlaneOperations;
     return await handlePlatformSharedAuthControlRequest(request, env, {

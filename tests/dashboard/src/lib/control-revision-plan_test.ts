@@ -11,12 +11,53 @@ import {
   releaseObservedRevisionPlanAttempt,
 } from "../../../../dashboard/src/lib/revision-plan-attempt.ts";
 
-import { queuedRevisionQuery } from "../../../../dashboard/src/lib/git-revision-plan.ts";
+import { queuedRevisionQuery, RevisionPlanPreparingError } from "../../../../dashboard/src/lib/git-revision-plan.ts";
+import { readRevisionRunnerDestination } from "../../../../dashboard/src/lib/control-api-revision-runner.ts";
+import { defaultRetryPlanApi, retryPlanForRun } from "../../../../dashboard/src/lib/run-retry.ts";
+import type { Capsule, Run } from "../../../../dashboard/src/lib/control-api.ts";
 
 const realFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+});
+
+test("update destination read requires the app-saved current registered customer evidence", async () => {
+  const calls: string[] = [];
+  let body: unknown = { runnerProfileId: "local", customerApprovalRequired: false };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return json(body);
+  }) as typeof fetch;
+  expect(await readRevisionRunnerDestination("cap_1")).toEqual(body);
+  body = { runnerProfileId: "cloud", customerApprovalRequired: true,
+    customerExecutionDestination: { registrationId: "reg_1", registrationRevision: 3,
+      connectionId: "conn_1", connectionRevision: `sha256:${"a".repeat(64)}`,
+      destinationLabel: "My cloud Containers" } };
+  expect(await readRevisionRunnerDestination("cap_1")).toEqual(body);
+  body = { runnerProfileId: "takoserver", customerApprovalRequired: false,
+    operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+      capsuleId: "cap_1", priceReviewId: "review-update-1" } };
+  expect(await readRevisionRunnerDestination("cap_1")).toEqual(body);
+  expect(calls).toEqual([
+    "GET /api/v1/capsules/cap_1/revision-plans",
+    "GET /api/v1/capsules/cap_1/revision-plans",
+    "GET /api/v1/capsules/cap_1/revision-plans",
+  ]);
+  body = { runnerProfileId: "cloud", customerApprovalRequired: true };
+  await expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
+  const destination = { registrationId: "reg_1", registrationRevision: 3,
+    connectionId: "conn_1", connectionRevision: `sha256:${"a".repeat(64)}`, destinationLabel: "My cloud" };
+  for (const invalid of [{ registrationId: undefined }, { connectionId: null }, { destinationLabel: "A\nB" },
+    { connectionRevision: [destination.connectionRevision] }]) {
+    body = { runnerProfileId: "cloud", customerApprovalRequired: true,
+      customerExecutionDestination: { ...destination, ...invalid } };
+    await expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
+  }
+  body = { runnerProfileId: "takoserver", customerApprovalRequired: false,
+    operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+      capsuleId: "cap_1", priceReviewId: ["review-update-1"] } };
+  await expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
 });
 
 function json(body: unknown, status = 200): Response {
@@ -34,6 +75,7 @@ function revisionResponse(
       id: "revision_plan_1",
       capsuleId: "capsule_1",
       operation: "revision",
+      revision: { targetRef: "release/v2" },
       phase: nextAction === "review_run" ? "reviewable" : "syncing_source",
       ...(nextAction === "review_run" ? { planRunId: "plan_run_1" } : {}),
     },
@@ -49,6 +91,85 @@ function revisionResponse(
     },
   };
 }
+
+test("explicit revision action carries only its current execution consent", async () => {
+  const bodies: unknown[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) !== "/api/v1/capsules/cap_1/revision-plans" || init?.method !== "POST") {
+      throw new Error(`unexpected request: ${String(input)}`);
+    }
+    bodies.push(JSON.parse(String(init.body)));
+    return json(revisionResponse("review_run"), 201);
+  }) as typeof fetch;
+  const api = defaultRetryPlanApi();
+  const operatorRevisionReview = { runnerProfileId: "takoserver", capsuleId: "cap_1",
+    priceReviewId: "review-1", payer: "operator" as const, acknowledged: true as const };
+  expect(await api.planRevision("cap_1", "v2", () => true, undefined, operatorRevisionReview)).toBe("plan_run_1");
+  const customerExecutionConsent = { runnerProfileId: "customer", registrationId: "reg_1",
+    registrationRevision: 2, connectionId: "conn_1",
+    connectionRevision: `sha256:${"a".repeat(64)}` as const, acceptedCustomerComputeCost: true as const };
+  expect(await api.planRevision("cap_1", "v3", () => true, customerExecutionConsent)).toBe("plan_run_1");
+  expect(bodies).toEqual([
+    { ref: "v2", operatorRevisionReview, prepareInBackground: true },
+    { ref: "v3", customerExecutionConsent },
+  ]);
+});
+
+test("a revision retry with an inline offer stops if its freshly read target changed", async () => {
+  const run = {
+    id: "apply_1", type: "apply", status: "failed", capsuleId: "cap_1", workspaceId: "ws_1",
+    planRunId: "plan_1", baseStateGeneration: 1,
+  } as Run;
+  const plan = {
+    id: "plan_1", type: "plan", status: "succeeded", capsuleId: "cap_1", workspaceId: "ws_1",
+    baseStateGeneration: 1, origin: { kind: "revision", ref: "release-b" },
+  } as Run;
+  const capsule = {
+    id: "cap_1", workspaceId: "ws_1", sourceId: "source_1", installConfigId: "config_1",
+    status: "installed", environment: "production", currentStateGeneration: 1,
+    currentStateVersionId: "state_1",
+  } as Capsule;
+  let writes = 0;
+  const api = {
+    getRun: async () => plan,
+    getStateVersion: async () => undefined,
+    planRevision: async () => { writes += 1; return "plan_run_2"; },
+  } as never;
+  await expect(retryPlanForRun(run, capsule, api, undefined, undefined, { kind: "revision", ref: "release-a" }))
+    .rejects.toMatchObject({ code: "retry_plan_review_mismatch" });
+  expect(writes).toBe(0);
+});
+
+test("background revision follows the same review with GET only, even if the owner pauses", async () => {
+  for (const outcome of ["ready", "unknown", "paused", "lost", "changed"] as const) {
+    const methods: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      methods.push(method);
+      const pending = revisionResponse("reconcile") as { revisionPlan: object };
+      if (methods.length === 1) {
+        expect(JSON.parse(String(init?.body)).prepareInBackground).toBe(true);
+        return json({ ...pending, backgroundPreparation: "active" }, 201);
+      }
+      expect(method).toBe("GET");
+      expect(String(input)).toBe("/api/v1/revision-plans/revision_plan_1");
+      if (methods.length === 2) return json({ ...pending, backgroundPreparation: "active" });
+      if (outcome === "ready") return json(revisionResponse("review_run"));
+      if (outcome === "changed") return json({ ...pending, revisionPlan: { ...pending.revisionPlan, capsuleId: "other" } });
+      return json({ ...pending, ...(outcome !== "lost" ? { backgroundPreparation: outcome } : {}) });
+    }) as typeof fetch;
+    const attempt = createReviewableGitRevisionPlan("capsule_1", {
+      ref: "release/v2",
+      operatorRevisionReview: { runnerProfileId: "cloud", capsuleId: "capsule_1",
+        priceReviewId: "quote-1", payer: "operator", acknowledged: true },
+    }, { pollCadence: { wait: async () => {} } });
+    if (outcome === "ready") await expect(attempt).resolves.toMatchObject({ nextAction: "review_run" });
+    else await expect(attempt).rejects.toMatchObject({
+      code: outcome === "changed" ? "revision_identity_changed" : "revision_plan_preparing",
+    });
+    expect(methods).toEqual(["POST", "GET", "GET"]);
+  }
+});
 
 test("revision coordinator sends one ref, reconciles, and stops at review_run", async () => {
   const calls: Array<{
@@ -207,7 +328,8 @@ test.each(["unfinished", "wrong revision", "wrong app", "continuing wrong app", 
     const request = continuing
       ? advanceGitRevisionPlan("revision_plan_1", { isCurrent, expectedCapsuleId: "capsule_1" })
       : createReviewableGitRevisionPlan("capsule_1", { ref: "release/v2" }, { isCurrent });
-    await expect(request).rejects.toMatchObject(result === "retired" ? { name: "AbortError" } : { status: 502 });
+    await expect(request).rejects.toMatchObject(result === "retired" ? { name: "AbortError" } :
+      result === "unfinished" ? { code: "revision_plan_preparing", revisionPlanId: "revision_plan_1" } : { status: 502 });
     expect(calls).toEqual([
       ...(continuing ? [] : ["POST /api/v1/capsules/capsule_1/revision-plans"]),
       "POST /api/v1/revision-plans/revision_plan_1/reconcile",
@@ -215,6 +337,51 @@ test.each(["unfinished", "wrong revision", "wrong app", "continuing wrong app", 
     ]);
   },
 );
+
+test.each(["start", "continue"] as const)(
+  "%s keeps an exact unfinished update readable without another reconcile POST",
+  async (mode) => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${path}`);
+      if (path === "/api/v1/capsules/capsule_1/revision-plans") return json({
+        nextAction: "reconcile",
+        revisionPlan: { id: "revision_plan_1", capsuleId: "capsule_1", operation: "revision",
+          phase: "analyzing_compatibility", revision: { targetRef: "release/v2" } },
+      }, 201);
+      if (method === "POST") return json({ error: { code: "bad_gateway" } }, 502);
+      return json({ nextAction: "reconcile", revisionPlan: {
+        id: "revision_plan_1", capsuleId: "capsule_1", operation: "revision",
+        phase: "analyzing_compatibility", revision: { targetRef: "release/v2" },
+      } });
+    }) as typeof fetch;
+    const result = mode === "start"
+      ? createReviewableGitRevisionPlan("capsule_1", { ref: "release/v2" })
+      : advanceGitRevisionPlan("revision_plan_1", { expectedCapsuleId: "capsule_1" });
+    await expect(result).rejects.toBeInstanceOf(RevisionPlanPreparingError);
+    await expect(result).rejects.toMatchObject({ revisionPlanId: "revision_plan_1", capsuleId: "capsule_1" });
+    expect(calls).toEqual([
+      ...(mode === "start" ? ["POST /api/v1/capsules/capsule_1/revision-plans"] : []),
+      "POST /api/v1/revision-plans/revision_plan_1/reconcile",
+      "GET /api/v1/revision-plans/revision_plan_1",
+    ]);
+  },
+);
+
+test("a pending read for another ref cannot suppress the failed update response", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith("/reconcile")) return json({ error: { code: "bad_gateway" } }, 502);
+    return json({ nextAction: "reconcile", revisionPlan: {
+      id: "revision_plan_1", capsuleId: "capsule_1", operation: "revision",
+      phase: "analyzing_compatibility", revision: { targetRef: "release/other" },
+    } }, init?.method === "POST" ? 201 : 200);
+  }) as typeof fetch;
+  await expect(createReviewableGitRevisionPlan("capsule_1", { ref: "release/v2" }))
+    .rejects.toMatchObject({ status: 502 });
+});
 
 test.each(["start", "continue"] as const)("%s revision reads the stored review through temporary read failures", async (mode) => {
   const calls: string[] = [];

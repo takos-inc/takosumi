@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { AppState } from "../../../../dashboard/src/lib/app-page.ts";
 import {
   homeAttention,
+  homeSummaryAttention,
+  homeAppManagementOnly,
   homeAppOpens,
   homeAppWaiting,
   sortHomeApps,
@@ -21,6 +23,59 @@ const row = (name: string, state: AppState, withScreen = false): Row => ({
 });
 
 describe("Home launcher tiles", () => {
+  test("management-only is shown only for a complete empty registration on a ready app", () => {
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(true);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "member", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "owner", registeredScreenCount: 1, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: false })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "open", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "update_available", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "needs_attention", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+  });
+
+  test("a complete Home summary labels known repairs without a detail fetch or launch grant", () => {
+    for (const [primaryAction, attention] of [
+      ["review", "review"], ["fix_connection", "connection"], ["fix_interface_link", "link"],
+      ["retry_screen", "screen"], ["cancel_uninstall", "removal"],
+      ["uninstall_now", "removal"],
+    ] as const) {
+      expect(homeSummaryAttention({ state: "needs_attention", primaryAction })).toBe(attention);
+      expect(homeAppOpens({ ...row("Old app", "needs_attention", true), attention })).toBe(false);
+    }
+    expect(homeSummaryAttention({ state: "needs_attention", primaryAction: "retry" })).toBeUndefined();
+  });
+  test("an incomplete uninstall explains the owner's connection issue without changing access", () => {
+    const summary = {
+      role: "owner", state: "needs_attention", primaryAction: "fix_connection", applied: true, removalIssue: "incomplete",
+    } as const;
+    const attention = homeSummaryAttention(summary);
+    expect(attention).toBe("removal");
+    expect(homeAppOpens({ ...row("Mail", "needs_attention", true), attention })).toBe(false);
+    expect(homeSummaryAttention({ ...summary, role: "member" })).toBe("connection");
+    expect(homeSummaryAttention({ ...summary, applied: false })).toBe("connection");
+    expect(homeSummaryAttention({ ...summary, removalIssue: undefined })).toBe("connection");
+    expect(homeSummaryAttention({ ...summary, primaryAction: "review" })).toBe("review");
+    expect(homeSummaryAttention({ ...summary, state: "installed" })).toBeUndefined();
+  });
+
+  test("a confirmed old sign-in route leads to the app page and cannot hide a stronger repair", () => {
+    const issue = { state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" } as const;
+    const attention = homeSummaryAttention(issue);
+    expect(attention).toBe("sign_in");
+    expect(homeAppOpens({ ...row("Journal", "needs_attention", true), attention })).toBeFalse();
+    expect(homeSummaryAttention({ ...issue, primaryAction: "fix_connection" })).toBe("connection");
+    expect(homeSummaryAttention({ ...issue, state: "installed" })).toBeUndefined();
+    expect(homeSummaryAttention({ state: issue.state, primaryAction: "none" })).toBeUndefined();
+    const view = { state: issue.state, status: "active", applied: true, viewerRole: "owner", primaryAction: "none",
+      uninstall: { mode: "scheduled", impact: { usedBy: [] } },
+      problems: [{ code: "oidc_issuer_mismatch", severity: "error" }],
+    } as const;
+    expect(homeAttention(view)).toBe("sign_in");
+    expect(homeAttention({ ...view, problems: [], incomplete: ["identity"] })).toBeUndefined();
+    expect(homeAttention({ ...view, primaryAction: "fix_connection" })).toBe("connection");
+  });
+
   test("a tile opens the app only with an authorized screen and a healthy usable state", () => {
     expect(homeAppOpens(row("Office", "ready", true))).toBe(true);
     expect(homeAppOpens(row("Blog", "update_available", true))).toBe(true);
@@ -41,7 +96,7 @@ describe("Home launcher tiles", () => {
     expect(homeAppWaiting(row("Mail", "needs_attention", true))).toBe(true);
   });
 
-  test("usable apps come first in name order, then waiting apps by what needs the person", () => {
+  test("launchable apps come before management pages, then waiting apps by urgency", () => {
     const apps = [
       row("Old Wiki", "uninstalling", true),
       row("chat", "installing", true),
@@ -56,9 +111,9 @@ describe("Home launcher tiles", () => {
     const sorted = sortHomeApps(apps, (app) => app.name, "en");
     expect(sorted.map((app) => app.name)).toEqual([
       "alpha",
+      "Zeta",
       "Files",
       "Team Blog",
-      "Zeta",
       "Broken Draft",
       "Mail Relay",
       "chat",
@@ -87,7 +142,8 @@ test("only a confirmed failed update can launch the active app with its authoriz
   expect(homeAttention({ ...view, status: "error" })).toBeUndefined();
   expect(homeAttention({ ...view, incomplete: ["screens"] })).toBeUndefined();
   expect(homeAttention({ ...view, latestRun: { ...view.latestRun, id: "other" } })).toBeUndefined();
-  for (const errorCode of ["runner_mutation_indeterminate", "apply_output_projection_failed", "capsule_lifecycle_action_failed"]) {
+  for (const errorCode of ["runner_mutation_indeterminate", "apply_output_projection_failed", "capsule_lifecycle_action_failed",
+    "runtime_safety_mismatch", "uninstall_state_mismatch"]) {
     expect(homeAttention({ ...view, latestRun: { ...view.latestRun, errorCode } })).toBeUndefined();
   }
   const broken = { ...view, primaryAction: "fix_connection" } as const;

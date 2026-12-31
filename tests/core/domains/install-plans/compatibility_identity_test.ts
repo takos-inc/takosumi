@@ -3,6 +3,8 @@ import { expect, test } from "bun:test";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
+import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
+import type { StoredGitInstallPlan } from "../../../../core/domains/install-plans/store.ts";
 import {
   SourcesService,
   type InstallPlanCompatibilityCheckRequest,
@@ -86,6 +88,49 @@ function readyCompatibilityAnalyzer(
     },
   };
 }
+
+test("pre-app compatibility pins selected Runner and one physical lease through settlement", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  await store.putWorkspace({ id: "ws_compat_selected", handle: "compat-selected", displayName: "Selected",
+    type: "personal", ownerUserId: "user_1", createdAt: "2026-08-21T00:00:00.000Z",
+    updatedAt: "2026-08-21T00:00:00.000Z" });
+  await store.putRunnerProfile(createDefaultRunnerProfiles(1_000)[0]!);
+  const planId = "gip_0123456789abcdef";
+  const plan = { id: planId, workspaceId: "ws_compat_selected", createdBy: "user_1",
+    actorSubject: "user_1", operation: "install", mode: "attempt", phase: "compiling_install",
+    sourceSnapshotId: "snap_compat_selected",
+    expiresAt: "2027-01-01T00:00:00.000Z", options: { runnerProfileId: "opentofu-default" } } as StoredGitInstallPlan;
+  let leaseSeen: string | undefined;
+  const service = new SourcesService({ store, plans: { get: async (id) => id === planId ? plan : undefined },
+    artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    now: () => new Date("2026-12-26T00:00:00.000Z"),
+    compatibilityAnalyzer: readyCompatibilityAnalyzer(() => {}),
+    readCapsuleSourceFiles: async (_snapshot, options) => {
+      const run = await store.getCompatibilityCheckRun(options?.runId ?? "");
+      expect(run).toMatchObject({ runnerProfileId: "opentofu-default", actorAccountId: "user_1",
+        installPlanId: planId, requireProviderMirror: false, modulePath: "." });
+      leaseSeen = options?.runLease?.leaseToken;
+      expect(store.getRunLeaseToken(run!.id)).toBe(leaseSeen);
+      return [{ path: "main.tf", text: "terraform {}" }];
+    },
+  });
+  const { source } = await service.ensureOwnedSource({ id: "src_0123456789abcdef", workspaceId: plan.workspaceId,
+    name: "selected", ownerCapsuleId: "cap_0123456789abcdef", createdByInstallPlanId: planId,
+    url: "https://github.com/takos/selected.git", ref: "main", path: ".",
+    installingAccountId: "user_1", createdAt: "2026-08-21T00:00:00.000Z" });
+  await store.putSourceSnapshot({ id: "snap_compat_selected", origin: "git", workspaceId: source.workspaceId,
+    sourceId: source.id, url: source.url, ref: "main", resolvedCommit: "a".repeat(40), path: ".",
+    archiveRef: "workspaces/ws_compat_selected/sources/src_0123456789abcdef/snapshots/snap_compat_selected/source.tar.zst",
+    archiveDigest: `sha256:${"b".repeat(64)}`, archiveSizeBytes: 42,
+    repositoryManifest: { status: "absent" }, fetchedByRunId: "ssr_selected", fetchedAt: "2026-08-21T00:00:00.000Z" });
+  const response = await service.createCompatibilityCheck(source.id, { sourceSnapshotId: "snap_compat_selected",
+    modulePath: ".", installPlanIdentity: { runId: "ccr_0123456789abcdef",
+      reportId: "caprep_0123456789abcdef",
+      createdBy: `git-install-plan:${planId}:0123456789abcdef` } }, { kind: "fresh" });
+  expect(response.run.status).toBe("succeeded");
+  expect(leaseSeen).toMatch(/^[0-9a-f]{32}$/u);
+  expect(store.getRunLeaseToken(response.run.id)).toBeUndefined();
+});
 
 async function seedCompatibilityIdentityFixture(
   store: InMemoryOpenTofuControlStore,

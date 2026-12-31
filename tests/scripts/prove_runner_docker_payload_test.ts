@@ -88,11 +88,21 @@ describe("runner Docker proof payload", () => {
     expect(RUNNER_PROOF_MAIN_TF).not.toContain("required_providers");
   });
 
+  const result = {
+    status: "succeeded", action: "plan", runId: "proof-1", exitCode: 0,
+    planDigest: "sha256:" + "1".repeat(64),
+    planArtifact: {
+      kind: "runner-local", ref: "runner-local://proof-1/tfplan",
+      digest: "sha256:" + "1".repeat(64), tofuVersion: "1.12.3",
+      tofuSha256: "sha256:" + "2".repeat(64),
+    },
+  };
+
   test("replays the same root and current runner-local artifact for apply", () => {
     const plan = buildRunnerProofPlanEnvelope("proof-1", REQUESTED_AT);
     const apply = buildRunnerProofApplyEnvelope(
       "proof-1",
-      "sha256:plan",
+      result,
       REQUESTED_AT,
     );
 
@@ -113,16 +123,23 @@ describe("runner Docker proof payload", () => {
     expect(JSON.stringify(apply.request.generatedRoot)).not.toContain(
       "runner-proof-fake-token-20260905",
     );
-    expect(apply.request.planArtifact).toEqual({
-      kind: "runner-local",
-      ref: "runner-local://proof-1/tfplan",
-      digest: "sha256:plan",
+    expect(apply.request.planArtifact).toEqual(result.planArtifact);
+    const restored = buildRunnerProofApplyEnvelope("apply-2", result, REQUESTED_AT, "proof-1");
+    expect(restored.request.planArtifact).toEqual({
+      ...result.planArtifact, ref: "runner-local://apply-2/tfplan",
     });
   });
 
-  test("rejects apply without a reviewed plan digest", () => {
-    expect(() => buildRunnerProofApplyEnvelope("proof-1", "")).toThrow(
-      "apply mode requires a planDigest argument",
-    );
+  test("rejects a different or partial plan and an unidentified executable", () => {
+    for (const invalid of [
+      undefined, result.planDigest, { ...result, status: "failed" }, { ...result, runId: "another" },
+      { ...result, planDigest: "sha256:" + "3".repeat(64) }, { ...result, planArtifact: undefined },
+      ...[{ tofuSha256: undefined }, { tofuVersion: undefined }, { tofuSha256: "sha256:unknown" },
+        { tofuVersion: "latest" }, { ref: "runner-local://other/tfplan" }]
+        .map((patch) => ({ ...result, planArtifact: { ...result.planArtifact, ...patch } })),
+    ]) {
+      expect(() => buildRunnerProofApplyEnvelope("proof-1", invalid))
+        .toThrow("apply requires the successful Plan and its exact OpenTofu executable");
+    }
   });
 });

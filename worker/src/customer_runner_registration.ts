@@ -1,4 +1,8 @@
 import { remoteRunnerApproval } from "./remote_runner_approval.ts";
+import { writeD1CustomerRunnerApproval } from "./d1_customer_runner_approval.ts";
+import type { D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
+import type { CustomerRunnerOwnerOptions } from "./customer_runner_owner.ts";
+import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 import { runOwnerReceiptContext } from "./run_owner_receipts.ts";
 import { executionEvidenceAuthorityFromEnv } from "./deploy_control_seam.ts";
 import { enrolledRemoteConnection } from "./remote_connection_runner.ts";
@@ -20,10 +24,12 @@ export {
 type ApprovedTarget = Awaited<ReturnType<typeof proposeD1CustomerRunner>>;
 type Host = D1RunnerRegistration["host"];
 type RemoteRegistration = {
+  readonly registrationScope?: "account";
   readonly approved: ApprovedTarget;
   readonly profile: Omit<D1RunnerRegistration["profile"], "executionEvidenceAuthority">;
   readonly remote: Omit<Parameters<typeof enrolledRemoteConnection>[1], "profileId" | "imageDigest">;
   readonly takoform?: undefined;
+  readonly cloudflare?: undefined;
   readonly imagePolicy: NonNullable<Host["imagePolicy"]>;
   readonly canRunInWorkspace: Host["canRunInWorkspace"];
   readonly authorize: Host["authorize"];
@@ -35,9 +41,14 @@ type TakoformRegistration = {
     readonly verifyEnrollment?: () => Promise<boolean>;
   };
   readonly remote?: undefined;
+  readonly cloudflare?: undefined;
   readonly imagePolicy: NonNullable<Host["imagePolicy"]>;
   readonly canRunInWorkspace: Host["canRunInWorkspace"];
   readonly authorize: Host["authorize"];
+};
+type CloudflareRegistration = Omit<RemoteRegistration, "authorize" | "cloudflare"> & {
+  readonly cloudflare: Pick<CustomerRunnerOwnerOptions, "accountId" | "imageName" | "instance" | "launchAuthority">;
+  readonly authorize: "cloudflare-owner";
 };
 type Registration = RemoteRegistration | TakoformRegistration;
 
@@ -79,6 +90,7 @@ export function customerRunnerComposition(
     } else if (registration.remote !== undefined && typeof registration.remote.contextForRun === "function") {
       host = {
         ...enrolledRemoteConnection(env, { ...registration.remote, profileId, imageDigest }),
+        ...(registration.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
         imagePolicy: registration.imagePolicy,
         canRunInWorkspace: registration.canRunInWorkspace,
         authorize: registration.authorize,
@@ -109,6 +121,9 @@ export type OwnerRunnerRegistration =
   | (Omit<TakoformRegistration, "takoform" | "authorize"> & {
       readonly authorize: Host["authorize"];
       readonly takoform: Omit<TakoformRegistration["takoform"], "contextForRun">;
+    })
+  | (Omit<CloudflareRegistration, "remote"> & {
+      readonly remote: Omit<RemoteRegistration["remote"], "contextForRun">;
     });
 
 export function ownerRunnerComposition(
@@ -133,6 +148,34 @@ export function ownerRunnerComposition(
           if (input.workspaceId !== workspaceId) throw new Error("Customer Runner scope unavailable");
           await contextForRun(input.runId);
           return authorize(input, control);
+        },
+      };
+    }
+    if (item.cloudflare !== undefined) {
+      const controlDb = env.TAKOSUMI_CONTROL_DB;
+      if (!controlDb || item.remote.origin !== "https://customer-runner.internal") {
+        throw new Error("Cloudflare customer Runner owner is not configured");
+      }
+      const host: D1CustomerRunnerHostOption = {
+        hostOptionId: item.approved.profileId, destinationLabel: item.imagePolicy.label,
+        ...(item.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
+        target: item.approved.target, profileId: item.approved.profileId,
+        imagePolicy: item.imagePolicy, canRunInWorkspace: item.canRunInWorkspace,
+      };
+      return { ...item, remote: { ...item.remote, contextForRun },
+        async authorize(input, control) {
+          if (input.workspaceId !== workspaceId) throw new Error("Customer Runner scope unavailable");
+          await contextForRun(input.runId);
+          // This composition is retained by the RunOwner DO across Runs. A
+          // first-primary session belongs to one authorization attempt only;
+          // its direct D1 reads share this session, then the next attempt
+          // starts with a fresh one. Other authority ports read independently.
+          const owner: CustomerRunnerOwnerOptions = {
+            db: storedOwnerDatabase(controlDb), target: item.approved.target,
+            profileId: item.approved.profileId, ...item.cloudflare,
+            imagePolicy: item.imagePolicy, canRunInWorkspace: item.canRunInWorkspace,
+          };
+          return writeD1CustomerRunnerApproval(owner, host, input, control);
         },
       };
     }

@@ -17,6 +17,7 @@ import type {
 } from "../../../../worker/src/bindings.ts";
 import type { Capsule } from "takosumi-contract/capsules";
 import type { OpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
+import "../../../runner/toolchain_fixture_preload.ts";
 import {
   type ContainerRequestFetcher,
   localOpenTofuRunnerProxyUrl,

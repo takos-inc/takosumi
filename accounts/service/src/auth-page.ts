@@ -24,9 +24,9 @@ export function escapeAuthHtml(value: string): string {
 
 export function stagingSignInProduct(clientId: string | null): string | undefined {
   if (clientId === "takosumi-hosted-staging-v1" || clientId === "takosumi-hosted-production-v1") return "Takosumi";
-  if (clientId === "toc_takosumi_store") return "Takosumi Store";
-  if (clientId === "takos-workspace-production") return "Takos";
-  if (clientId === "takoserver-console-staging-v1" || clientId === "toc_takoserver_account") return "Takoserver";
+  if (clientId === "toc_takosumi_store" || clientId === "toc_takosumi_store_staging") return "Takosumi Store";
+  if (clientId === "takos-workspace-production" || clientId === "takos-workspace-staging") return "Takos";
+  if (clientId === "toc_takoserver_account" || clientId === "toc_takoserver_account_staging") return "Takoserver";
 }
 
 export function authSignInTitle(language: AuthLanguage, product: string): string {

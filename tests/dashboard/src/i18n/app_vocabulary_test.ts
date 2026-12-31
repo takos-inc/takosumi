@@ -5,7 +5,7 @@
  * screen (画面); what it makes in the cloud are resources (リソース); credentials
  * are connections (接続); a workspace is a スペース in Japanese and a workspace
  * in English (Space and Installation are retired English aliases). Changes are
- * reviewed (内容を確認) and applied only by "Install / Allow and update /
+ * reviewed (内容を確認) and applied only by "Install / Update /
  * apply". The old nouns and verbs — service, workload, deploy, publish,
  * reflect — must not come back on these surfaces.
  *
@@ -97,8 +97,8 @@ describe("app, install and run vocabulary", () => {
 
   test("the apply verbs are explicit and shared by every review", () => {
     expect(ja["installStore.allowInstall"]).toBe("インストール");
-    expect(ja["app.review.allowUpdate"]).toBe("許可して更新");
-    expect(ja["app.review.allowApply"]).toBe("許可して適用");
+    expect(ja["app.review.allowUpdate"]).toBe("更新");
+    expect(ja["app.review.allowApply"]).toBe("変更を適用");
     expect(ja["app.settings.review"]).toBe("内容を確認");
     expect(ja["app.version.pinReview"]).toBe("内容を確認");
     expect(ja["app.uninstall.cta"]).toBe("アンインストール");
@@ -106,7 +106,7 @@ describe("app, install and run vocabulary", () => {
     // A failed apply's hint is the next step; the card's headline says what failed.
     expect(ja["runError.applyFailed"]).toBe("一部の変更はすでに適用されている可能性があります。再試行の前に、ログと接続先のリソースを確認してください。");
     expect(en["runError.applyFailed"]).toBe("Some changes may already be in place. Check the logs and cloud resources before retrying.");
-    expect(en["app.review.allowUpdate"]).toBe("Allow and update");
-    expect(en["app.review.allowApply"]).toBe("Allow and apply");
+    expect(en["app.review.allowUpdate"]).toBe("Update");
+    expect(en["app.review.allowApply"]).toBe("Apply changes");
   });
 });

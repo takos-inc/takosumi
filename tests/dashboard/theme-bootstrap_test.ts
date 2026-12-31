@@ -16,6 +16,31 @@ test("dashboard bootstraps the theme from a same-origin CSP-compatible asset", a
   expect(themeBootstrap).toContain("document.documentElement.dataset.theme");
 });
 
+test("the pre-mount preference matches the dashboard even when storage is unavailable", async () => {
+  const source = await readFile(resolve(dashboardRoot, "public/assets/theme-init.js"), "utf8");
+  const { runInNewContext } = await import("node:vm");
+  for (const [stored, matches, preference, theme] of [
+    [null, false, "dark", "dark"],
+    ["denied", false, "dark", "dark"],
+    ["light", true, "light", "light"],
+    ["system", false, "system", "light"],
+    ["system", true, "system", "dark"],
+  ] as const) {
+    const root = { dataset: {}, style: { colorScheme: "" } };
+    runInNewContext(source, {
+      localStorage: { getItem() {
+        if (stored === "denied") throw new Error("blocked storage");
+        return stored;
+      } },
+      matchMedia: () => ({ matches }),
+      window: { addEventListener() {} },
+      document: { documentElement: root, querySelector: () => null },
+    });
+    expect(root.dataset).toEqual({ themePreference: preference, theme });
+    expect(root.style.colorScheme).toBe(theme);
+  }
+});
+
 test("a missing hashed entry offers one manual recovery before mount, never on callbacks", async () => {
   const source = await readFile(resolve(dashboardRoot, "public/assets/theme-init.js"), "utf8");
   const { runInNewContext } = await import("node:vm");
@@ -36,7 +61,7 @@ test("a missing hashed entry offers one manual recovery before mount, never on c
         removeEventListener() { onError = undefined; },
       },
       document: {
-        documentElement: { dataset: {} },
+        documentElement: { dataset: {}, style: {} },
         readyState: "interactive",
         getElementById: (name: string) => name === "root" ? { childElementCount: 0 } : boot,
         createElement: () => new EventTarget(),

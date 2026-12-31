@@ -19,6 +19,7 @@ import { oidcClientActivationDigest } from "../../../../accounts/service/src/oid
 import { derivePairwiseSubject } from "../../../../accounts/service/src/subject.ts";
 import { createAccountsHandler } from "../../../../accounts/service/src/mod.ts";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
+import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
 
 const issuer = "https://accounts.example.test";
 const clientId = "toc_live_grant";
@@ -54,6 +55,7 @@ async function liveGrantFixture() {
     executionAuthorityEpoch: number;
     appRole: AppRole | undefined;
     ownerAccountId: string | undefined;
+    capsuleLookupFailure: "transient" | "missing" | undefined;
   } = {
     capsuleStatus: "active",
     memberStatus: "active",
@@ -61,6 +63,7 @@ async function liveGrantFixture() {
     executionAuthorityEpoch: 1,
     appRole: "member",
     ownerAccountId: undefined,
+    capsuleLookupFailure: undefined,
   };
   const client: OidcClientRecord = {
     clientId,
@@ -96,14 +99,22 @@ async function liveGrantFixture() {
   const requiredInterfaceCalls: unknown[] = [];
   const operations = {
     capsules: {
-      getCapsule: async () => ({
-        id: capsuleId,
-        workspaceId,
-        installConfigId: installConfig.id,
-        name: "live-app",
-        status: state.capsuleStatus,
-        ownerAccountId: state.ownerAccountId,
-      }),
+      getCapsule: async () => {
+        if (state.capsuleLookupFailure === "transient") {
+          throw new Error("temporary Control store failure");
+        }
+        if (state.capsuleLookupFailure === "missing") {
+          throw new OpenTofuControllerError("not_found", "Capsule not found");
+        }
+        return {
+          id: capsuleId,
+          workspaceId,
+          installConfigId: installConfig.id,
+          name: "live-app",
+          status: state.capsuleStatus,
+          ownerAccountId: state.ownerAccountId,
+        };
+      },
       getInstallConfig: async () => installConfig,
       getCapsuleExecutionAuthorityEpoch: async () =>
         state.executionAuthorityEpoch,
@@ -386,6 +397,146 @@ test("authorize resolves a current Capsule grant and terminal status revokes its
   expect(await denied.json()).toMatchObject({ error: "unauthorized_client" });
   expect(store.findOidcClient(clientId)).toBeUndefined();
   expect(store.findOidcClientForCapsule(capsuleId)).toBeUndefined();
+});
+
+test("an application's codes and tokens stay bound to the issuing service", async () => {
+  const { store, operations } = await liveGrantFixture();
+  const clients = new Map();
+  const v = "v".repeat(45);
+  const nextIssuer = "https://new-accounts.example.test";
+  const current = store.findOidcClient(clientId)!;
+  const authorize = async (origin: string) => {
+    const { url } = authorizeRequest();
+    url.host = new URL(origin).host;
+    url.searchParams.set("code_challenge", await pkceChallenge(v));
+    return handleAuthorize({
+      request: new Request(url, { headers: { "x-takosumi-account-session": "sess_live_grant" } }),
+      url, issuer: origin, store, clients, flow, operations,
+    });
+  };
+  const codeFor = async (origin: string) => {
+    const response = await authorize(origin);
+    expect(response.status).toBe(302);
+    return new URL(response.headers.get("location")!).searchParams.get("code")!;
+  };
+  const tokens = (origin: string, body: Record<string, string>) => handleToken({
+    issuer: origin, store, flow, clients, operations,
+    request: new Request(origin + "/oauth/token", {
+      method: "POST", body: new URLSearchParams({ client_id: clientId, ...body }),
+    }),
+  });
+  const exchange = (origin: string, code: string) => tokens(origin, {
+    grant_type: "authorization_code", redirect_uri: redirectUri, code_verifier: v, code,
+  });
+  const userInfo = (origin: string, access: string) => handleUserInfo({
+    issuer: origin, store, clients, operations,
+    request: new Request(origin + "/oauth/userinfo", {
+      headers: { authorization: "Bearer " + access },
+    }),
+  });
+  expect((await authorize(nextIssuer)).status).toBe(400);
+  const pending = await codeFor(issuer);
+  const first = await exchange(issuer, await codeFor(issuer));
+  expect(first.status).toBe(200);
+  const grant = await first.json() as { access_token: string; refresh_token: string };
+  expect((await store.findAccessToken(grant.access_token))?.issuer).toBe(issuer);
+  expect((await store.findRefreshToken(grant.refresh_token))?.issuer).toBe(issuer);
+  expect((await userInfo(nextIssuer, grant.access_token)).status).toBe(401);
+  expect((await userInfo(issuer, grant.access_token)).status).toBe(200);
+  const rotate = (origin: string) => tokens(origin, {
+    grant_type: "refresh_token", refresh_token: grant.refresh_token,
+  });
+  expect((await rotate(nextIssuer)).status).toBe(400);
+  expect(await store.getRefreshChainChild(grant.refresh_token)).toBeUndefined();
+  const rotated = await rotate(issuer);
+  expect(rotated.status).toBe(200);
+  const child = await rotated.json() as { access_token: string; refresh_token: string };
+  expect((await store.findRefreshToken(child.refresh_token))?.issuer).toBe(issuer);
+
+  // Keeping the same client ID cannot carry a prior grant to a new issuer.
+  store.saveOidcClient({ ...current, issuerUrl: nextIssuer });
+  expect((await authorize(issuer)).status).toBe(400);
+  expect((await exchange(nextIssuer, pending)).status).toBe(400);
+  expect((await userInfo(nextIssuer, child.access_token)).status).toBe(401);
+  expect((await tokens(nextIssuer, {
+    grant_type: "refresh_token", refresh_token: child.refresh_token,
+  })).status).toBe(400);
+  expect((await exchange(nextIssuer, await codeFor(nextIssuer))).status).toBe(200);
+});
+
+test("a temporary Capsule lookup failure denies login without retiring the client, then recovers", async () => {
+  const { store, state, operations } = await liveGrantFixture();
+  const saveCode = spyOn(store, "saveAuthorizationCode");
+  const revokeClient = spyOn(store, "revokeOidcClient");
+  const authorize = async () => await handleAuthorize({
+    ...authorizeRequest(), issuer, flow, clients: new Map(), store, operations,
+  });
+
+  state.capsuleLookupFailure = "transient";
+  const unavailable = await authorize();
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toMatchObject({ error: "temporarily_unavailable" });
+  expect(saveCode).not.toHaveBeenCalled();
+  expect(revokeClient).not.toHaveBeenCalled();
+  expect(store.findOidcClient(clientId)).toBeDefined();
+  expect(store.findOidcClientForCapsule(capsuleId)).toBeDefined();
+
+  state.capsuleLookupFailure = undefined;
+  const recovered = await authorize();
+  expect(recovered.status).toBe(302);
+  expect(await store.consumeAuthorizationCode(
+    new URL(recovered.headers.get("location")!).searchParams.get("code")!,
+  )).toMatchObject({ clientId, capsuleId, takosumiSubject: accountSubject });
+  expect(revokeClient).not.toHaveBeenCalled();
+
+  state.capsuleLookupFailure = "missing";
+  const missing = await authorize();
+  expect(missing.status).toBe(400);
+  expect(await missing.json()).toMatchObject({ error: "unauthorized_client" });
+  expect(revokeClient).toHaveBeenCalledTimes(1);
+  expect(store.findOidcClient(clientId)).toBeUndefined();
+  expect(store.findOidcClientForCapsule(capsuleId)).toBeUndefined();
+});
+
+test("refresh waits for the current application grant without rotating or revoking on outage", async () => {
+  const { store, state, operations } = await liveGrantFixture();
+  const token = "takrt_wait_for_application_grant";
+  store.saveRefreshToken(token, {
+    clientId, scope: "openid profile offline_access", subject: "pairwise-member",
+    takosumiSubject: accountSubject, capsuleId, expiresAt: Date.now() + 60_000,
+  });
+  const refresh = () => handleToken({
+    issuer, store, flow, operations, clients: new Map(),
+    request: new Request(issuer + "/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token, client_id: clientId }),
+    }),
+  });
+  const saveAccess = spyOn(store, "saveAccessToken");
+  const revoke = spyOn(store, "revokeRefreshChain");
+  const getConfig = operations.capsules.getInstallConfig;
+  state.capsuleLookupFailure = "transient";
+  for (const failure of ["capsule", "config"]) {
+    if (failure === "config") {
+      state.capsuleLookupFailure = undefined;
+      operations.capsules.getInstallConfig = async () => { throw new Error("configuration unavailable"); };
+    }
+    const response = await refresh();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "temporarily_unavailable" });
+    expect(await store.getRefreshChainChild(token)).toBeUndefined();
+    expect(await store.findRefreshToken(token)).toBeDefined();
+    expect(revoke).not.toHaveBeenCalled();
+    expect(saveAccess).not.toHaveBeenCalled();
+  }
+  operations.capsules.getInstallConfig = getConfig;
+  expect((await refresh()).status).toBe(200);
+  expect(saveAccess).toHaveBeenCalledTimes(1);
+  const child = await store.getRefreshChainChild(token);
+  expect(child).toBeDefined();
+  // The successfully rotated grant retains normal replay protection.
+  expect((await refresh()).status).toBe(400);
+  expect(revoke).toHaveBeenCalledTimes(1);
 });
 
 test("a nonmember can sign in to an installed app without management or Workspace claims", async () => {

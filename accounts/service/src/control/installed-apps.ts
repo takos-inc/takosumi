@@ -8,7 +8,7 @@ import { json, methodNotAllowed } from "../http-helpers.ts";
 import { type ControlDispatchContext } from "./shared.ts";
 import { requireAppAccess, sourceCapsuleIds, workspaceAppVisibility } from "./app-authorization.ts";
 import {
-  readCapsuleAppSummaries,
+  readInstalledAppStates,
   staleCapsuleAppUpdateAvailable,
 } from "./capsule-app.ts";
 import { capsuleIsApplied } from "../../../../core/domains/capsules/app_view.ts";
@@ -95,14 +95,12 @@ export async function readAccountInstalledApps(
   }
 
   const sourceReads = new Map<string, Promise<Source>>();
-  const summaries = await readCapsuleAppSummaries(ctx,
-    eligible.filter((capsule) => configs.has(capsule.installConfigId)), Date.now(), configs);
-  const byId = new Map(summaries.map((summary) => [summary.capsuleId, summary]));
+  const states = await readInstalledAppStates(ctx, eligible, Date.now(), configs);
   const rows = await Promise.all(eligible.map(async (capsule) => {
     try {
       const config = configs.get(capsule.installConfigId);
-      const summary = byId.get(capsule.id);
-      if (!config || !summary) return undefined;
+      const state = states.get(capsule.id);
+      if (!config || !state) return undefined;
       let source: Source | undefined;
       if (!config.sourceSelector?.url || !config.sourceSelector.path) {
         if (!capsule.sourceId) return undefined;
@@ -133,7 +131,7 @@ export async function readAccountInstalledApps(
           }
         }
       }
-      const app = projectInstalledApp(capsule, config, source, summary.state);
+      const app = projectInstalledApp(capsule, config, source, state);
       if (app?.state === "installed" && await staleCapsuleAppUpdateAvailable(ctx.operations, capsule)) {
         return { ...app, updateAvailable: true as const };
       }

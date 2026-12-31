@@ -36,12 +36,22 @@ test("D1 v75/v76 boot remains read-only, and v77 expansion is atomic and verifie
   await expect(ensureD1OpenTofuLedgerSchema(failing)).rejects.toThrow();
   expect(await db.prepare("select version from schema_migrations where version=77").first()).toBeNull();
   expect(await db.prepare("select name from sqlite_master where name='capsule_members'").first()).toBeNull();
-  await ensureD1OpenTofuLedgerSchema(db);
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 77 });
   expect(await db.prepare("select version,name from schema_migrations where version=77").first()).toEqual({ version: 77, name: "d1_app_ownership" });
   const probe = readOnlyD1(db);
   await verifyD1OpenTofuLedgerSchemaPredeployed(probe.db);
   expect(probe.statements.every(query => /^(?:select|pragma|with)\b/iu.test(query.trim()))).toBe(true);
-  expect(await db.prepare("select name from sqlite_master where type='index' and tbl_name='capsules' and sql like '%owner_account_id%'").first()).toBeNull();
+  const ownerIndexes = () => db.prepare(
+    "select name from sqlite_master where type='index' and tbl_name='capsules' and sql like '%owner_account_id%'",
+  ).all<{ name: string }>();
+  expect((await ownerIndexes()).results).toEqual([]);
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 84 });
+  expect((await ownerIndexes()).results).toEqual([]);
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 85 });
+  expect((await ownerIndexes()).results).toEqual([{ name: "capsules_owner_inventory_idx" }]);
+  expect(await db.prepare(`select "unique", partial from pragma_index_list('capsules')
+    where name='capsules_owner_inventory_idx'`).first()).toEqual({ unique: 0, partial: 0 });
+  await verifyD1OpenTofuLedgerSchemaPredeployed(readOnlyD1(db).db);
   await db.prepare("insert into capsule_members(capsule_id,account_id,status,created_at,updated_at) values('cap','member','active','now','now')").run();
   await expect(Promise.resolve().then(() => db.prepare("insert into capsule_members(capsule_id,account_id,status,created_at,updated_at) values('cap','other','invalid','now','now')").run())).rejects.toThrow();
   await expect(Promise.resolve().then(() => db.prepare("insert into capsule_members(capsule_id,account_id,status,created_at,updated_at) values('cap','member','active','now','now')").run())).rejects.toThrow();

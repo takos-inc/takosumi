@@ -106,6 +106,7 @@ test("reconciles lost and racing conditional acknowledgements only after exact v
   assert.equal(bucket.deleteCount, 0);
 
   const concurrent = fixture();
+  concurrent.bucket.meetGets(2);
   const raceBytes = new TextEncoder().encode("same simultaneous payload");
   const raceInput = { scope, bytes: raceBytes, digest: await digest(raceBytes) };
   const [left, right] = await Promise.all([
@@ -163,6 +164,7 @@ interface StoredObject {
 
 class FakeR2Bucket implements R2Bucket {
   readonly #objects = new Map<string, StoredObject>();
+  #meet?: () => Promise<void>;
   putCount = 0;
   deleteCount = 0;
   throwAfterPutOnce = false;
@@ -185,8 +187,20 @@ class FakeR2Bucket implements R2Bucket {
     return this.asObject(stored);
   }
 
+  /** Hold the next reads until all of them have looked, so they truly race. */
+  meetGets(count: number): void {
+    let arrived = 0;
+    const all = Promise.withResolvers<void>();
+    this.#meet = async () => {
+      if (arrived >= count) return;
+      if (++arrived === count) all.resolve();
+      await all.promise;
+    };
+  }
+
   async get(key: string): Promise<R2ObjectBody | null> {
     const stored = this.#objects.get(key);
+    await this.#meet?.();
     if (!stored) return null;
     const bytes = stored.bytes.slice();
     return {

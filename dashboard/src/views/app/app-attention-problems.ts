@@ -1,13 +1,29 @@
 import type { CapsuleAppProblem, CapsuleAppView } from "../../lib/control-api-core.ts";
-import { isAppRemovalRun } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
 import {
   appUninstallConnectionNotice,
   appUninstallFailure,
 } from "../../lib/capsule-uninstall.ts";
-import {
-  runApplyRequiresRecovery,
-  runMutationOutcomeUnknown,
-} from "../../lib/run-errors.ts";
+import { runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import type { MessageKey } from "../../i18n/index.ts";
+
+type ConnectionCopy = { readonly title: MessageKey; readonly hint: MessageKey; readonly action: MessageKey };
+const CONNECTION_COPY: Record<NonNullable<CapsuleAppProblem["connectionStatus"]>, ConnectionCopy> = {
+  missing: { title: "app.problem.connectionMissingTitle", hint: "app.problem.connectionMissingHint", action: "app.action.chooseConnection" },
+  expired: { title: "app.problem.connectionExpiredTitle", hint: "app.problem.connectionExpiredHint", action: "app.action.fixConnection" },
+  revoked: { title: "app.problem.connectionRevokedTitle", hint: "app.problem.connectionRevokedHint", action: "app.action.fixConnection" },
+  error: { title: "app.problem.connectionErrorTitle", hint: "app.problem.connectionErrorHint", action: "app.action.fixConnection" },
+  pending: { title: "app.problem.connectionPendingTitle", hint: "app.problem.connectionPendingHint", action: "app.action.fixConnection" },
+};
+
+/** A summary without connection status never claims that reconnecting is the fix. */
+export function connectionRecoveryCopy(status: CapsuleAppProblem["connectionStatus"]): ConnectionCopy {
+  return status ? CONNECTION_COPY[status] : {
+    title: "app.problem.connection",
+    hint: "app.problem.connectionHint",
+    action: "app.action.fixConnection",
+  };
+}
 
 /** Problems the uninstall card tells, not a card of their own. */
 const UNINSTALL_CODES = new Set<CapsuleAppProblem["code"]>([
@@ -23,6 +39,7 @@ const SPECIFIC_ERROR_CODES = new Set<CapsuleAppProblem["code"]>([
   "policy_blocked",
   "install_incomplete",
   "screen_unavailable",
+  "oidc_issuer_mismatch",
 ]);
 
 /** Problem codes whose own card offers the `retry` action. */
@@ -138,8 +155,7 @@ export function attentionBannerRendersPrimaryAction(
     showUninstallCard &&
     uninstallFailed !== undefined &&
     options.canUninstall !== false &&
-    !runMutationOutcomeUnknown(view.latestRun) &&
-    !runMutationOutcomeUnknown(uninstallFailed) &&
+    !appRemovalStateIssue(view) &&
     !uninstallConnectionNotice;
   if (uninstallCardRendersRetry) return true;
 

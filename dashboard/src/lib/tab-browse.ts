@@ -38,9 +38,25 @@ export function matchingHomeApp(visit: HomeAppVisit | undefined, state: unknown,
     visit.isCurrent()) return visit;
 }
 
+export const HOME_RECOVERY_RETURN_FOCUS = "takosumiHomeRecoveryReturnFocus";
+
+export interface HomeRecoveryVisit {
+  readonly key: string;
+  readonly href: string;
+  readonly top: number;
+  readonly isCurrent: () => boolean;
+}
+
+/** History holds only the random key. Recovery data is always read again. */
+export function matchingHomeRecovery(visit: HomeRecoveryVisit | undefined, state: unknown) {
+  if (!visit || !state || typeof state !== "object" || !(HOME_RECOVERY_RETURN_FOCUS in state)) return;
+  if (state[HOME_RECOVERY_RETURN_FOCUS] === visit.key && visit.isCurrent()) return visit;
+}
+
 interface BrowseState {
   readonly installRepositories: InstallRepositories;
   homeApp?: HomeAppVisit;
+  homeRecovery?: HomeRecoveryVisit;
   takeInstallInputs?: () => InstallInputReturn | undefined;
   activity?: ActivityVisit;
   homeQuery?: string;

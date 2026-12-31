@@ -15,10 +15,22 @@ import type {
 import { versionLabel } from "../../lib/app-page.ts";
 import { repositoryLabel } from "../../lib/app-page-details.ts";
 import { isImeComposing } from "../../lib/ime.ts";
+import { revisionCostIssue } from "./revision-offers.ts";
+import { RevisionRecoveryLink } from "./RevisionRecoveryLink.tsx";
 import { t } from "../../i18n/index.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
+import type { PublishedTag, StableReleaseCheck } from "./pinned-stable-revision.ts";
 
 const PREVIOUS_VERSIONS_SHOWN = 5;
+const IMMUTABLE_GIT_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
+
+/** An immutable ref cannot discover a later release through Source sync. */
+function hasPinnedVersionRef(version: CapsuleAppVersion): boolean {
+  return [version.current?.ref, version.repository?.defaultRef].some(
+    (ref) => typeof ref === "string" && IMMUTABLE_GIT_COMMIT.test(ref),
+  );
+}
 
 export default function AppVersionSection(props: {
   /** The server's version facts: current, newest, update, autoUpdate. */
@@ -28,6 +40,8 @@ export default function AppVersionSection(props: {
   readonly exportState?: boolean;
   readonly currentStateVersion?: PublicStateVersion;
   readonly currentStateVersionId?: string;
+  readonly currentVersionFailed: boolean;
+  readonly onRetryCurrentVersion: () => void;
   readonly stateVersions: readonly PublicStateVersion[];
   readonly stateVersionsLoading: boolean;
   readonly stateVersionsFailed: boolean;
@@ -37,12 +51,30 @@ export default function AppVersionSection(props: {
   /** Version applied by each StateVersion, where it is known. */
   readonly versionLabels: ReadonlyMap<string, string>;
   readonly revisionReady: boolean;
+  readonly release?: StableReleaseCheck;
+  readonly releaseChanged?: boolean;
+  readonly signInHelpHref?: string;
+  readonly onRecheckRelease: () => void;
+  readonly customerRunnerDestination?: string;
+  readonly customerApprovalRequired?: boolean;
+  readonly operatorApprovalRequired?: boolean;
+  readonly operatorReviewStatus?: string;
+  readonly checkingRunner: boolean;
+  readonly onRefreshRunner: () => void;
+  readonly runnerApprovalUnavailable?: boolean;
   readonly reviewBusy: boolean;
+  /** A current Plan, Apply, or revision coordinator already owns this change. */
+  readonly existingChange: boolean;
   readonly starting: boolean;
   readonly startingTarget?: string;
+  readonly revisionStatus?: "checking" | "stalled";
+  readonly refreshingProgress: boolean;
+  readonly onRefreshProgress: () => void;
+  readonly attentionHref: string;
   readonly error?: string;
   readonly notice?: string;
   readonly onUpdate: (ref?: string) => void;
+  readonly onReviewPublishedTag: (choice: PublishedTag) => void;
   readonly onRollback: (stateVersionId: string) => void;
   readonly autoUpdateBusy: boolean;
   readonly autoUpdateError?: string;
@@ -53,14 +85,18 @@ export default function AppVersionSection(props: {
   readonly targetInputs?: JSX.Element;
 }): JSX.Element {
   const [requestedRef, setRequestedRef] = createSignal("");
+  const [manualOpen, setManualOpen] = createSignal(false);
   const [showAllPrevious, setShowAllPrevious] = createSignal(false);
   const [autoUpdateOpen, setAutoUpdateOpen] = createSignal(Boolean(props.autoUpdateError));
-  const [requestedAction, setRequestedAction] = createSignal<"update" | "pin">();
+  const [requestedAction, setRequestedAction] = createSignal<"update" | "pin" | "published">();
+  const manualFeedback = () => manualOpen() && !props.existingChange &&
+    (requestedAction() === "pin" || requestedAction() === "published");
   let previousListRef: HTMLUListElement | undefined;
   let previousDetailsRef: HTMLDetailsElement | undefined;
   let retryPreviousPending = false;
   createEffect(() => {
-    if (!props.starting) setRequestedAction(undefined);
+    if ((!props.starting && !props.error) || (props.starting &&
+      props.startingTarget !== "update" && props.startingTarget !== "pin")) setRequestedAction(undefined);
   });
   const rollbackBusy = (versionId: string) =>
     props.starting && props.startingTarget === `rollback:${versionId}`;
@@ -84,15 +120,41 @@ export default function AppVersionSection(props: {
       target?.focus({ preventScroll: true });
     });
   }, { defer: true }));
-  const current = () => versionLabel(props.version.current?.ref, props.version.current?.commit);
+  const current = () => {
+    const release = props.release;
+    return release?.status === "available" || release?.status === "current"
+      ? versionLabel(release.currentTag, props.version.current?.commit)
+      : versionLabel(props.version.current?.ref, props.version.current?.commit);
+  };
+  const showPreparation = () => !props.release || props.release.status === "available";
+  const manualTag = () => props.release?.status === "manual" ? props.release.published : undefined;
+  const releaseMessage = () => {
+    switch (props.release?.status) {
+      case "checking": return t("app.version.checkingRelease");
+      case "current": return t("app.version.upToDate");
+      case "manual":
+        if (props.releaseChanged && manualTag()) return manualOpen() ? undefined : t("app.version.releaseChanged");
+        return t("app.version.manualRelease");
+      case "failed": return t("app.version.releaseFailed");
+      case "available": return props.releaseChanged ? t("app.version.releaseChanged") : undefined;
+    }
+  };
   const saved = () => props.version.savedReAdoption;
-  // Freshness only reflects a newer commit of the same tracked source ref.
-  const updateAvailable = () => props.version.updateAvailable || props.version.stale;
-  const newVersion = () => saved()
-    ? versionLabel(saved()?.ref, saved()?.commit)
-    : props.version.updateAvailable && props.version.latest
+  const pinnedVersionRef = () => hasPinnedVersionRef(props.version);
+  // An existing enabled setting must remain switchable off, even after the
+  // Source becomes pinned or the execution destination changes.
+  const autoUpdateCannotEnable = () => props.version.autoUpdate !== true &&
+    (pinnedVersionRef() || props.operatorApprovalRequired === true ||
+      props.customerApprovalRequired === true || props.runnerApprovalUnavailable);
+  const autoUpdateBlocked = () => props.autoUpdateReadUnconfirmed || autoUpdateCannotEnable();
+  const updateAvailable = () => props.version.updateAvailable || props.version.stale || props.release?.status === "available";
+  const newVersion = () => {
+    if (props.release?.status === "available") return versionLabel(props.release.tag, props.release.commit);
+    if (saved()) return versionLabel(saved()?.ref, saved()?.commit);
+    return props.version.updateAvailable && props.version.latest
       ? versionLabel(props.version.latest.ref, props.version.latest.commit)
       : undefined;
+  };
   // Previous applied versions, newest first. The current one is not offered.
   const previous = createMemo(() =>
     [...props.stateVersions]
@@ -103,6 +165,42 @@ export default function AppVersionSection(props: {
     showAllPrevious() ? previous() : previous().slice(0, PREVIOUS_VERSIONS_SHOWN);
   createEffect(() => props.onShownVersions(shownPrevious().map((version) => version.id)));
   const review = props.review;
+  const operatorProblem = () => revisionCostIssue(props.operatorReviewStatus);
+  const updateCost = () => (
+    <>
+      <Show when={props.customerRunnerDestination}>
+        {(destination) => <p data-testid="app-customer-runner-consent">
+          {t("app.version.runnerDestination")} · <bdi>{destination()}</bdi><br />
+          {t("app.version.runnerCostApproval")}
+          <Show when={billingReadOnly()}><br />{t("app.version.customerReadOnly")}</Show>
+        </p>}
+      </Show>
+      <Show when={props.operatorApprovalRequired}>
+        <div data-testid="app-operator-revision-review">
+          <p>{t("app.version.operatorCostApproval")}</p>
+          <details>
+            <summary>{t("app.version.costDetails")}</summary>
+            <p>{t("app.version.operatorCostDetails")}</p>
+          </details>
+          <Show when={operatorProblem()}>{(problem) => <>
+            <p role="alert">{problem()}</p>
+            <RevisionRecoveryLink reason={props.operatorReviewStatus} onReturn={props.onRefreshRunner} />
+          </>}</Show>
+          <Show when={billingReadOnly()}><p role="status">{t("app.version.operatorReadOnly")}</p></Show>
+        </div>
+      </Show>
+      <Show when={props.runnerApprovalUnavailable}>
+        <p role="alert">{t("app.version.runnerUnavailable")}</p>
+      </Show>
+      <Show when={(props.customerApprovalRequired || props.operatorApprovalRequired) &&
+        (props.checkingRunner || props.runnerApprovalUnavailable || props.error ||
+          (props.operatorApprovalRequired && props.operatorReviewStatus !== "ready")) && !billingReadOnly()}>
+        <Button type="button" variant="secondary" size="sm"
+          busy={props.checkingRunner} disabled={props.reviewBusy && !props.checkingRunner}
+          onClick={props.onRefreshRunner}>{t("app.version.recheckDestination")}</Button>
+      </Show>
+    </>
+  );
   createEffect(() => {
     if (props.autoUpdateError) setAutoUpdateOpen(true);
   });
@@ -140,6 +238,17 @@ export default function AppVersionSection(props: {
             </div>
           )}
         </Show>
+        <Show when={props.currentVersionFailed}>
+          <div data-testid="app-version-read-error">
+            <dt>{t("app.version.appliedAt")}</dt>
+            <dd>
+              <span role="status">{t("app.version.currentLoadFailed")}</span>{" "}
+              <Button variant="secondary" size="sm" type="button" onClick={props.onRetryCurrentVersion}>
+                {t("common.retry")}
+              </Button>
+            </dd>
+          </div>
+        </Show>
         <Show when={props.currentStateVersion}>
           {(version) => (
             <div>
@@ -160,6 +269,15 @@ export default function AppVersionSection(props: {
         </Show>
       </dl>
 
+      <Show when={props.signInHelpHref}>
+        {(href) => (
+          <p class="ap-muted" data-testid="app-release-sign-in">
+            {t("app.version.signInMigration")}{" "}
+            <a href={href()}>{t("app.version.signInHelp")}</a>
+          </p>
+        )}
+      </Show>
+      <Show when={!props.existingChange}>
       <div class="ap-callout" classList={{ "ap-callout-info": updateAvailable() }} data-testid="app-update">
         <Show when={saved() || updateAvailable()}>
           <div>
@@ -175,22 +293,53 @@ export default function AppVersionSection(props: {
             </Show>
           </div>
         </Show>
-        <Button
-          variant={saved() || updateAvailable() ? "primary" : "secondary"}
-          type="button"
-          icon={<RefreshCw size={16} />}
-          busy={updateBusy()}
-          disabled={(props.reviewBusy && !updateBusy()) || !props.revisionReady}
-          onClick={() => {
-            setRequestedAction("update");
-            props.onUpdate(saved()?.ref);
-          }}
-        >
-          {saved() || updateAvailable() ? t("app.version.reviewUpdate") : t("app.version.check")}
-        </Button>
+        <Show when={releaseMessage()}>
+          {(message) => <div role="status" data-testid="app-release-status">{message()}</div>}
+        </Show>
+        <Show when={props.release && !showPreparation() && props.release.status !== "checking"}>
+          <Button type="button" variant="secondary" size="sm" disabled={props.reviewBusy}
+            onClick={props.onRecheckRelease}>{t("app.version.checkAgain")}</Button>
+        </Show>
+        <Show when={showPreparation()}>
+          {updateCost()}
+          <Button
+            variant={saved() || updateAvailable() ? "primary" : "secondary"}
+            type="button"
+            icon={<RefreshCw size={16} />}
+            busy={updateBusy()}
+            disabled={(props.reviewBusy && !updateBusy()) || !props.revisionReady}
+            onClick={() => {
+              setRequestedAction("update");
+              props.onUpdate(saved()?.ref);
+            }}
+          >
+            {props.release?.status === "available"
+              ? t("app.version.prepareRelease")
+              : props.operatorApprovalRequired || props.customerRunnerDestination ? t("app.version.check")
+              : saved() || updateAvailable() ? t("app.version.reviewUpdate")
+              : t("app.version.check")}
+          </Button>
+        </Show>
       </div>
+      </Show>
 
-      <Show when={props.error}>
+      <Show when={props.revisionStatus}>
+        {(status) => (
+          <div class="ap-row-actions" data-testid="app-version-revision-status">
+            <p class="ap-notice" role="status">
+              {status() === "stalled" ? t("app.progress.revisionStalled") :
+                  t("app.version.revisionStatusUnconfirmed")}
+            </p>
+            <Button type="button" variant="secondary" busy={props.refreshingProgress}
+              onClick={props.onRefreshProgress}>{t("app.version.checkProgress")}</Button>
+            <Show when={status() === "stalled"}>
+              <Button variant="secondary" href={props.attentionHref}>{t("app.progress.continueRevision")}</Button>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      <Show when={!manualFeedback() && props.error}>
         {(message) => <p class="wa-error" role="alert">{message()}</p>}
       </Show>
       <Show when={props.notice}>
@@ -211,18 +360,18 @@ export default function AppVersionSection(props: {
         <Checkbox
           name="autoUpdate"
           checked={props.version.autoUpdate === true}
-          disabled={props.autoUpdateReadUnconfirmed}
-          aria-disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed ? "true" : undefined}
+          disabled={autoUpdateBlocked()}
+          aria-disabled={props.autoUpdateBusy || autoUpdateBlocked() ? "true" : undefined}
           aria-busy={props.autoUpdateBusy ? "true" : undefined}
           onClick={(event) => {
-            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed) {
+            if (props.autoUpdateBusy || autoUpdateBlocked()) {
               event.preventDefault();
             }
           }}
           onChange={(event) => {
             const enabled = event.currentTarget.checked;
             event.currentTarget.checked = props.version.autoUpdate === true;
-            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed) return;
+            if (props.autoUpdateBusy || autoUpdateBlocked()) return;
             props.onAutoUpdate(enabled);
           }}
           label={t("app.version.autoLabel")}
@@ -233,6 +382,15 @@ export default function AppVersionSection(props: {
           </p>
         </Show>
         <p class="ap-muted">{t("app.version.autoHint")}</p>
+        <Show when={pinnedVersionRef()}>
+          <p class="ap-muted" data-testid="app-pinned-version-manual-updates">{t("app.version.pinnedManualOnly")}</p>
+        </Show>
+        <Show when={props.customerApprovalRequired}>
+          <p class="ap-muted">{t("app.version.customerManualOnly")}</p>
+        </Show>
+        <Show when={props.operatorApprovalRequired}>
+          <p class="ap-muted">{t("app.version.operatorManualOnly")}</p>
+        </Show>
         <Show when={props.autoUpdateError}>
           {(message) => <p class="wa-error" role="alert">{message()}</p>}
         </Show>
@@ -343,43 +501,80 @@ export default function AppVersionSection(props: {
         </Show>
       </details>
 
-      <details class="ap-subsection ap-version-disclosure">
-      <summary><strong>{t("app.version.pinTitle")}</strong></summary>
-      <form
-        class="ap-version-form"
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
-        }}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (props.reviewBusy || !props.revisionReady) return;
-          const ref = requestedRef().trim();
-          if (ref) setRequestedAction("pin");
-          if (ref) props.onUpdate(ref);
-        }}
-      >
-        <FormField label={t("app.version.pinLabel")} hint={t("app.version.pinHint")}>
-          <Input
-            name="versionRef"
-            value={requestedRef()}
-            placeholder={props.version.current?.ref ?? props.version.repository?.defaultRef}
-            spellcheck={false}
-            autocomplete="off"
-            onInput={(event) => setRequestedRef(event.currentTarget.value)}
-          />
-        </FormField>
-        <div class="ap-row-actions">
-          <Button
-            variant="secondary"
-            type="submit"
-            busy={pinBusy()}
-            disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
-          >
-            {t("app.version.pinReview")}
-          </Button>
-        </div>
-      </form>
+      <Show when={!props.existingChange}>
+      <details class="ap-subsection ap-version-disclosure" onToggle={(event) => setManualOpen(event.currentTarget.open)}>
+        <summary><strong>{t("app.version.pinTitle")}</strong></summary>
+        <Show when={manualOpen() && !showPreparation()}>{updateCost()}</Show>
+        <Show when={manualFeedback() && props.error}>
+          {(message) => <p class="wa-error" role="alert">{message()}</p>}
+        </Show>
+        <Show when={manualOpen() && manualTag()}>{(choice) => (
+          <div class="ap-published-tag">
+            <Show when={props.releaseChanged}>
+              <p role="status" data-testid="app-release-status">{t("app.version.releaseChanged")}</p>
+            </Show>
+            <p id="app-published-tag-note" class="ap-muted" data-testid="app-published-tag-note">
+              {t("app.version.publishedTagNote")} <code>{choice().commit.slice(0, 10)}</code>
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              data-testid="app-review-published-tag"
+              aria-describedby="app-published-tag-note"
+              disabled={(props.reviewBusy && !updateBusy()) || !props.revisionReady}
+              busy={updateBusy()}
+              onClick={() => {
+                if (props.reviewBusy || !props.revisionReady) return;
+                setRequestedAction("published");
+                props.onReviewPublishedTag(choice());
+              }}
+            >
+              {t("app.version.reviewPublishedTag", { tag: choice().tag })}
+            </Button>
+          </div>
+        )}</Show>
+        <Show when={!manualTag()}>
+          <p class="ap-muted" data-testid="app-manual-version-guidance">{t("app.version.manualSourceHint")}</p>
+        </Show>
+        <form
+          class="ap-version-form"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (props.reviewBusy || !props.revisionReady) return;
+            const ref = requestedRef().trim();
+            if (ref) setRequestedAction("pin");
+            if (ref) props.onUpdate(ref);
+          }}
+        >
+          <FormField label={manualTag() ? t("app.version.otherVersion") : t("app.version.pinLabel")}
+            hint={manualTag() ? undefined : t("app.version.pinHint")}>
+            <Input
+              name="versionRef"
+              value={requestedRef()}
+              placeholder={manualTag() ? t("app.version.pinLabel") : props.version.current?.ref ?? props.version.repository?.defaultRef}
+              spellcheck={false}
+              autocomplete="off"
+              onInput={(event) => setRequestedRef(event.currentTarget.value)}
+            />
+          </FormField>
+          <Show when={!manualTag() || requestedRef().trim()}>
+            <div class="ap-row-actions">
+              <Button
+                variant="secondary"
+                type="submit"
+                busy={pinBusy()}
+                disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
+              >
+                {t("app.version.pinReview")}
+              </Button>
+            </div>
+          </Show>
+        </form>
       </details>
+      </Show>
     </AppSection>
   );
 }

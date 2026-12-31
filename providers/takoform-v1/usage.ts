@@ -7,9 +7,10 @@
  * `GET {root}/allowances?status=active` (spec §4.1) with bounded timeouts,
  * full SSRF public HTTPS validation, and strict response size caps.
  */
-import type {
-  ConnectionUsageBudget,
-  ConnectionUsageSummary,
+import {
+  safeTakoformResumeUrl,
+  type ConnectionUsageBudget,
+  type ConnectionUsageSummary,
 } from "takosumi-contract/connections";
 import type { CredentialRecipeDriverContext } from "takosumi-contract/credential-recipe-host";
 import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
@@ -31,9 +32,9 @@ interface AllowanceItem {
   readonly status?: string;
   readonly asset?: string;
   readonly maxAmount?: string;
-  readonly fundedAmount?: string;
   readonly remainingAmount?: string;
   readonly spentAmount?: string;
+  readonly heldAmount?: string;
   readonly periodStart?: string;
   readonly periodEnd?: string;
   readonly label?: string;
@@ -42,6 +43,7 @@ interface AllowanceItem {
 interface SummaryCurrencyItem {
   readonly asset: string;
   readonly spent?: string;
+  readonly spentIsEstimate?: boolean;
   readonly remaining?: string;
   readonly limit?: string;
   readonly activeAllowances?: number;
@@ -93,6 +95,41 @@ function resolveRecipeEnvName(
 
 const ACTIVE_ALLOWANCE_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
 
+// A display projection may shorten IDs, discard malformed rows and hide later
+// pages. None of those are safe ways to select the payer for a deployment.
+// Keep free Hosts usable if there is no unambiguous default.
+function singleActiveAllowance(payload: unknown, nowMs: number): string | undefined {
+  if (
+    !isRecord(payload) || !Array.isArray(payload.items) ||
+    payload.nextCursor != null || !Number.isFinite(nowMs)
+  ) return undefined;
+  let chosen: string | undefined;
+  for (const item of payload.items) {
+    if (!isRecord(item)) return undefined;
+    if (item.status === "active") {
+      if (
+        chosen !== undefined || typeof item.id !== "string" ||
+        item.id.length > 128 || !ACTIVE_ALLOWANCE_ID_PATTERN.test(item.id) ||
+        item.stoppedAt != null || item.settlement != null
+      ) return undefined;
+      if (item.windowSeconds != null || item.windowExpiresAt != null) {
+        if (typeof item.windowExpiresAt !== "string" || !(Date.parse(item.windowExpiresAt) > nowMs)) {
+          return undefined;
+        }
+      }
+      if (item.availableAmount !== undefined && (
+        typeof item.availableAmount !== "string" ||
+        !/^(0|[1-9][0-9]{0,25})(\.[0-9]{1,8})?$/u.test(item.availableAmount) ||
+        !/[1-9]/u.test(item.availableAmount)
+      )) return undefined;
+      chosen = item.id;
+    } else if (typeof item.status !== "string" || !["pending", "exhausted", "closing", "closed"].includes(item.status)) {
+      return undefined;
+    }
+  }
+  return chosen;
+}
+
 export async function mintTakoformV1Credentials(
   input: CredentialRecipeDriverContext,
 ): Promise<{
@@ -133,19 +170,12 @@ export async function mintTakoformV1Credentials(
             controller.signal,
           );
           if (res.kind === "http" && res.ok) {
-            const active = parseAllowances(res.json).find(
-              (item) =>
-                (item.status === undefined || item.status === "active") &&
-                typeof item.id === "string" &&
-                item.id.length > 0 &&
-                item.id.length <= 128 &&
-                ACTIVE_ALLOWANCE_ID_PATTERN.test(item.id),
-            );
-            if (active?.id) {
+            const active = singleActiveAllowance(res.json, input.now().getTime());
+            if (active) {
               const allowanceEnvName =
                 resolveRecipeEnvName(input, "allowance_id") ??
                 "TAKOFORM_ALLOWANCE_ID";
-              env[allowanceEnvName] = active.id;
+              env[allowanceEnvName] = active;
             }
           }
         }
@@ -231,6 +261,15 @@ export async function readTakoformV1Usage(
         controller.signal,
       ),
     ]);
+    const summaryOk = summaryRes.kind === "http" && summaryRes.ok;
+    const allowancesOk = allowancesRes.kind === "http" && allowancesRes.ok;
+    const parsedSummary = summaryOk ? parseBillingSummary(summaryRes.json) : undefined;
+    const resumeUrl = summaryRes.kind === "http" && summaryRes.ok && parsedSummary
+      ? safeTakoformResumeUrl(
+          summaryRes.headers.get("x-takoform-resume-url"),
+          { trustedOrigin: new URL(discovery.baseUrl).origin },
+        )
+      : undefined;
 
     if (summaryRes.kind === "network" && allowancesRes.kind === "network") {
       return {
@@ -249,6 +288,7 @@ export async function readTakoformV1Usage(
         status: "unavailable",
         asOf,
         ...(discovery.manageUrl ? { manageUrl: discovery.manageUrl } : {}),
+        ...(resumeUrl ? { resumeUrl } : {}),
         reason: "unauthorized",
       };
     }
@@ -265,8 +305,6 @@ export async function readTakoformV1Usage(
       };
     }
 
-    const summaryOk = summaryRes.kind === "http" && summaryRes.ok;
-    const allowancesOk = allowancesRes.kind === "http" && allowancesRes.ok;
     if (!summaryOk && !allowancesOk) {
       if (summaryUnsupported || allowancesUnsupported) {
         return {
@@ -283,8 +321,7 @@ export async function readTakoformV1Usage(
       };
     }
 
-    const parsedSummary = summaryOk ? parseBillingSummary(summaryRes.json) : undefined;
-    const parsedAllowances = allowancesOk ? parseAllowances(allowancesRes.json) : [];
+    const parsedAllowances = allowancesOk ? parseAllowances(allowancesRes.json) : undefined;
     const budgets = mergeBudgets(
       parsedSummary?.currencies ?? [],
       parsedAllowances,
@@ -297,15 +334,20 @@ export async function readTakoformV1Usage(
         status: "unsupported",
         asOf,
         ...(manageUrl ? { manageUrl } : {}),
+        ...(resumeUrl ? { resumeUrl } : {}),
       };
     }
 
-    const periodStart =
-      parsedSummary?.periodStart ??
-      budgets.find((budget) => budget.periodStart)?.periodStart;
-    const periodEnd =
-      parsedSummary?.periodEnd ??
-      budgets.find((budget) => budget.periodEnd)?.periodEnd;
+    const summaryAssets = new Set(parsedSummary?.currencies.map((item) => item.asset));
+    const summaryPeriodApplies = parsedSummary?.currencies.some((item) => item.spent !== undefined) &&
+      summaryAssets.size === parsedSummary.currencies.length &&
+      budgets.every((budget) => summaryAssets.has(budget.asset));
+    const periodStart = summaryPeriodApplies
+      ? parsedSummary?.periodStart
+      : budgets.length === 1 ? budgets[0]?.periodStart : undefined;
+    const periodEnd = summaryPeriodApplies
+      ? parsedSummary?.periodEnd
+      : budgets.length === 1 ? budgets[0]?.periodEnd : undefined;
 
     return {
       status: "available",
@@ -314,6 +356,7 @@ export async function readTakoformV1Usage(
       ...(periodEnd ? { periodEnd } : {}),
       budgets,
       ...(manageUrl ? { manageUrl } : {}),
+      ...(resumeUrl ? { resumeUrl } : {}),
     };
   } finally {
     clearTimeout(timer);
@@ -403,8 +446,9 @@ function parseBillingSummary(payload: unknown): {
     if (!isRecord(entry)) continue;
     const asset = normalizeAsset(readString(entry, "asset") ?? readString(entry, "currency"));
     if (!asset) continue;
+    const estimatedSpend = parseDecimal(entry.estimatedSpend);
     const spent =
-      parseDecimal(entry.estimatedSpend) ??
+      estimatedSpend ??
       parseDecimal(entry.chargedAmount) ??
       parseDecimal(entry.spent) ??
       parseDecimal(entry.used);
@@ -415,13 +459,13 @@ function parseBillingSummary(payload: unknown): {
       parseDecimal(entry.balance);
     const limit =
       parseDecimal(entry.maxAmount) ??
-      parseDecimal(entry.limit) ??
-      parseDecimal(entry.fundedAmount);
+      parseDecimal(entry.limit);
     const activeAllowances = parseNonNegativeInt(entry.activeAllowances);
     const label = boundedText(readString(entry, "label"), 80);
     currencies.push({
       asset,
       ...(spent !== undefined ? { spent } : {}),
+      ...(estimatedSpend !== undefined ? { spentIsEstimate: true } : {}),
       ...(remaining !== undefined ? { remaining } : {}),
       ...(limit !== undefined ? { limit } : {}),
       ...(activeAllowances !== undefined ? { activeAllowances } : {}),
@@ -438,7 +482,9 @@ function parseBillingSummary(payload: unknown): {
   };
 }
 
-function parseAllowances(payload: unknown): readonly AllowanceItem[] {
+function parseAllowances(payload: unknown): readonly AllowanceItem[] | undefined {
+  // A page is not a complete balance. The summary remains usable on its own.
+  if (isRecord(payload) && payload.nextCursor != null) return undefined;
   const list = Array.isArray(payload)
     ? payload
     : isRecord(payload) && Array.isArray(payload.items)
@@ -448,27 +494,23 @@ function parseAllowances(payload: unknown): readonly AllowanceItem[] {
         : [];
   const items: AllowanceItem[] = [];
   for (const entry of list) {
-    if (!isRecord(entry)) continue;
+    if (!isRecord(entry)) return undefined;
     const status = readString(entry, "status")?.toLowerCase();
-    if (status && status !== "active" && status !== "open") continue;
+    if (!status) return undefined;
+    if (status !== "active" && status !== "open") continue;
     const asset = normalizeAsset(readString(entry, "asset") ?? readString(entry, "currency"));
+    if (!asset) return undefined;
     const id = boundedText(readString(entry, "id") ?? readString(entry, "allowanceId"), 128);
     // Canonical Takoform v1 Settlement fields first, with fallbacks for alternate aliases.
     const maxAmount =
       parseDecimal(entry.maxAmount) ??
-      parseDecimal(entry.fundedAmount) ??
       parseDecimal(entry.limit);
-    const fundedAmount = parseDecimal(entry.fundedAmount);
     const remainingAmount =
       parseDecimal(entry.availableAmount) ??
       parseDecimal(entry.remainingAmount) ??
       parseDecimal(entry.remaining);
-    const spentAmount =
-      parseDecimal(entry.chargedAmount) ??
-      parseDecimal(entry.spentAmount) ??
-      parseDecimal(entry.spent) ??
-      parseDecimal(entry.usedAmount) ??
-      parseDecimal(entry.used);
+    const spentAmount = parseDecimal(entry.chargedAmount);
+    const heldAmount = parseDecimal(entry.heldAmount);
     const periodStart =
       parseIsoString(readString(entry, "windowStartedAt")) ??
       parseIsoString(readString(entry, "periodStart")) ??
@@ -484,9 +526,9 @@ function parseAllowances(payload: unknown): readonly AllowanceItem[] {
       ...(status ? { status } : {}),
       ...(asset ? { asset } : {}),
       ...(maxAmount !== undefined ? { maxAmount } : {}),
-      ...(fundedAmount !== undefined ? { fundedAmount } : {}),
       ...(remainingAmount !== undefined ? { remainingAmount } : {}),
       ...(spentAmount !== undefined ? { spentAmount } : {}),
+      ...(heldAmount !== undefined ? { heldAmount } : {}),
       ...(periodStart ? { periodStart } : {}),
       ...(periodEnd ? { periodEnd } : {}),
       ...(label ? { label } : {}),
@@ -497,19 +539,22 @@ function parseAllowances(payload: unknown): readonly AllowanceItem[] {
 
 function mergeBudgets(
   currencies: readonly SummaryCurrencyItem[],
-  allowances: readonly AllowanceItem[],
+  allowances: readonly AllowanceItem[] | undefined,
   activeAllowanceId: string | undefined,
 ): readonly ConnectionUsageBudget[] {
   const byAsset = new Map<string, SummaryCurrencyItem>();
+  const duplicateAssets = new Set<string>();
   for (const currency of currencies) {
-    if (!byAsset.has(currency.asset)) {
-      byAsset.set(currency.asset, currency);
-    }
+    if (byAsset.has(currency.asset)) duplicateAssets.add(currency.asset);
+    else byAsset.set(currency.asset, currency);
   }
+  for (const asset of duplicateAssets) byAsset.delete(asset);
 
   const allowancesByAsset = new Map<string, AllowanceItem[]>();
-  for (const allowance of allowances) {
-    const asset = allowance.asset ?? (currencies.length === 1 ? currencies[0]!.asset : "USD");
+  for (const allowance of allowances ?? []) {
+    // An assetless allowance cannot be attached to a currency safely.
+    if (!allowance.asset) continue;
+    const asset = allowance.asset;
     const group = allowancesByAsset.get(asset) ?? [];
     group.push(allowance);
     allowancesByAsset.set(asset, group);
@@ -524,33 +569,31 @@ function mergeBudgets(
   for (const asset of assetOrder) {
     const summary = byAsset.get(asset);
     const assetAllowances = allowancesByAsset.get(asset) ?? [];
-    const pinned = activeAllowanceId
-      ? assetAllowances.find((candidate) => candidate.id === activeAllowanceId)
+    const single = assetAllowances.length === 1 &&
+      (summary?.activeAllowances === undefined || summary.activeAllowances === 1) &&
+      (activeAllowanceId === undefined || assetAllowances[0]?.id === activeAllowanceId)
+      ? assetAllowances[0]
       : undefined;
-    const primary = pinned ?? (assetAllowances.length === 1 ? assetAllowances[0] : undefined);
 
-    const limit =
-      summary?.limit ??
-      primary?.maxAmount ??
-      primary?.fundedAmount ??
-      sumDecimals(assetAllowances.map((a) => a.maxAmount ?? a.fundedAmount));
-    const remaining =
-      summary?.remaining ??
-      primary?.remainingAmount ??
-      sumDecimals(assetAllowances.map((a) => a.remainingAmount));
-    const spent =
-      summary?.spent ??
-      primary?.spentAmount ??
-      sumDecimals(assetAllowances.map((a) => a.spentAmount));
+    // Summary spend is calendar-period usage, whereas allowance charges and
+    // holds are allowance-lifetime figures. Never substitute one for the other.
+    const spent = summary?.spent ?? single?.spentAmount;
+    const spentIsEstimate = summary?.spent !== undefined
+      ? summary.spentIsEstimate
+      : undefined;
+    const remaining = summary?.remaining ?? single?.remainingAmount;
+    const limit = summary?.limit ?? single?.maxAmount;
+    const held = single?.heldAmount;
     const activeAllowances =
       summary?.activeAllowances ??
       (assetAllowances.length > 0 ? assetAllowances.length : undefined);
-    const periodStart = primary?.periodStart ?? assetAllowances.find((a) => a.periodStart)?.periodStart;
-    const periodEnd = primary?.periodEnd ?? assetAllowances.find((a) => a.periodEnd)?.periodEnd;
-    const label = summary?.label ?? primary?.label;
+    const periodStart = single?.periodStart;
+    const periodEnd = single?.periodEnd;
+    const label = summary?.label ?? single?.label;
 
     if (
       spent === undefined &&
+      held === undefined &&
       remaining === undefined &&
       limit === undefined &&
       activeAllowances === undefined
@@ -561,6 +604,8 @@ function mergeBudgets(
     result.push({
       asset,
       ...(spent !== undefined ? { spent } : {}),
+      ...(spentIsEstimate ? { spentIsEstimate: true } : {}),
+      ...(held !== undefined ? { held } : {}),
       ...(remaining !== undefined ? { remaining } : {}),
       ...(limit !== undefined ? { limit } : {}),
       ...(activeAllowances !== undefined ? { activeAllowances } : {}),
@@ -575,7 +620,13 @@ function mergeBudgets(
 }
 
 type SafeJsonGetResult =
-  | { readonly kind: "http"; readonly ok: boolean; readonly status: number; readonly json: unknown }
+  | {
+      readonly kind: "http";
+      readonly ok: boolean;
+      readonly status: number;
+      readonly json: unknown;
+      readonly headers: Headers;
+    }
   | { readonly kind: "network" };
 
 async function safeJsonGet(
@@ -603,7 +654,13 @@ async function safeJsonGet(
   }
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
   if (text === undefined) {
-    return { kind: "http", ok: false, status: response.status, json: undefined };
+    return {
+      kind: "http",
+      ok: false,
+      status: response.status,
+      json: undefined,
+      headers: response.headers,
+    };
   }
   let json: unknown;
   if (text.trim().length > 0) {
@@ -618,6 +675,7 @@ async function safeJsonGet(
     ok: response.ok,
     status: response.status,
     json,
+    headers: response.headers,
   };
 }
 
@@ -709,12 +767,19 @@ function normalizeAsset(raw: string | undefined): string | undefined {
 }
 
 function finiteNumberToDecimal(value: number): string | undefined {
-  if (!Number.isFinite(value)) return undefined;
+  if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) return undefined;
   if (Object.is(value, -0)) return "0";
   const raw = String(value);
   if (!/[eE]/u.test(raw)) return raw;
-  const fixed = value.toFixed(12).replace(/\.?0+$/u, "");
-  return fixed === "-0" ? "0" : fixed;
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/u.exec(raw);
+  if (!match) return undefined;
+  const [, sign, whole, fraction = "", exponentText] = match;
+  const point = whole!.length + Number(exponentText);
+  const digits = whole + fraction;
+  if (!Number.isInteger(point) || Math.abs(point) > 40) return undefined;
+  if (point <= 0) return `${sign}0.${"0".repeat(-point)}${digits}`;
+  if (point >= digits.length) return `${sign}${digits}${"0".repeat(point - digits.length)}`;
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
 function parseDecimal(value: unknown): string | undefined {
@@ -727,49 +792,6 @@ function parseDecimal(value: unknown): string | undefined {
     return DECIMAL_AMOUNT_PATTERN.test(trimmed) ? trimmed : undefined;
   }
   return undefined;
-}
-
-function sumDecimals(values: readonly (string | undefined)[]): string | undefined {
-  const present = values.filter((v): v is string => v !== undefined);
-  if (present.length === 0) return undefined;
-  if (present.length === 1) return present[0];
-  let scale = 0;
-  for (const item of present) {
-    const dot = item.indexOf(".");
-    if (dot >= 0) {
-      scale = Math.max(scale, Math.min(8, item.length - dot - 1));
-    }
-  }
-  const factor = 10n ** BigInt(scale);
-  let total = 0n;
-  for (const item of present) {
-    const scaled = parseScaledDecimal(item, scale);
-    if (scaled === undefined) return undefined;
-    total += scaled;
-  }
-  return formatScaledDecimal(total, scale, factor);
-}
-
-function parseScaledDecimal(raw: string, scale: number): bigint | undefined {
-  const negative = raw.startsWith("-");
-  const unsigned = negative ? raw.slice(1) : raw;
-  const [wholePart = "0", fracPart = ""] = unsigned.split(".");
-  if (!/^\d+$/u.test(wholePart) || (fracPart && !/^\d+$/u.test(fracPart))) {
-    return undefined;
-  }
-  const paddedFrac = fracPart.slice(0, scale).padEnd(scale, "0");
-  const magnitude = BigInt(wholePart + paddedFrac);
-  return negative ? -magnitude : magnitude;
-}
-
-function formatScaledDecimal(value: bigint, scale: number, factor: bigint): string {
-  if (scale === 0) return value.toString();
-  const negative = value < 0n;
-  const abs = negative ? -value : value;
-  const whole = abs / factor;
-  const frac = (abs % factor).toString().padStart(scale, "0").replace(/0+$/u, "");
-  const body = frac.length > 0 ? `${whole.toString()}.${frac}` : whole.toString();
-  return negative ? `-${body}` : body;
 }
 
 function parseNonNegativeInt(value: unknown): number | undefined {

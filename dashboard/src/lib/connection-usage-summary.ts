@@ -1,12 +1,8 @@
 /**
- * Pure one-line usage headline helpers for collapsed Connection rows.
- * Kept separate from `ConnectionUsageBlock.tsx` so cold `/connections` renders
- * inline summary pills without eagerly downloading the full usage readout UI.
+ * Pure formatting and classification helpers for expanded connection usage.
+ * Keep provider-reported balances precise; do not derive them from a cap.
  */
-import type {
-  ConnectionUsageBudget,
-  ConnectionUsageSummary,
-} from "./control-api-connections.ts";
+import type { ConnectionUsageBudget } from "./control-api-connections.ts";
 import { formatBillingNumber, formatUsageAmount } from "./billing-format.ts";
 import { t } from "../i18n/index.ts";
 
@@ -23,7 +19,7 @@ export function budgetHeadline(budget: ConnectionUsageBudget): string {
     });
   }
   if (budget.spent !== undefined) {
-    return t("conn.usage.spent", {
+    return t(budget.spentIsEstimate === true ? "conn.usage.monthlyEstimatedSpend" : "conn.usage.spent", {
       amount: formatUsageAmount(budget.spent, budget.asset),
     });
   }
@@ -36,19 +32,7 @@ export function budgetHeadline(budget: ConnectionUsageBudget): string {
   return t("conn.usage.noValues");
 }
 
-/** Concise one-line headline suitable for a collapsed connection summary row. */
-export function connectionUsageInlineSummary(
-  usage: ConnectionUsageSummary | undefined,
-): string | undefined {
-  if (!usage || usage.status !== "available") return undefined;
-  const budget = usage.budgets?.[0];
-  if (budget && (budget.remaining !== undefined || budget.spent !== undefined)) {
-    return budgetHeadline(budget);
-  }
-  const quota = usage.quotas?.[0];
-  if (quota) {
-    const unit = quota.unit ? ` ${quota.unit}` : "";
-    return `${formatBillingNumber(quota.used)} / ${formatBillingNumber(quota.limit)}${unit}`;
-  }
-  return undefined;
+/** Allowances reported by a connection can cover only a subset of an account's charges. */
+export function isConnectionAllowance(budget: ConnectionUsageBudget): boolean {
+  return budget.activeAllowances !== undefined || budget.held !== undefined;
 }

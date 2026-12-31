@@ -32,6 +32,8 @@ import type { CapsuleAppLink } from "takosumi-contract";
 import { ControlApiError } from "../../../../../dashboard/src/lib/control-api-error.ts";
 import {
   buildReAdoptionInputs,
+  buildReAdoptionModuleSecrets,
+  prepareSecretRevisionInputs,
   initialReAdoptionDrafts,
   reAdoptionRevisionFromError,
 } from "../../../../../dashboard/src/lib/re-adoption-inputs.ts";
@@ -103,7 +105,33 @@ describe("Wave 12A.1: AppManagePage + AppManageWorkspace + AppDangerSection Conf
     expect(danger).toContain("otherDangerBusy(confirmBusy())");
     expect(danger).toContain("busy={scheduleBusy()}");
     expect(danger).toContain("otherDangerBusy(scheduleBusy())");
+    expect(danger).toContain("busy={forceRemoveBusy()}");
+    expect(danger).toContain("otherDangerBusy(forceRemoveBusy())");
     expect(danger).not.toContain("disabled={ctrl.uninstallBusy() ||");
+  });
+
+  test("cloud-detached management removal stays available at the danger entry and remains guarded", () => {
+    const actions = read("views/app/app-uninstall-actions.ts");
+    const flow = read("views/app/AppUninstallFlow.tsx");
+    expect(danger).toContain('when={view().applied && ctrl.onForceRemove}');
+    expect(danger).toContain('data-testid="app-detach-from-takosumi"');
+    expect(danger).toContain("disabled={detachBlocked()}");
+    expect(danger).toContain("ctrl.hasActiveReview()");
+    expect(danger).toContain("ctrl.hasUninstallRecovery()");
+    expect(danger).not.toContain('data-testid="app-force-remove-options"');
+    expect(flow).not.toContain('t("app.uninstall.forceRemoveCta")');
+    const detach = actions.slice(
+      actions.indexOf("export async function executeForceRemoveCapsule("),
+      actions.indexOf("export async function executeConfirmAndUninstall("),
+    );
+    expect(detach).toContain("!ctx.isOwner()");
+    expect(detach).toContain("appRemovalStateIssue(shown)");
+    expect(detach).toContain("ctx.uninstallRecovery()");
+    expect(detach).toContain("ctx.confirm({");
+    expect(detach).toContain("await forceRemoveCapsule(inst.id");
+    expect(detach).toContain("ctx.leaveDetachedApp()");
+    expect(detach).not.toContain("ctx.leaveRemovedApp()");
+    expect(detach).not.toContain("readRemovalOffer(");
   });
 });
 
@@ -124,7 +152,8 @@ describe("Wave 12A.2: AppManageWorkspace dismissPlan guards, reviewDrift isCurre
     expect(workspace).toContain("setDismissBusy(false);");
 
     const driftSlice = between(workspace, "  const reviewDrift = () =>", "\n  const fixConnection =");
-    expect(driftSlice).toContain("async (isCurrent) => extractRunId(await planCapsule(capsuleId(), { isCurrent }))");
+    expect(driftSlice).toContain('async (isCurrent) => await reviewExecution("plan", capsuleId(), isCurrent');
+    expect(driftSlice).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
     expect(driftSlice).toContain('{ target: "review_drift" }');
   });
 
@@ -350,7 +379,14 @@ describe("Wave 12A.5: AppAttentionSection excludes own busy state from disabled 
   test("every busy action button excludes its own active busy state from disabled", () => {
     expect(attention).toContain('busy={props.startingAction === "continue_install"}\n            disabled={props.busy && props.startingAction !== "continue_install"}');
     expect(attention).toContain("busy={props.screenRetryBusy}\n            onClick={() => props.actions.retryScreen(problem)}");
-    expect(attention).toContain('busy={props.startingAction === "retry"}\n            disabled={props.busy && props.startingAction !== "retry"}');
+    expect(attention).toContain('const busy = () => props.startingAction === "retry";');
+    expect(attention).toContain("const disabled = () => props.busy && !busy();");
+    // Both the plain and quoted actions retain focus while starting their own retry.
+    for (const call of ["retry(problem)", "retry(problem, offer())"]) {
+      expect(attention.replace(/\s+/gu, " ")).toContain(
+        `busy={busy()} disabled={disabled()} onClick={() => props.actions.${call}}`,
+      );
+    }
     expect(attention).toContain('busy={props.startingAction === "review_drift"}\n            disabled={props.busy && props.startingAction !== "review_drift"}');
     expect(attention).toContain("busy={props.dismissBusy}\n            disabled={props.busy && !props.dismissBusy}");
     expect(attention).toContain("busy={discardDraftBusy()}\n            disabled={props.busy && !discardDraftBusy()}");
@@ -371,26 +407,34 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
   const reAdoption = read("views/app/AppReAdoptionInputs.tsx");
 
   test("AppVersionSection keeps autoUpdate focusable while saving, wires busy on Check/Rollback/Pin, and keeps Retry mounted", () => {
-    expect(workspace).toContain('onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}');
+    const reviewBindings = workspace.replace(/\s+/gu, " ");
+    for (const target of ["re_adoption", "module-secret-rotation"]) {
+      expect(reviewBindings).toContain(
+        `onReview={(create, privateInput) => startReview("version", "update", create, { restartable: false, target: "${target}", ...(privateInput ? { privateInput: true } : {}), })}`,
+      );
+    }
     expect(version).toContain('props.startingTarget === "pin"');
     expect(version).toContain('props.startingTarget === "update" && requestedAction() === "pin"');
     expect(version).toContain('props.starting && props.startingTarget === "update" && requestedAction() !== "pin"');
     expect(version).not.toContain('!props.startingTarget?.startsWith("rollback:")');
-    expect(version).toContain("disabled={props.autoUpdateReadUnconfirmed}");
-    expect(version).toContain('aria-disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed ? "true" : undefined}');
+    expect(version).toContain("disabled={autoUpdateBlocked()}");
+    expect(version).toContain("if (props.autoUpdateBusy || autoUpdateBlocked())");
+    expect(version).toContain('aria-disabled={props.autoUpdateBusy || autoUpdateBlocked() ? "true" : undefined}');
     expect(version).toContain('aria-busy={props.autoUpdateBusy ? "true" : undefined}');
     expect(version).toContain('data-testid="app-auto-update-saving"');
     expect(version).toContain('role="status"');
     expect(version).toContain("busy={props.autoUpdateBusy}\n            onClick={props.onCheckAutoUpdate}");
     expect(version).toContain("busy={rollbackBusy(version.id)}\n                          disabled={props.reviewBusy && !rollbackBusy(version.id)}");
-    expect(version).toContain("busy={pinBusy()}\n            disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}");
+    expect(version.replace(/\s+/gu, " ")).toContain(
+      "busy={pinBusy()} disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}",
+    );
     expect(version).toContain("when={!props.stateVersionsLoading || props.stateVersions.length > 0 || props.stateVersionsFailed}");
     expect(version).toContain("busy={props.stateVersionsLoading}");
   });
 
   test("AppReAdoptionInputs records per-field validation errors, clears them in edit(), and wires Read/Submit busy", async () => {
     const solid = await loadSolid();
-    const formSource = between(reAdoption, "  const [context, setContext]", "\n  return (");
+    const formSource = between(reAdoption, "  const [context, setContext]", "\n  const renderVariable =");
 
     let submittingDuringReview: boolean | undefined;
     const harness = solid.createRoot((dispose) => {
@@ -414,6 +458,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
         "friendlyError",
         "t",
         "buildReAdoptionInputs",
+        "buildReAdoptionModuleSecrets",
+        "prepareSecretRevisionInputs",
+        "randomUuid",
         "initialReAdoptionDrafts",
         "createReAdoptionPlanSubmission",
         "ControlApiError",
@@ -429,6 +476,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
         (cause: unknown) => ({ message: cause instanceof Error ? cause.message : "err" }),
         (key: string) => key,
         buildReAdoptionInputs,
+        buildReAdoptionModuleSecrets,
+        prepareSecretRevisionInputs,
+        () => crypto.randomUUID(),
         initialReAdoptionDrafts,
         createReAdoptionPlanSubmission,
         ControlApiError,
@@ -472,7 +522,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
     expect(reAdoption).toContain('invalid={isInvalid() && draft()?.mode !== "set"}');
     expect(reAdoption).toContain("invalid={isInvalid()}");
     expect(reAdoption).toContain(
-      "busy={submitting()}\n            disabled={(props.busy && !submitting()) || reading() || Boolean(current().blockedReason) || Boolean(completedPlanId())}",
+      "busy={submitting()}\n            disabled={(props.busy && !submitting()) || reading() || Boolean(current().blockedReason) || Boolean(completedPlanId()) ||" +
+        '\n              (props.target === "current" && current().moduleSecretInputRequired !== true && !replaceModuleSecrets()) ||' +
+        '\n              (props.target === "current" && !(current().moduleSecretInputs?.length))}',
     );
   });
 });

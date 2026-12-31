@@ -11,6 +11,8 @@ import { REFERENCE_CREDENTIAL_RECIPE_COMPOSITION } from "../../../../providers/r
 import type { PlanRun, ProviderConnection } from "@takosumi/internal/deploy-control-api";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import { PartitionedSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
+import { RunCredentialBroker } from "../../../../core/domains/deploy-control/run_credential_broker.ts";
+import { redactionValuesFromRequest } from "../../../../runner/lib/credentials.ts";
 import { seedCapsuleModel } from "../../../helpers/deploy-control/model_fixture.ts";
 import type { AppAccessResolver } from "../../../../contract/app-access.ts";
 import { InMemoryAppMintLeaseStore, type AppMintLeaseStore } from
@@ -1812,7 +1814,40 @@ test("mintForCapsuleProviderBindings bundle never serializes its values", async 
   expect(`${bundle}`).not.toContain("cf-secret-token");
 });
 
+test("an undeclared driver field cannot become a dispatch grant", async () => {
+  const key = credentialRecipeDriverKey({ id: "generic-env", authMode: "env" });
+  const drivers = REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.credentialRecipeDrivers;
+  const base = drivers[key]!;
+  let extra = false;
+  const { store, vault } = makeVault({
+    credentialDrivers: {
+      ...drivers,
+      [key]: {
+        ...base,
+        async mint(context) {
+          const issued = await base.mint!(context);
+          return extra
+            ? { ...issued, env: { ...issued.env, UNDECLARED_SETTING: "fixture" } }
+            : issued;
+        },
+      },
+    },
+  });
+  const connection = await markVerified(store, await vault.register({
+    workspaceId: "space_1", provider: "registry.opentofu.org/example/service",
+    authMethod: "static_secret", credentialRecipe: declaredEnvRecipe(),
+    values: { SERVICE_TOKEN: "fixture-token" },
+  }, undefined, null));
+  const entries = [{ provider: connection.provider, connectionId: connection.id }];
+  const issued = await vault.mintForCapsuleProviderBindings("space_1", entries);
+  expect(issued.updatedConnectionEnvNames.get(connection.id)).toEqual(["SERVICE_TOKEN"]);
+  extra = true;
+  await expect(vault.mintForCapsuleProviderBindings("space_1", entries))
+    .rejects.toThrow("credential driver failed");
+});
+
 test("mintForCapsuleProviderBindings permits takoform-v1 dynamic TAKOFORM_ALLOWANCE_ID", async () => {
+  let settlement = true;
   const { store, vault } = makeVault({
     fetch: (async (url: string | URL | Request) => {
       const target = String(url);
@@ -1820,7 +1855,7 @@ test("mintForCapsuleProviderBindings permits takoform-v1 dynamic TAKOFORM_ALLOWA
         return Response.json({
           api: "takoform.com/v1",
           baseUrl: "https://api.example.com/takoform/v1",
-          settlement: { publicOfferings: false },
+          ...(settlement ? { settlement: { publicOfferings: false } } : {}),
         });
       }
       if (target === "https://api.example.com/takoform/v1/allowances?status=active") {
@@ -1849,7 +1884,7 @@ test("mintForCapsuleProviderBindings permits takoform-v1 dynamic TAKOFORM_ALLOWA
     undefined,
     "fixture-owner",
   );
-  await markVerified(store, created);
+  const verified = await markVerified(store, created);
   const bundle = await vault.mintForCapsuleProviderBindings("space_1", [
     {
       provider: "registry.opentofu.org/takos-inc/edge",
@@ -1862,4 +1897,46 @@ test("mintForCapsuleProviderBindings permits takoform-v1 dynamic TAKOFORM_ALLOWA
     TAKOFORM_TOKEN: "tok_synthetic_vault",
     TAKOFORM_ALLOWANCE_ID: "alw_vault_01",
   });
+
+  // Run the same preflight used by POST /runs, with the actual Broker output.
+  const { capsule } = await seedCapsuleModel(store, { workspaceId: "space_1" });
+  let nextId = 0;
+  const broker = new RunCredentialBroker({
+    store,
+    vault,
+    now: () => Date.parse(verified.createdAt),
+    newId: (prefix) => `${prefix}_allowance_${++nextId}`,
+    resolveRunProviderBindings: async () => [{
+      provider: verified.provider,
+      connection: verified,
+      materialization: verified.materialization,
+    }],
+    policyForPlanRun: async () => undefined,
+  });
+  const plan: PlanRun = {
+    id: "plan_allowance", workspaceId: "space_1", capsuleId: capsule.id,
+    capsuleContext: { workspaceId: capsule.workspaceId, capsuleId: capsule.id, environment: capsule.environment },
+    executionInputsDigest: "sha256:fixture-inputs", createdBy: "fixture-owner",
+    source: { kind: "git", url: HTTPS_REPO_URL, ref: "main" }, sourceDigest: "sha256:source",
+    operation: "plan", runnerProfileId: "runner", variablesDigest: "sha256:variables",
+    requiredProviders: [verified.provider], status: "running",
+    policy: { status: "passed", reasons: [], checkedAt: 1 },
+    policyDecisionDigest: "sha256:policy", auditEvents: [], createdAt: 1, updatedAt: 1,
+  };
+  for (const phase of ["plan", "apply", "destroy"] as const) {
+    const runId = `${phase}_allowance`;
+    const credentials = await broker.mintRunCredentials(plan, phase, runId);
+    expect(redactionValuesFromRequest({ action: phase, credentials })).toContain("alw_vault_01");
+    expect(credentials?.manifest.bindings[0]?.envNames).toEqual(Object.keys(bundle.env).sort());
+    expect(JSON.stringify(await store.listCredentialMintEventsForRun(runId))).not.toContain("alw_vault_01");
+  }
+  settlement = false;
+  const next = await broker.mintRunCredentials(plan, "plan", "plan_without_allowance");
+  const storedNames = ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"];
+  expect((await store.getConnection(created.id))?.envNames).toEqual(storedNames);
+  expect(next?.manifest.bindings[0]?.envNames).toEqual(storedNames);
+  expect(next?.env).not.toHaveProperty("TAKOFORM_ALLOWANCE_ID");
+  expect(() => redactionValuesFromRequest({
+    credentials: { ...next, env: bundle.env },
+  })).toThrow("not declared by the run recipe");
 });

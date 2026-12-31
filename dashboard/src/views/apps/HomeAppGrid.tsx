@@ -29,6 +29,9 @@ export default function HomeAppGrid(props: {
   });
   const positions = createMemo(() => new Map(props.apps.map((app, index) => [app.id, index])));
   const rendered = createMemo(() => {
+    // A small library replaces the six skeleton rows in place, even at
+    // large text sizes. Visibility still controls any screen lookups.
+    if (count() <= 6) return props.apps;
     const shown = visible();
     const id = focusedId() ?? props.restoreId;
     const focusedIndex = id === undefined ? undefined : positions().get(id);
@@ -39,10 +42,11 @@ export default function HomeAppGrid(props: {
   });
   // CSS handles the first frame. A guessed single column makes a long list
   // temporarily taller than the actual grid and corrupts Back scroll offsets.
-  const position = (index: number): JSX.CSSProperties => !viewport().columns ? {} : ({
-    "grid-row": Math.floor(index / viewport().columns) + 1,
-    "grid-column": index % viewport().columns + 1,
-  });
+  const position = (index: number): JSX.CSSProperties => {
+    const { columns } = viewport();
+    if (!columns) return {};
+    return { "grid-row": Math.floor(index / columns) + 1, "grid-column": index % columns + 1 };
+  };
   const layout = (): JSX.CSSProperties => {
     const { columns } = viewport();
     if (!columns) return {};
@@ -88,8 +92,9 @@ export default function HomeAppGrid(props: {
     const { columns, pitch } = cachedMetrics;
     const top = grid.getBoundingClientRect().top;
     const firstRow = Math.max(0, Math.floor(-top / pitch) - 2);
-    const lastRow = Math.max(firstRow + 1, Math.ceil((innerHeight - top) / pitch) + 2);
-    const start = Math.min(firstRow * columns, Math.max(0, Math.floor((count() - 1) / columns) * columns));
+    const lastRow = Math.max(firstRow + 1, Math.floor((innerHeight - top) / pitch) + 3);
+    const lastStart = Math.max(0, Math.floor((count() - 1) / columns) * columns);
+    const start = Math.min(firstRow * columns, lastStart);
     // Cache viewport capacity, not the number of items already present.
     // A new app can fill a spare cell before the next measurement, even
     // when replacing a pending tile leaves the grid height unchanged.
@@ -134,7 +139,7 @@ export default function HomeAppGrid(props: {
       cancelAnimationFrame(frame);
     });
   });
-  createEffect(() => { count(); schedule(); });
+  createEffect(() => { count(); scheduleLayout(); });
   createEffect(() => { const apps = visible(); untrack(() => props.onVisible(apps)); });
   return <ul ref={grid} class="av-launcher av-home-grid" aria-labelledby={props.labelId}
     style={layout()} onFocusIn={focusChanged} onFocusOut={() => queueMicrotask(focusChanged)}>
@@ -143,14 +148,13 @@ export default function HomeAppGrid(props: {
         {(_, index) => props.renderInstallation(() => props.installations[index()]!, () => position(index()))}
       </For>
     </Show>
-    {/* A search response replaces the preview objects. Keep the focused
-        tile by ID, but read its current role, actions and launch targets. */}
-    <For each={rendered().map(app => app.id)}>
-      {(id) => (
-        <Show when={props.apps[positions().get(id) ?? -1]}>
-          {(app) => props.render(app, () => position(leading() + (positions().get(id) ?? 0)))}
-        </Show>
-      )}
+    {/* Keep visual, keyboard and reading order aligned as screens resolve. */}
+    <For each={rendered().map((app) => app.id)}>
+      {(key) => {
+        return <Show when={props.apps[positions().get(key) ?? -1]}>
+          {(app) => props.render(app, () => position(leading() + (positions().get(key) ?? 0)))}
+        </Show>;
+      }}
     </For>
   </ul>;
 }

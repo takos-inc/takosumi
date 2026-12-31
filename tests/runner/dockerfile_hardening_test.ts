@@ -17,11 +17,12 @@ test("reference runner executes provider and module code as the unprivileged Bun
   );
   for (const path of [
     "/tmp/takosumi-runs",
-    "/tmp/takosumi-provider-cache",
     "/tmp/takosumi-source-build-cache",
   ]) {
     expect(text).toContain(path);
   }
+  expect(text).not.toContain("/tmp/takosumi-provider-cache");
+  expect(text).not.toContain("TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR=");
   expect(text).toContain("chmod -R a+rX ./contract ./core ./lib ./runner");
 });
 

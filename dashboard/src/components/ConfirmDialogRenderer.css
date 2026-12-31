@@ -15,6 +15,18 @@
   background: rgba(0, 0, 0, 0.6);
   backdrop-filter: blur(2px);
 }
+.tg-confirm-details {
+  width: 100%;
+  font-size: .875rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--tg-fg);
+}
+.tg-confirm-details summary {
+  cursor: pointer;
+  padding-block: .375rem;
+}
+.tg-confirm-details p { margin: .25rem 0; text-align: start; }
 .tg-confirm-card {
   width: 100%;
   max-width: 26rem;

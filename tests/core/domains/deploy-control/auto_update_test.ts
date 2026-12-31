@@ -45,6 +45,9 @@ import { stableJsonDigest } from "../../../../core/adapters/source/digest.ts";
 import { ActivityService } from "../../../../core/domains/activity/mod.ts";
 import { InMemoryAppOwnershipStore } from "../../../../core/domains/app-ownership/store.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
+import { createSignInIssuerUpdateHold } from "../../../../deploy/platform/sign_in_issuer_update_hold.ts";
+import type { CapsuleUpdateHold } from "../../../../core/domains/deploy-control/capsule_update_hold.ts";
+import type { InstallConfig } from "../../../../contract/install-configs.ts";
 import type { PlanResourceChange } from "@takosumi/internal/deploy-control-api";
 import {
   FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE,
@@ -225,6 +228,10 @@ async function buildActiveCapsule(options: {
   readonly autoUpdate: boolean;
   readonly store?: OpenTofuControlStore;
   readonly ownedApp?: boolean;
+  readonly capsuleUpdateHold?: CapsuleUpdateHold;
+  readonly sourceUrl?: string;
+  readonly installConfig?: Partial<InstallConfig>;
+  readonly installedCommit?: string;
 }) {
   const store = options.store ?? new InMemoryOpenTofuControlStore();
   const seeded = await seedCapsuleModel(store, {
@@ -234,7 +241,13 @@ async function buildActiveCapsule(options: {
     snapshotId: "snap_a",
     installConfigId: "cfg_a",
     name: "app",
+    ...(options.sourceUrl ? { sourceUrl: options.sourceUrl } : {}),
+    ...(options.installConfig ? { installConfig: options.installConfig } : {}),
   });
+  if (options.installedCommit) {
+    const snapshot = (await store.getSourceSnapshot("snap_a"))!;
+    await store.putSourceSnapshot({ ...snapshot, resolvedCommit: options.installedCommit });
+  }
   if (options.ownedApp) {
     if (!(store instanceof InMemoryOpenTofuControlStore)) throw new Error("owned app fixture requires memory store");
     expect(await new InMemoryAppOwnershipStore(store).initializeOwnershipIfMissing({
@@ -289,6 +302,7 @@ output "launch_url" {
     newId,
     executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
     activity: new ActivityService({ store }),
+    ...(options.capsuleUpdateHold ? { capsuleUpdateHold: options.capsuleUpdateHold } : {}),
   });
   // First apply: plan + manual apply → active at generation 1.
   const first = await controller.createCapsulePlan("cap_auto0001",
@@ -783,6 +797,20 @@ test("a destructive update stops at waiting_approval and is never auto-applied",
     [autoPlan?.id, autoPlan?.id, { capsuleId: "cap_auto0001", operation: autoPlan?.operation }],
   ]);
 });
+
+for (const flag of [{ moved: true }, { unverified: true }] as const) {
+  test(`an automatic update stops before applying a ${Object.keys(flag)[0]} resource`, async () => {
+    const { store, controller, runner, initialApplyCalls } = await buildActiveCapsule({ autoUpdate: true });
+    runner.planResourceChanges = [{
+      address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["create"], ...flag,
+    }];
+    await syncNewCommit(controller);
+    const plan = (await planRunsOf(controller, store)).find((row) => row.autoApplyRequested === true);
+    expect(plan?.planResourceChanges?.[0]).toMatchObject(flag);
+    expect(plan?.appliedApplyRunId).toBeUndefined();
+    expect(runner.applyCalls).toBe(initialApplyCalls);
+  });
+}
 
 test("a no-op import requires approval and is never auto-applied", async () => {
   const { store, controller, runner, initialApplyCalls } = await buildActiveCapsule({
@@ -1364,3 +1392,81 @@ for (const mode of ["retry after an unknown lane read", "retry a previously star
     expect(runner.applyCalls).toBe(initialApplyCalls + (mode === "retry after an unknown lane read" ? 1 : 0));
   });
 }
+
+const YURUCOMMU_V255 = "8513ad78a68121133497050c492db1e0f8457985";
+const YURUCOMMU_V256 = "2f82d1cc218198ecba5c205c24d8997d8bc3ed59";
+
+function yurucommu(options: { readonly installedCommit: string; readonly password?: boolean;
+  readonly autoUpdate?: boolean; readonly hold?: CapsuleUpdateHold }) {
+  return buildActiveCapsule({
+    autoUpdate: options.autoUpdate === true,
+    sourceUrl: "https://github.com/takos-inc/yurucommu",
+    installedCommit: options.installedCommit,
+    installConfig: options.password ? {} : {
+      installExperience: { projections: [{ kind: "oidc_client", callbackPath: "/api/auth/callback/takos",
+        variables: { issuerUrl: "takosumi_accounts_issuer_url" } }] } as InstallConfig["installExperience"],
+    },
+    capsuleUpdateHold: options.hold ?? createSignInIssuerUpdateHold({}),
+  });
+}
+
+test("an update that could lock out Takosumi accounts never reaches the app, however often it is tried", async () => {
+  const built = await yurucommu({ installedCommit: YURUCOMMU_V255, autoUpdate: true });
+  const { store, controller, runner, initialPlanCalls, initialApplyCalls } = built;
+  // Installing the old version itself was not held. A new commit arrives and
+  // the automatic update, then two manual ones, ask for it.
+  runner.sourceSyncResult = { ...runner.sourceSyncResult, resolvedCommit: YURUCOMMU_V256 };
+  await syncNewCommit(controller);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(controller.createCapsulePlan("cap_auto0001")).rejects.toMatchObject({
+      code: "failed_precondition", details: { reason: "capsule_update_held" },
+    });
+  }
+  expect(await controller.isCapsuleUpdateHeld("cap_auto0001", YURUCOMMU_V256)).toBe(true);
+  expect(runner.planCalls).toBe(initialPlanCalls);
+  expect(runner.applyCalls).toBe(initialApplyCalls);
+  expect((await planRunsOf(controller, store)).length).toBe(1);
+  const capsule = await store.getCapsule("cap_auto0001");
+  expect(capsule?.currentStateGeneration).toBe(1);
+  expect((await controller.getCapsuleAdoptedSourceRevision("cap_auto0001"))?.resolvedCommit).toBe(YURUCOMMU_V255);
+  // The version it runs can still be planned, for example to change a setting.
+  const { planRun } = await controller.createCapsulePlan("cap_auto0001", {}, { sourceSnapshotId: "snap_a" });
+  expect(planRun.status).toBe("succeeded");
+  // Removing the app stays possible.
+  expect((await controller.createCapsuleDestroyPlan("cap_auto0001")).planRun.operation).toBe("destroy");
+});
+
+test("a Plan reviewed before the hold cannot be applied", async () => {
+  let hold = false;
+  const policy = createSignInIssuerUpdateHold({});
+  const { store, controller, runner, initialApplyCalls } = await yurucommu({
+    installedCommit: YURUCOMMU_V255, hold: async (change) => hold && await policy(change),
+  });
+  runner.sourceSyncResult = { ...runner.sourceSyncResult, resolvedCommit: YURUCOMMU_V256 };
+  await syncNewCommit(controller);
+  const { planRun } = await controller.createCapsulePlan("cap_auto0001");
+  expect(planRun.status).toBe("succeeded");
+  hold = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(controller.createApplyRun({
+      planRunId: planRun.id, expected: applyExpectedGuardFromPlanRun(planRun),
+    })).rejects.toMatchObject({ details: { reason: "capsule_update_held" } });
+  }
+  expect(runner.applyCalls).toBe(initialApplyCalls);
+  expect((await store.getCapsule("cap_auto0001"))?.currentStateGeneration).toBe(1);
+});
+
+test.each([
+  ["an app first installed with the binding", { installedCommit: YURUCOMMU_V256 }],
+  ["an app that signs in with a password", { installedCommit: YURUCOMMU_V255, password: true }],
+] as const)("%s updates as before, and can go back", async (_name, options) => {
+  const { store, controller, runner } = await yurucommu(options);
+  const first = (await store.getCapsule("cap_auto0001"))!.currentStateVersionId!;
+  runner.sourceSyncResult = { ...runner.sourceSyncResult, resolvedCommit: "d".repeat(40) };
+  await syncNewCommit(controller);
+  const { planRun } = await controller.createCapsulePlan("cap_auto0001");
+  await controller.createApplyRun({ planRunId: planRun.id, expected: applyExpectedGuardFromPlanRun(planRun) });
+  expect((await store.getCapsule("cap_auto0001"))?.currentStateGeneration).toBe(2);
+  const back = await controller.createStateVersionRollbackPlan(first);
+  expect(back.planRun.status).toBe("succeeded");
+});

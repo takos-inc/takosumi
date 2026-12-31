@@ -1,7 +1,8 @@
-import type {
-  CapsuleCompatibilityReport,
-  CapsuleRootModuleOutputDeclaration,
-  CapsuleRootModuleVariableDeclaration,
+import {
+  type CapsuleCompatibilityReport,
+  type CapsuleRootModuleOutputDeclaration,
+  type CapsuleRootModuleVariableDeclaration,
+  rootVariableRequiresProtection,
 } from "takosumi-contract/capsules";
 import type {
   CapsuleInterfaceBindingProposal,
@@ -165,6 +166,8 @@ export interface CompiledRepositoryInstallUx {
   readonly installContextVariableMapping?: InstallContextVariableMapping;
   /** User-owned names accepted from the reviewed request. */
   readonly userVariableNames: readonly string[];
+  /** Exact value-free names admitted for private host Run materialization. */
+  readonly moduleSecretNames?: readonly string[];
   /** Normalized Capsule-owned Interface proposals for later InstallConfig merge. */
   readonly interfaceBlueprints: readonly CapsuleInterfaceBlueprint[];
   /** Host Interface access requested by the Capsule runtime. */
@@ -188,6 +191,70 @@ export type CompileRepositoryInstallUxResult =
     };
 
 /**
+ * Derive only the narrow user secret slots that the host can materialize
+ * privately. The caller must separately match the report sourceSnapshotId to
+ * the selected snapshot. An empty list means this module needs no such slots;
+ * undefined means its report/proposal is inconsistent or unsafe. Optional
+ * secret inputs are deliberately not offered until they have a safe contract.
+ */
+export function repositoryModuleSecretNames(
+  document: RepositoryManifestDocument,
+  compatibilityReport: CapsuleCompatibilityReport,
+  modulePath: string,
+): readonly string[] | undefined {
+  const canonical = canonicalModulePath(modulePath);
+  if (!canonical || canonical !== modulePath ||
+    compatibilityReport.modulePath !== canonical ||
+    compatibilityReport.level === "unsupported" ||
+    !Object.prototype.hasOwnProperty.call(document.install.modules, canonical)) {
+    return undefined;
+  }
+  const module = document.install.modules[canonical]!;
+  const declarations = compatibilityReport.rootModuleVariableDeclarations;
+  if (!declarations ||
+    new Set(declarations.map((declaration) => declaration.name)).size !== declarations.length ||
+    new Set(module.inputs.map((declaration) => declaration.name)).size !== module.inputs.length) {
+    return undefined;
+  }
+  const declarationByName = new Map(declarations.map((declaration) => [declaration.name, declaration]));
+  const deliveredVariables = new Set((module.requires ?? []).flatMap((requirement) =>
+    requirement.kind !== "interface.consume" && deliversToVariables(requirement.deliver)
+      ? Object.values(deliveryTargets(requirement.deliver))
+      : []
+  ));
+  const secretNames: string[] = [];
+  for (const input of module.inputs) {
+    const declaration = declarationByName.get(input.name);
+    if (input.secret !== true) {
+      // A secret HCL variable must not be silently compiled as an ordinary
+      // editable, derived, defaulted, or requirement-delivered input.
+      if (declaration && rootVariableRequiresProtection(declaration)) return undefined;
+      continue;
+    }
+    if (input.source.kind !== "user" || !declaration ||
+      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(input.name) ||
+      input.name.length > 128 || RESERVED_CONTEXT_INPUT_NAMES.has(input.name) ||
+      deliveredVariables.has(input.name) ||
+      input.role === "service_name") {
+      return undefined;
+    }
+    if (input.required !== true) {
+      // Optional secrets have no safe absence/materialization contract yet.
+      continue;
+    }
+    if (declaration.type !== "string" || input.type !== "string" ||
+      declaration.hasDefault ||
+      declaration.sensitive !== true || declaration.ephemeral !== true ||
+      !compatibilityReport.rootModuleVariables?.includes(input.name)) {
+      return undefined;
+    }
+    secretNames.push(input.name);
+  }
+  if (secretNames.length > 64) return undefined;
+  return secretNames.sort();
+}
+
+/**
  * Compile one exact repository proposal against one exact compatibility
  * report. The result contains only DB-owned InstallConfig shapes; callers must
  * persist it rather than reading the repository document again at Plan time.
@@ -196,7 +263,7 @@ export function compileRepositoryInstallUx(
   input: CompileRepositoryInstallUxInput,
 ): CompileRepositoryInstallUxResult {
   const modulePath = canonicalModulePath(input.modulePath);
-  if (!modulePath) {
+  if (!modulePath || modulePath !== input.modulePath) {
     return invalid(
       "repository_install_ux_module_path_invalid",
       "The selected module path is not a canonical relative path.",
@@ -313,13 +380,35 @@ export function compileRepositoryInstallUx(
       );
     }
   }
-  for (const declaration of module.inputs) {
-    const validation = validateInputDeclaration(
+  // Current-context inputs belong to the host. Reject attempts to edit or
+  // shadow them as context errors before considering user-managed secrets.
+  const validateDeclaration = (declaration: RepositoryInstallUxInput) =>
+    validateInputDeclaration(
       declaration,
       declarationByName.get(declaration.name),
       sourceKinds,
       input.document.apiVersion,
     );
+  for (const declaration of module.inputs) {
+    if (!isContextSourceKind(declaration.source.kind)) continue;
+    const validation = validateDeclaration(declaration);
+    if (validation) return validation;
+  }
+
+  const moduleSecretNames = repositoryModuleSecretNames(
+    input.document,
+    input.compatibilityReport,
+    modulePath,
+  );
+  if (!moduleSecretNames) {
+    return invalid(
+      "repository_install_ux_secret_materialization_required",
+      "The selected module has an unsupported or inconsistent secret input contract.",
+    );
+  }
+  for (const declaration of module.inputs) {
+    if (isContextSourceKind(declaration.source.kind)) continue;
+    const validation = validateDeclaration(declaration);
     if (validation) return validation;
   }
 
@@ -433,6 +522,7 @@ export function compileRepositoryInstallUx(
   const variablePresentation = module.inputs.flatMap((declaration) => {
     if (
       declaration.source.kind === "module_default" ||
+      (declaration.secret === true && declaration.required !== true) ||
       isContextSourceKind(declaration.source.kind)
     ) {
       return [];
@@ -458,7 +548,12 @@ export function compileRepositoryInstallUx(
     }
   }
 
-  const projections = compileVariableProjections(requirements, module.inputs);
+  const projections = compileVariableProjections(
+    requirements,
+    module.inputs.filter((declaration) =>
+      declaration.secret !== true || declaration.required === true
+    ),
+  );
   const requiredInterfaces = compileRequiredInterfaces(requirements);
   const runtimeBindingMaterialization = compileRuntimeBindingMaterialization(
     requirements,
@@ -473,7 +568,13 @@ export function compileRepositoryInstallUx(
         ...(projections.length > 0 ? { projections } : {}),
         ...(module.features && module.features.length > 0
           ? {
-              features: module.features.map((feature) => ({
+              features: module.features.filter((feature) =>
+                !feature.inputs.some((name) =>
+                  module.inputs.some((declaration) =>
+                    declaration.name === name && declaration.secret === true && declaration.required !== true,
+                  )
+                )
+              ).map((feature) => ({
                 id: feature.id,
                 label: feature.label,
                 optional: feature.optional,
@@ -495,9 +596,10 @@ export function compileRepositoryInstallUx(
         ? { runtimeBindingMaterialization }
         : {}),
       userVariableNames: module.inputs
-        .filter((declaration) => declaration.source.kind === "user")
+        .filter((declaration) => declaration.source.kind === "user" && declaration.secret !== true)
         .map((declaration) => declaration.name)
         .sort(),
+      ...(moduleSecretNames.length > 0 ? { moduleSecretNames } : {}),
       interfaceBlueprints: interfaceCompilation.interfaceBlueprints,
       requiredInterfaces,
       outputAllowlist: interfaceCompilation.outputAllowlist,
@@ -959,6 +1061,12 @@ function validateInputDeclaration(
     return invalid(
       "repository_install_ux_plain_env_unsupported",
       "Repository install UX cannot expose the plain env map.",
+    );
+  }
+  if (RESERVED_CONTEXT_INPUT_NAMES.has(input.name)) {
+    return invalid(
+      "repository_install_ux_variable_value_unsupported",
+      `The input name ${boundedIdentifier(input.name)} is reserved by the host.`,
     );
   }
   if (!moduleDeclaration) {

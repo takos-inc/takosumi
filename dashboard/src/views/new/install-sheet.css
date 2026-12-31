@@ -7,6 +7,15 @@
 .iv-advanced { margin-top: var(--tg-s-5); border-top: 1px solid var(--tg-line); padding-top: var(--tg-s-4); }
 .iv-advanced summary { min-height: 2.75rem; cursor: pointer; color: var(--tg-fg-muted); font-weight: 650; }
 .iv-fields { display: grid; gap: var(--tg-s-4); }
+.iv-replacement-list {
+  margin: var(--tg-s-3) 0;
+  padding-inline-start: 1.2rem;
+  font-size: var(--tg-fs-sm);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.iv-review-warning > div { min-width: 0; }
+.iv-review-warning > svg { flex-shrink: 0; }
 .iv-review-warning { display: flex; gap: var(--tg-s-3); width: min(100%, 46rem); margin: 0 auto var(--tg-s-4); padding: var(--tg-s-4); border: 1px solid var(--tg-danger-border); border-radius: var(--tg-r-lg); background: var(--tg-danger-soft); color: var(--tg-fg); }
 .iv-execution { display: grid; gap: var(--tg-s-5); }
 .iv-review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--tg-s-4); }
@@ -49,6 +58,12 @@
 .iv-sheet .iv-action-row { margin-top: 0; }
 .iv-setup-note { display: grid; gap: var(--tg-s-1); padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-warn-border); border-radius: var(--tg-r-lg); background: var(--tg-warn-soft); }
 .iv-setup-note p { margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
+.iv-customer-consent { flex: 1 1 100%; min-width: 0; }
+.iv-customer-consent p { margin: 0; color: var(--tg-fg); font-size: var(--tg-fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.iv-customer-consent strong { font-weight: 600; }
+.iv-price-summary { flex: 1 1 100%; min-width: 0; padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-subtle); }
+.iv-price-summary p { margin: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.iv-price-summary p + p { margin-top: var(--tg-s-1); color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
 .iv-planned-resources { display: grid; gap: var(--tg-s-2); margin: 0; padding: 0; list-style: none; }
 .iv-planned-resources li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); min-width: 0; }
 .iv-planned-resources code { padding: 0.2rem 0.4rem; border-radius: var(--tg-r-sm); background: var(--tg-bg-subtle); font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); overflow-wrap: anywhere; }
@@ -62,6 +77,8 @@
 .iv-input-hint { color: var(--tg-fg-muted); line-height: 1.5; overflow-wrap: anywhere; }
 .iv-preparing-actions .iv-input-hint { margin: 0 0 var(--tg-s-2); font-size: var(--tg-fs-sm); }
 .iv-progress .tg-btn { margin-left: auto; }
+.iv-progress > .iv-plan-failure-help { flex: 1 1 100%; }
+.iv-progress .iv-plan-failure-actions .tg-btn { margin: 0; }
 .iv-sheet-block h4 { margin: 0; font-size: var(--tg-fs-base); }
 .iv-sheet > .iv-execution, .iv-plan-review { padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); }
 .iv-plan-review > .iv-execution { padding-top: 0; border-top: 0; }

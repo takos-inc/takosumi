@@ -502,15 +502,20 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     }
   });
 
-  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 68-key parity (34 + 34), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
+  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 112-key parity (74 + 38), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
     const jaCombinedErrors = { ...jaRunErrors, ...jaErrorCopy };
     const enCombinedErrors = { ...enRunErrors, ...enErrorCopy };
     const jaKeys = Object.keys(jaCombinedErrors).sort();
     const enKeys = Object.keys(enCombinedErrors).sort();
     expect(jaKeys).toEqual(enKeys);
-    expect(Object.keys(jaRunErrors).length).toBe(34);
-    expect(Object.keys(jaErrorCopy).length).toBe(34);
-    expect(jaKeys.length).toBe(68);
+    expect(Object.keys(jaRunErrors).length).toBe(74);
+    expect(jaKeys).toContain("run.retrySavedState");
+    expect(jaKeys).toContain("run.retrySettings");
+    expect(Object.keys(jaErrorCopy).length).toBe(38);
+    expect(jaKeys.length).toBe(112);
+    expect(jaKeys).toContain("runError.uninstallStateMismatch");
+    expect(jaKeys).toContain("controlError.executionReviewRequired");
+    expect(jaKeys).toContain("controlError.executionReviewChanged");
 
     for (const key of jaKeys) {
       expect(Object.hasOwn(jaHome, key), `${key} must not remain in jaHome`).toBe(false);
@@ -527,8 +532,8 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     expect(SCOPE_SLICES.home).toEqual(["home"]);
     expect(resolveInitialScope("/account")).toBe("account");
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
-    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage"]);
-    expect(SCOPE_SLICES.connections).toEqual(["home", "connections"]);
+    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage", "connection-usage"]);
+    expect(SCOPE_SLICES.connections).toEqual(["home", "connections", "connection-usage"]);
     expect(SCOPE_SLICES.app).toEqual(["home", "app-overview"]);
     expect(SCOPE_SLICES.runs).toContain("run-errors");
     expect(SCOPE_SLICES.runs).not.toContain("error-copy");

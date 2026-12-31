@@ -9,9 +9,11 @@
  * An install plan created with `mode: "attempt"` is an install attempt: the
  * coordinator owns the whole attempt (Source sync, module scan, compatibility
  * analysis and connection matching) and pauses in `awaiting_input` whenever it
- * needs the user, including once before it creates the Capsule. Clients follow
- * `userAction`, answer with `PATCH /api/v1/install-plans/:id`, and may discard
- * the attempt with `DELETE /api/v1/install-plans/:id`.
+ * needs input. Only an accepted, grant-rechecked request for the reviewed
+ * first creation may confirm a zero-input sheet on the creator's behalf.
+ * While `backgroundPreparation` is set clients only read status. Otherwise
+ * clients follow `userAction`, answer with `PATCH /api/v1/install-plans/:id`
+ * or discard the attempt with `DELETE /api/v1/install-plans/:id`.
  *
  * An install plan created without `mode` can also be discarded by its creator
  * while it has not recorded its Capsule (syncing the Source through creating
@@ -26,15 +28,16 @@ import type {
 } from "./install-configs.ts";
 import type { CapsuleResourceSummary } from "./capsules.ts";
 import type { ProviderConnection } from "./connections.ts";
+import type { ReviewedInitialInstallScope } from "./internal-deploy-control-api.ts";
 
 export type GitInstallPlanPhase =
   | "syncing_source"
   | "compiling_install"
   | "analyzing_compatibility"
   /**
-   * Attempt mode only. Idle and lease-free until the actor answers through
-   * PATCH; holds no execution authority and is not a Workspace management
-   * blocker. Any advance re-checks the original management admission.
+   * Attempt mode only. Idle and lease-free while awaiting an answer, which
+   * may come from the current creator or the narrowly scoped private
+   * continuation. Any advance re-checks the original management admission.
    */
   | "awaiting_input"
   | "creating_capsule"
@@ -172,6 +175,81 @@ export interface CreateGitInstallAttemptRequest {
     readonly environment?: string;
   };
   readonly options?: GitInstallAttemptOptions;
+  /** Explicit consent for paid pre-install execution, checked against current server review. */
+  readonly executionReview?: GitInstallExecutionReviewAcknowledgment;
+  /** Current registered customer destination and explicit external compute cost consent. */
+  readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
+}
+
+export interface GitInstallCustomerExecutionConsent {
+  readonly runnerProfileId: string;
+  /** Install only: the selected settings revision. Revision uses the app's saved Runner. */
+  readonly runnerPreferenceRevision?: number;
+  readonly registrationId: string;
+  readonly registrationRevision: number;
+  readonly connectionId: string;
+  readonly connectionRevision: `sha256:${string}`;
+  readonly acceptedCustomerComputeCost: true;
+}
+
+/** Value-free confirmation. The server alone decides the payer and current offer. */
+export interface GitInstallExecutionReviewAcknowledgment {
+  readonly runnerProfileId: string;
+  readonly runnerPreferenceRevision: number;
+  readonly payer: "operator";
+  readonly priceReviewId: string;
+  readonly acknowledged: true;
+  /** Opt-in: one explicit approval for two separately capped Host work sessions. */
+  readonly totalInstallMaximumMicros?: 200_000;
+  /** Permit a narrowly scoped first create on this release and destination. */
+  readonly createWhenReady?: true;
+  /** This click includes the reviewed app's installer-only MCP binding. */
+  readonly allowInstallerMcp?: true;
+  /** New explicit click only. Also allow the service to finish source preparation. */
+  readonly completeInBackground?: true;
+}
+
+/** Current read-only execution offer for one eligible operator-backed profile. */
+export type OperatorInstallExecutionReview =
+  | { readonly status: "ready"; readonly priceReviewId: string;
+      /** Offered only when the Host can enforce the two $0.10 session caps. */
+      readonly totalInstallMaximumMicros?: 200_000 }
+  | { readonly status:
+      | "unavailable" | "connection_required" | "connection_expired"
+      | "connection_unverified" | "connection_ambiguous" | "connection_host_mismatch"
+      | "payment_required" | "payment_method_required" | "billing_permission_required"
+      | "spending_limit_reached" };
+
+/** Private, exact second-stage proof for an opt-in combined install consent. */
+export type OperatorInitialInstallBudgetReview =
+  | { readonly status: "ready"; readonly preparationPriceReviewId: string;
+      readonly planApplyPriceReviewId: string; readonly totalInstallMaximumMicros: 200_000;
+      readonly createScope?: ReviewedInitialInstallScope }
+  | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
+
+export interface OperatorInitialInstallBudgetReviewInput {
+  readonly accountId: string;
+  readonly workspaceId?: string;
+  readonly runnerProfileId: string;
+  readonly runnerPreferenceRevision: number;
+  readonly installPlanId: string;
+  readonly capsuleId: string;
+  readonly planRunId: string;
+  /** For a first-create offer only. The Host checks the trusted fixed release. */
+  readonly installSource?: { readonly url: string; readonly ref: string;
+    readonly path: string; readonly modulePath: string };
+}
+
+/** Read-only Host offer for one Plan/Apply session. The caller must
+ * verify the completed preparation and the existing source snapshot. */
+export type OperatorPreparedInstallReview =
+  | { readonly status: "ready"; readonly planApplyPriceReviewId: string;
+      readonly maximumMicros: 100_000; readonly connectionUpdatedAt: string;
+      readonly createScope: ReviewedInitialInstallScope }
+  | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
+
+export interface OperatorPreparedInstallReviewInput extends OperatorInitialInstallBudgetReviewInput {
+  readonly installSource: NonNullable<OperatorInitialInstallBudgetReviewInput["installSource"]>;
 }
 
 /** Only a configured ID. Never accepts a URL or executor configuration. */
@@ -180,8 +258,9 @@ export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
 }
 
 /**
- * Answer an `awaiting_input` attempt. Every field except
- * `expectedGeneration` is optional; omitted fields keep their current answer.
+ * Answer an `awaiting_input` attempt or retry a failed inspection. Normal
+ * answers require `expectedGeneration` and retain omitted values. A retry
+ * uses only the generation, retry flag and current customer consent.
  *
  * - `modulePath` selects one scanned module and restarts analysis for it
  *   (previous connection answers are cleared because they are module-bound).
@@ -202,11 +281,14 @@ export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
  * - While the attempt waits for re-sent values (`resubmitVariables`), only
  *   `continue: true` with exactly those variable names is accepted; other
  *   answers are refused with `install_inputs_resubmission_only`.
- * - An invalidated attempt is discarded by its creator's PATCH, which then
- *   answers 409 `install_attempt_invalid`.
+ * - An ordinary answer to an invalidated attempt discards it and returns
+ *   409 `install_attempt_invalid`. A rejected inspection retry keeps it.
  */
 export interface PatchGitInstallPlanRequest {
   readonly expectedGeneration: number;
+  /** Reinspect an already captured snapshot after a failed customer-cloud
+   * inspection. Only a fresh customerExecutionConsent may accompany this flag. */
+  readonly retryInspection?: true;
   readonly modulePath?: string;
   readonly capsuleName?: string;
   readonly providerBindings?: readonly GitInstallPlanProviderBindingRequest[];
@@ -219,12 +301,31 @@ export interface PatchGitInstallPlanRequest {
   }[];
   readonly variables?: Readonly<Record<string, JsonValue>>;
   readonly continue?: boolean;
+  /** A second explicit confirmation for operator-funded Plan and Apply work. */
+  readonly planExecutionReview?: GitInstallPlanApplyReviewAcknowledgment;
+  /** Current consent for the requested inspection or the second customer-cloud work phase. */
+  readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
   /**
    * This confirmation only. Asks the Run service to continue the initial
    * install if no decision remains. Never implied by continue or replay.
    */
   readonly installWhenReady?: true;
+  /** Echo the current prepared offer only with a new, explicit Plan/Apply
+   * approval and installWhenReady. Never starts or pays for preparation. */
+  readonly preparedCreateReviewId?: string;
+  /** Explicitly accepted with the matching prepared offer, never on a settings edit. */
+  readonly allowInstallerMcp?: true;
 }
+
+export interface GitInstallPlanApplyReviewAcknowledgment extends Omit<GitInstallExecutionReviewAcknowledgment, "totalInstallMaximumMicros" | "allowInstallerMcp"> {
+  readonly capsuleId: string;
+  readonly planRunId: string;
+}
+
+export type GitInstallPlanApplyReview =
+  | { readonly status: "ready"; readonly priceReviewId: string;
+      readonly capsuleId: string; readonly planRunId: string }
+  | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
 
 /**
  * Discard an attempt, or an install plan that has not recorded its Capsule.
@@ -237,6 +338,20 @@ export interface DiscardGitInstallPlanRequest {
 /** Exact, value-free upgrade intent for an existing Capsule. */
 export interface CreateGitRevisionPlanRequest {
   readonly ref: string;
+  /** One explicit update action covering this revision's customer-cloud work. */
+  readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
+  /** One explicit update action covering both operator-funded revision phases. */
+  readonly operatorRevisionReview?: GitRevisionOperatorReviewAcknowledgment;
+  /** Prepare this review while the initiating browser is away. Never apply. */
+  readonly prepareInBackground?: true;
+}
+
+export interface GitRevisionOperatorReviewAcknowledgment {
+  readonly runnerProfileId: string;
+  readonly capsuleId: string;
+  readonly payer: "operator";
+  readonly priceReviewId: string;
+  readonly acknowledged: true;
 }
 
 export interface GitRevisionPlanBase {
@@ -279,6 +394,10 @@ export interface GitInstallPlan {
   readonly options: GitInstallAttemptOptions;
   /** Display only, from the selected connection or resolved default at creation. Never grants execution or spending. */
   readonly runnerComputeProvider?: "customer" | "operator";
+  /** Display only: this registered customer destination needs action-level consent. */
+  readonly customerApprovalRequired?: true;
+  /** Display-only hint for a failed, pre-creation customer inspection. */
+  readonly canRetryInspection?: true;
   /** Implicit Interface answers in `options`, so restart keeps only choices the person made. */
   readonly implicitInterfaceKeys?: readonly string[];
   /** Exact value-free preflight identity, when supplied by an installer. */
@@ -452,7 +571,9 @@ export interface CapsuleReAdoptionInputVariable extends GitInstallPlanVariablePr
  */
 export interface CapsuleInstallConfigReAdoptionInputContext {
   readonly capsuleId: string;
-  readonly revisionPlanId: string;
+  /** Current protected settings can be changed without proposing a new source revision. */
+  readonly target?: "current";
+  readonly revisionPlanId?: string;
   readonly sourceId: string;
   readonly sourceSnapshotId: string;
   readonly targetRef: string;
@@ -465,6 +586,14 @@ export interface CapsuleInstallConfigReAdoptionInputContext {
   /** Actual service-owned generic policy reference, never its private contents. */
   readonly baseInstallConfigId: string;
   readonly variables: readonly CapsuleReAdoptionInputVariable[];
+  /** Owner-only labels from this exact revision. Never contains stored values. */
+  readonly moduleSecretInputs?: readonly {
+    readonly name: string;
+    readonly label?: InstallConfigStoreText;
+    readonly description?: InstallConfigStoreText;
+  }[];
+  /** True when keeping the existing material would be unsafe or impossible. */
+  readonly moduleSecretInputRequired?: boolean;
   readonly blockedReason?: "secret_inputs" | "unsupported_inputs" | "host_policy_conflict";
 }
 
@@ -581,6 +710,21 @@ export interface GitInstallPlanReviewSummary {
 }
 
 export interface GitInstallPlanResponse {
+  /** Server-owned source preparation. Active/unknown permit reads only.
+   * Paused proves the owner stopped without authorizing another automatic
+   * command; the existing attempt can use its ordinary manual actions. */
+  readonly backgroundPreparation?: "active" | "paused" | "unknown";
+  /** Saved opt-in consent; present after POST replay and subsequent reads. */
+  readonly totalInstallMaximumMicros?: 200_000;
+  /** Current second-stage offer still matches the saved combined consent. */
+  readonly planExecutionPreapproved?: true;
+  /** The current user, release, connection, and price permit one narrow create. */
+  readonly canCreateInBackground?: true;
+  /** Value-free offer on a fixed, prepared release with no combined budget.
+   * A read does not grant permission to spend, start work, or apply. */
+  readonly preparedCreateReviewId?: string;
+  /** Disclose the installer-only MCP binding with this prepared offer. */
+  readonly preparedInstallerMcp?: true;
   /** Only a current owner browser session may request this on the input sheet. */
   readonly canInstallInBackground?: true;
   /** Read-only status of the exact first Plan handed to the Run service. */
@@ -589,6 +733,8 @@ export interface GitInstallPlanResponse {
     readonly applyRunId?: string;
   };
   readonly installPlan: GitInstallPlan;
+  /** Read-only second work review for an operator-funded attempt waiting for confirmation. */
+  readonly planExecutionReview?: GitInstallPlanApplyReview;
   readonly nextAction: "reconcile" | "review_run" | "none";
   readonly userAction: GitInstallPlanUserAction;
   /** Present when the attempt can no longer advance; `userAction` is `retry`. */
@@ -612,6 +758,10 @@ export interface GitInstallPlanResponse {
  * that stopped there can be discarded. The listing itself never writes.
  */
 export interface ListOpenGitInstallPlansResponse {
+  /** Acknowledges the explicit account recovery query; absent on legacy open lists. */
+  readonly includeFailed?: true;
+  /** Opaque continuation of an opt-in recovery list. */
+  readonly nextCursor?: string;
   /** Only for the signed-in user on an explicit Runner settings read. */
   readonly runnerPreference?: { readonly revision: number; readonly runnerProfileId: string | null };
   /** Explicit settings read only. Absence makes no assertion about the default. */
@@ -619,6 +769,17 @@ export interface ListOpenGitInstallPlansResponse {
   readonly runnerConnectionNames?: Readonly<Record<string, string>>;
   /** Account-scoped connections using operator compute. Display only. */
   readonly operatorRunnerProfileIds?: readonly string[];
+  /** Trusted current registration matches that require action-level customer consent. */
+  readonly customerApprovalRequiredProfileIds?: readonly string[];
+  /**
+   * Exact destination for the saved customer-funded selection, without consent.
+   * null blocks execution. Older servers omit this and require a scoped catalog read.
+   */
+  readonly customerExecutionRegistration?:
+    | (Omit<GitInstallCustomerExecutionConsent, "acceptedCustomerComputeCost"> & { readonly runnerPreferenceRevision: number })
+    | null;
+  /** Current, read-only review keyed by an eligible operator-backed profile. */
+  readonly runnerExecutionReviews?: Readonly<Record<string, OperatorInstallExecutionReview>>;
   /** Reviewed images only, keyed by the opaque profile used for saving a choice. */
   readonly runnerImages?: Readonly<Record<string, {
     readonly standardProfileId: string;
@@ -632,6 +793,8 @@ export interface ListOpenGitInstallPlansResponse {
 
 export interface GitRevisionPlanResponse {
   readonly revisionPlan: GitRevisionPlan;
+  /** Read-only progress of the private preparation owner, when present. */
+  readonly backgroundPreparation?: "active" | "paused" | "unknown";
   readonly nextAction: "reconcile" | "review_run" | "none";
   readonly links: {
     readonly self: string;

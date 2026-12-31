@@ -33,7 +33,10 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 
-import { hclString } from "../../lib/rootgen/src/mod.ts";
+import {
+  hclString,
+  MODULE_SECRET_VARIABLE,
+} from "../../lib/rootgen/src/mod.ts";
 import { RUNNER_REDACTION_MIN_VALUE_LENGTH } from "./redaction.ts";
 import type { GeneratedRoot, RuntimeInputsDispatch, SpawnedCommand } from "./types.ts";
 import { isRecord, recordField, stringField } from "./util.ts";
@@ -44,6 +47,7 @@ import { isRecord, recordField, stringField } from "./util.ts";
  * variable, which would put the values into module state.
  */
 const VARIABLE_PREFIX = "takosumi_runtime_inputs__";
+export { MODULE_SECRET_VARIABLE };
 const VARIABLE_PATTERN =
   /^takosumi_runtime_inputs__[A-Za-z_][A-Za-z0-9_-]*$/u;
 const NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
@@ -77,6 +81,14 @@ export function runtimeInputsFromRequest(
   const variableNames = entries.map((entry) => entry.variableName);
   if (new Set(variableNames).size !== variableNames.length) {
     invalid("run-scoped sensitive input variables must be unique");
+  }
+  if (entries.some((entry) => entry.variableName === MODULE_SECRET_VARIABLE)) {
+    const env = recordField(credentials, "env");
+    if (isRecord(env) && Object.hasOwn(env, `TF_VAR_${MODULE_SECRET_VARIABLE}`)) {
+      invalid(
+        "module secret inputs cannot collide with an environment variable",
+      );
+    }
   }
   let totalBytes = 0;
   for (const entry of entries) {
@@ -131,12 +143,89 @@ export function assertRuntimeInputVariablesDeclared(
   }
   const declarations = Object.values(generatedRoot.files).join("\n");
   for (const entry of entries) {
-    if (!declarations.includes(`variable ${hclString(entry.variableName)} {`)) {
+    const declaration = variableDeclaration(declarations, entry.variableName);
+    if (!declaration) {
       invalid(
         `run-scoped sensitive input variable is not declared by the generated root: ${entry.variableName}`,
       );
     }
+    if (
+      entry.variableName === MODULE_SECRET_VARIABLE &&
+      !isSensitiveEphemeralStringMap(declaration)
+    ) {
+      invalid(
+        "module secret input variable must be a sensitive ephemeral map(string)",
+      );
+    }
   }
+}
+
+/** Extract one balanced top-level HCL variable block, ignoring quoted braces. */
+function variableDeclaration(source: string, name: string): string | undefined {
+  const marker = `variable ${hclString(name)} {`;
+  const lines = source.split("\n");
+  const matches = lines.flatMap((line, index) =>
+    line.trim() === marker ? [index] : []
+  );
+  if (matches.length !== 1) {
+    return undefined;
+  }
+  const lineStart = lines.slice(0, matches[0]!).reduce(
+    (offset, line) => offset + line.length + 1,
+    0,
+  );
+  const start = lineStart + lines[matches[0]!]!.indexOf(marker);
+  const open = start + marker.length - 1;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = open; index < source.length; index++) {
+    const char = source[index]!;
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') quoted = false;
+      continue;
+    }
+    if (char === '"') quoted = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) {
+      return source.slice(open + 1, index);
+    }
+  }
+  return undefined;
+}
+
+/** Only top-level attributes satisfy the runtime secret delivery contract. */
+function isSensitiveEphemeralStringMap(block: string): boolean {
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  const topLevel: string[] = [];
+  for (const line of block.split("\n")) {
+    const lineDepthAtStart = depth;
+    for (let index = 0; index < line.length; index++) {
+      const char = line[index]!;
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === "{") depth++;
+      else if (char === "}") depth--;
+    }
+    if (
+      lineDepthAtStart === 0 && !line.trimStart().startsWith("#") &&
+      !line.trimStart().startsWith("//")
+    ) {
+      topLevel.push(line.trim());
+    }
+  }
+  return [
+    topLevel.some((line) => /^type\s*=\s*map\s*\(\s*string\s*\)\s*$/u.test(line)),
+    topLevel.some((line) => /^sensitive\s*=\s*true\s*$/u.test(line)),
+    topLevel.some((line) => /^ephemeral\s*=\s*true\s*$/u.test(line)),
+  ].every(Boolean);
 }
 
 /**
@@ -363,6 +452,17 @@ function exactRuntimeInputs(value: unknown): RuntimeInputsDispatch {
       valueNames.some((name, index) => name !== sorted[index]))
   ) {
     invalid("run-scoped sensitive input values do not match their names");
+  }
+  if (variableName === MODULE_SECRET_VARIABLE) {
+    const aliases = sorted.every((name, index) =>
+      name === `INPUT_${String(index).padStart(2, "0")}`
+    );
+    if (!aliases) {
+      invalid("module secret input aliases must be canonical and contiguous");
+    }
+    if (valueNames.length !== sorted.length) {
+      invalid("module secret inputs require the complete non-empty value map");
+    }
   }
   const values: Record<string, string> = {};
   for (const name of valueNames) {

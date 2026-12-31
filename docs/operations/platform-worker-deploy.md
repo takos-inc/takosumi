@@ -42,27 +42,31 @@ origins, IDs, and secrets belong to operator state outside the repository.
 
 ## Exact Plan lockfile rollout boundary
 
-The reviewed provider lockfile optimization has a private DO-to-runner protocol.
-The main integration candidate is rollout stage A: before dispatch, the DO
-validates the Plan/artifact identity and reads the exact encrypted-R2 lock bytes,
-but does not PUT them to the runner or send a restore marker. The compatible
-runner therefore keeps the historical `tofu init` path for this stage and
-compares the resulting `.terraform.lock.hcl` SHA-256 with the Plan's recorded
-digest **before** provider apply. A mismatch fails
-closed; once dispatch has been recorded, the Run is indeterminate and must not
-be automatically retried. A digest-only historical Plan uses the same post-init
-check; an explicitly provider-free Plan has no lock digest to check.
+A Plan and its Apply or Destroy can run in different containers. The private
+execution binding and connection-backed relay validate the encrypted Plan and
+lockfile against the original Plan ID. They restore the exact lockfile into
+the new execution workspace and check the returned Run ID, digest, and byte
+count. Only a matching acknowledgement lets the relay attach
+`x-takosumi-provider-lock-restore-digest` to the command. A caller cannot
+supply this marker. The Runner checks it against both the Plan and the
+restored bytes and uses `tofu init -lockfile=readonly`. A missing or mismatched
+acknowledgement stops preparation before dispatch. A provider-free Plan needs
+no lockfile. A historical digest-only Plan must pass the post-init digest check.
 
-The later stage B protocol adds the runner restore endpoint and marker. For
-Apply/Destroy with a lock artifact, the stage B DO PUTs exact encrypted-R2 bytes
-to the runner, checks the returned digest and size, and only then sends
-`x-takosumi-provider-lock-restore-digest` on dispatch. The runner accepts that
-marker only when it equals the Plan digest and the restored bytes match; it then
-runs `tofu init -lockfile=readonly`. Missing restored bytes never authorize
-legacy mode when the marker is present. Stage B is not activated by this
-integration candidate; it must follow the image-convergence sequence below.
+For an external execution destination, verify the pinned image supports
+`PUT /runs/{guestId}/provider-lockfile/restore` and the transport forwards
+the acknowledgement and the marker. Update the connection's task host
+before its client, holding new mutations if necessary. The route accepts
+only the selected task's own guest workspace. A generated root needs
+this transfer even when the repository already includes a lockfile in
+the child module.
 
-This protocol requires **two dependent source commits and two release stages**.
+The older local proxy and built-in Container path retain the stage A
+behavior while older images are supported. They check the post-init digest
+before provider work. A generic rejection after dispatch still requires
+reconciliation before a retry.
+
+For the built-in Container, stage the image and the relay in separate releases.
 The owner release plan pins the current remote default-branch tip, so an image
 built from a combined runner-plus-new-DO commit cannot be paired with a
 predecessor Worker commit in a production plan. Commit A must contain the
@@ -238,6 +242,24 @@ stale checkout does not become a Git or clean/pushed release requirement.
 Production uses `takosumi-platform` with its realized production config. This
 command does not build the dashboard, create a plan, or upload/route a Worker.
 
+### Preparing the production Web package offline
+
+An operator can check the execution Host and personal Web checkout together
+before opening any route. Use the local `runPlatformExecutionHostActivation`
+planner in `scripts/platform-worker-release.ts` with environment `production`
+and action `plan`. Its inputs are the original `--previous-config`, proposed
+`--config`, `--predecessor`, `--control-version`, immutable `--runner-image`
+and optional reviewed `--checkout-origin`. Keep both files outside Git.
+
+With checkout selected, add only the production execution and Web billing
+Service Bindings, their reviewed image and the checkout origin. Both services
+point to `takoserver-control` with separate entrypoints. The planner compares
+the whole proposal with the original configuration and builds twice. The
+result identifies the local artifacts. It cannot send a payment, change
+provider settings, publish code or activate a route. Production `apply` and
+rotation remain unavailable. Check the actual Control handlers, entitlement,
+issuer, payment setup and routing separately before enabling the service.
+
 ### Routine staging code publication
 
 Use the staging-only routine lane when bindings, secrets, runtime settings,
@@ -361,15 +383,62 @@ serving state. Keep it beside the original release receipt to preserve the
 source and mutation history. The Runner verifier still requires its own ready
 release evidence.
 
+### Staging State export
+
+The `takosumi-platform-staging-state-export-review` action only targets the shared
+staging Web Worker with external OIDC. Deploy the reviewed Web code through the
+routine code path first. Use two operator-private physical configs with matching
+source pins for the serving commit, the exact serving Web and issuer version IDs
+and the dashboard digest from the reviewed release. Check the [owner export
+procedure](local-state-export.md#browser-export-from-a-frozen-workspace) first.
+
+1. Register with export disabled. The v9 configuration gains exactly one
+   `new_sqlite_classes` entry for `StateExportReviewObject` at v10, its
+   `STATE_EXPORT_REVIEWS` binding, a fresh account-wide rate-limit namespace
+   for `STATE_EXPORT_LIMITER` (10 requests per 60 seconds), a verified
+   `TAKOSUMI_STATE_EXPORT_TARGET` label and
+   `TAKOSUMI_STATE_EXPORT_EXTERNAL_OIDC_ENABLED = "false"`. Preserve every
+   previous migration, limit, credential, image, service, route and script.
+2. Run the following plan with the operator's absolute paths and version IDs.
+   Keep the private output with the config and source digests that it covers.
+
+```bash
+bun run deploy -- takosumi-platform-staging-state-export-review plan \
+  --config "$NEXT" --previous-config "$PREVIOUS" --predecessor "$WEB_VERSION" \
+  --issuer-version "$AUTH_VERSION" --dashboard-digest "$DASHBOARD_DIGEST"
+```
+
+3. Have an independent reviewer verify the actual proposed change, predecessor,
+   deployment history, target, issuer, namespace, source and build digests and
+   forward-repair route. After authorization, change `plan` to `apply` and append
+   `--confirmation "$CONFIRMATION" --reviewer "$REVIEWER"` from this plan and
+   review. The action uses one direct deploy for the migration. It checks the
+   serving v10 version, unchanged unrelated bindings, login and discovery.
+   Registration must leave the extension absent and anonymous requests at 404.
+4. To enable, obtain a new plan and review against the registered configuration
+   and serving version. The only change is the flag from `"false"` to `"true"`.
+   Verify the advertised same-origin endpoint, anonymous 403 response, and the
+   current owner's workflow on a dedicated frozen fixture. The public checks
+   never freeze a Workspace or request a real user's data.
+
+Keep v10 and the namespace on every following deployment. To disable, plan and
+review the inverse flag change against the actual serving config. If the result
+is incomplete, read the serving version, migration tag, binding identities and
+public state before taking any action. Never retry an unknown write or roll
+back to a config that drops the namespace. If a migration landed without a
+usable deployment, repair forward from the observed state with independent
+review. There is no automatic fallback to another identity service.
+
 ### Add the missing shared-login admission bindings in staging
 
 Shared-account login requires both `HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER`
 and `HOSTED_OIDC_LOGIN_IP_RATE_LIMITER`. Normal staging code publication checks
 this composition before building, verifies both exact typed bindings against
-the serving Version, and performs one fresh anonymous login-start GET after
-activation. The GET follows no redirect and accepts only the expected Version
-redirecting to the staging issuer's authorization endpoint. It does not prove
-SSO completion. On failure, the incomplete receipt includes `loginStartFailure`
+the serving Version, and sends an anonymous login-start GET after activation.
+It follows no redirect. Only a valid redirect from the exact preceding Version
+allows another read, after one second and then three seconds, within a single
+ten-second timeout. The probe accepts only the new Version redirecting to
+the staging issuer's authorization endpoint. It does not prove SSO completion. On failure, the incomplete receipt includes `loginStartFailure`
 with a fixed reason and, when the request returned a response, its HTTP status
 and whether the serving Version matched. The receipt never retains a response
 body, raw Version header, cookie, redirect URL, or transport exception.

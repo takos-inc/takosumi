@@ -11,6 +11,19 @@
 //   bun run deploy -- takosumi-platform-staging-code apply --config <absolute>
 //   bun run deploy -- takosumi-platform-staging-code resume --config <absolute> --version <uuid> --tag <tag> --predecessor <uuid>
 //   bun run deploy -- takosumi-platform-staging-code confirm --config <absolute> --version <uuid> --tag <tag> --entry-digest <sha256:hex>
+//   bun run deploy -- takosumi-platform-staging-federated-assertion plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
+//   bun run deploy -- takosumi-platform-staging-federated-assertion apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex>
+//   bun run deploy -- takosumi-platform-staging-execution-host plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --runner-image <ghcr-digest-ref>
+//   bun run deploy -- takosumi-platform-staging-execution-host apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --runner-image <ghcr-digest-ref> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer operator:<name>
+//   bun run deploy -- takosumi-platform-staging-execution-host rotate-plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --compute-version <uuid> --runner-image <new-ghcr-digest-ref>
+//   bun run deploy -- takosumi-platform-staging-execution-host rotate-apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --compute-version <uuid> --runner-image <new-ghcr-digest-ref> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer operator:<name>
+//   bun run deploy -- takosumi-platform-staging-web-billing plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --checkout-origin <https-origin>
+//   bun run deploy -- takosumi-platform-staging-web-billing apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --checkout-origin <https-origin> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer agent:<id>
+//   bun run deploy -- takosumi-platform-staging-topology plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
+//   bun run deploy -- takosumi-platform-staging-topology apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --confirmation <sha256:hex> --reviewer operator:<name>
+//   To reconcile a known staging upload, supply --resume-version <uuid> --resume-tag <tag> to both topology plan and apply.
+//   bun run deploy -- takosumi-platform-staging-state-export-review <plan|apply> --config <absolute> --previous-config <absolute> --predecessor <uuid> --issuer-version <uuid> --dashboard-digest <sha256> [--confirmation <sha256> --reviewer <reviewer>]
+//   Registration adds the inert v10 namespace through one direct deployment. Enable and disable are separate reviewed changes.
 //   bun run deploy -- takosumi-platform plan ...
 //   bun run deploy -- takosumi-platform-staging restore ...
 //   bun run deploy -- takosumi-platform restore ...
@@ -66,9 +79,26 @@ const PLATFORM_STAGING_CODE = {
   target: "cloudflare-worker:takosumi-staging",
 };
 
+const PLATFORM_STAGING_TOPOLOGY = {
+  surface: "takosumi-platform-staging-topology",
+  environment: "staging",
+  target: "cloudflare-worker:takosumi-staging",
+};
+
+const PLATFORM_STAGING_STATE_EXPORT_REVIEW = {
+  surface: "takosumi-platform-staging-state-export-review",
+  environment: "staging",
+  target: "cloudflare-worker:takosumi-staging",
+};
+
+const CUSTOMER_CONTAINER = "takosumi-customer-container-staging";
+const CUSTOMER_ATTACH = "takosumi-platform-staging-customer-runner";
 const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
 const CAPSULE_OWNER_SUBJECT = "takosumi-platform-staging-capsule-owner-subject";
+const FEDERATED_ASSERTION_ISSUER = "takosumi-platform-staging-federated-assertion";
+const EXECUTION_HOST = "takosumi-platform-staging-execution-host";
+const WEB_BILLING = "takosumi-platform-staging-web-billing";
 const RUNNER_BILLING = "takosumi-platform-staging-runner-billing";
 const RUNNER_READER = "takosumi-platform-staging-runner-reader";
 const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
@@ -130,6 +160,14 @@ const CONTROL_SCHEMA_PRODUCTION_V75_V79 = {
   target: "cloudflare-d1:TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID",
 };
 
+// TASK-0150 launch transition from the v79 head the previous lane leaves.
+// It runs only after every Worker with a public path or cron accepts v79 through v85.
+const CONTROL_SCHEMA_PRODUCTION_V79_V85 = {
+  surface: "takosumi-control-d1-schema-production-v79-v85",
+  environment: "production",
+  target: "cloudflare-d1:TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID",
+};
+
 const CONTRACT_PACKAGE = {
   surface: "takosumi-contract-package",
   target: "npm:@takosjp/takosumi-contract",
@@ -175,6 +213,64 @@ const platformContract = ({ surface, target, environment }) => ({
 const CONTRACT = {
   kind: "takos.deploy-contract@v2",
   surfaces: [
+    {
+      surface: PLATFORM_STAGING_STATE_EXPORT_REVIEW.surface,
+      target: PLATFORM_STAGING_STATE_EXPORT_REVIEW.target,
+      lineage: "integration",
+      triggers: ["irreversible", "authority"],
+      obligations: {
+        provenance: "Both plans and writes require the already deployed source, prior config and reproducible Worker and dashboard bytes.",
+        "pre-mutation-proof": "Check the exact serving predecessor, newest upload, issuer grant handler, secret names, routes, trigger and immutable bindings. Register only the v10 SQLite review namespace, limiter and export target with access off. Later transitions can only change the opt-in.",
+        "independent-review": "Apply requires a reviewer and the matching plan confirmation for this action, predecessor and source.",
+        "post-conditions": "Verify the single direct deployment, class migration, identities, unchanged secrets, public responses and issuer. Registration keeps export disabled.",
+        reversal: "Disable export through a separately reviewed change on the same v10 class. Retain the namespace, existing data and migration history.",
+        "failure-handling": "An unknown outcome requires deployment and class readback before forward repair. Never repeat a write automatically.",
+      },
+    },
+    {
+      surface: PLATFORM_STAGING_TOPOLOGY.surface,
+      target: PLATFORM_STAGING_TOPOLOGY.target,
+      lineage: "integration",
+      triggers: ["irreversible", "authority"],
+      obligations: {
+        provenance: "requires a clean pushed staging source matching the private source pin, exact existing 100-percent predecessor and Auth issuer Version, a twice checked dry-run entry digest, Dashboard asset digest, current binding and secret-name closure, and a reviewed confirmation bound to those values",
+        "pre-mutation-proof": "reads the exact predecessor Version and v9 migration tag, live topology, D1, Durable Object namespace and R2 identities, staging login allowlist, and already provisioned external OIDC RP secrets; refuses any missing or changed identity before upload",
+        "independent-review": "requires a named operator reviewer and the exact plan confirmation for removal of HOSTED, billing Service and local Container, while retaining staging data, routes, schedules and login restriction",
+        "post-conditions": "checks the immutable uploaded Version, sole 100-percent serving Version, exact D1/DO/R2 identities and allowlist, one Auth ownerSubject Service, no Container or legacy billing/throttles, unchanged non-versioned topology, and public discovery and login start",
+        reversal: "records the exact predecessor Version for a separately reviewed historical restore only while its data and Auth contracts remain compatible; never rewrites D1, DO or R2 state",
+        "failure-handling": "an ambiguous upload or activation prints incomplete with known Version and tag; no automatic retry or rollback, and provider history must be reconciled before a new attempt",
+      },
+    },
+    {
+      surface: CUSTOMER_CONTAINER,
+      target: "cloudflare-worker:takosumi-customer-container-staging",
+      lineage: "integration",
+      triggers: ["irreversible", "authority"],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TAKOSUMI_CONTAINER_WRANGLER"],
+      obligations: {
+        provenance: "Use the operator-only staging profile, pinned image and exact private Worker bundles from a clean reviewed commit. Pin every update to its predecessor Version and candidate digest.",
+        "pre-mutation-proof": "For first create prove staging D1, connection, account, image and Worker absence. For code refresh prove both existing private Workers and unchanged runtime. Account opt-in also proves the oldest non-archived personal Workspace is active with current owner membership and v84 schema. An image rotation requires an idle pair, unused replacement profiles and a matching standard Web and Compute image.",
+        "independent-review": "Review the private binding graph and plan confirmation before first create, code refresh, the legacy-to-account-pin transition or an image rotation.",
+        "post-conditions": "Read back the only active Version, private routes, runtime image and namespace. Code refresh preserves all bindings; account opt-in changes only the authority pin from one Workspace object to its exact ordered pair. Image rotation changes the authority pair before the host digest and matching image. No deployment approves a task.",
+        reversal: "First Container and SQLite namespace are durable. An update may return to the prior immutable Version after reviewing registrations and state; never silently discard the account option or reactivate prior image approvals.",
+        "failure-handling": "Do not replay an ambiguous create or update. Reconcile private inventory and Version history before continuing.",
+      },
+    },
+    {
+      surface: CUSTOMER_ATTACH,
+      target: PLATFORM_STAGING.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "Use the same reviewed private Cloudflare profile, staging predecessor and exact Asset and Worker digests.",
+        "independent-review": "Review both private Worker versions, their account and image pins and the staging attachment or paired image rotation.",
+        "post-conditions": "Verify the only active version and the exact private service and profiles. A rotation replaces both profile IDs and their enabled entries together. No execution preference or registration is transferred.",
+        reversal: "Restore only an unadopted initial attachment. Reconcile a partial rotation against both private Worker versions before proceeding.",
+        "failure-handling": "Reject mismatched pins and unexpected changes. Inspect an incomplete publication before retrying.",
+      },
+    },
     {
       surface: "takosumi-runner-next-staging",
       target: "cloudflare-worker:takosumi-runner-next-staging",
@@ -258,8 +354,8 @@ const CONTRACT = {
       triggers: ["authority"],
       obligations: {
         provenance: "pin the serving staging Version, its Worker and dashboard digests, and the clean source",
-        "independent-review": "review either staging apps 5 to 25 and sources 10 to 50, or apply-daily-runs for 30 to 60 with monthly 200, concurrency 1 and timeout 600000 ms unchanged, or remove-run-counts removing only daily 60 and monthly 200 while retaining concurrency 1 and timeout 600000 ms, or apply-tls-provider adding only registry.opentofu.org/hashicorp/tls",
-        "post-conditions": "verify the sole serving Version, exact bindings, unchanged Runner and routes, discovery and login start",
+        "independent-review": "review either staging apps 5 to 25 and sources 10 to 50, or apply-daily-runs for 30 to 60 with monthly 200, concurrency 1 and timeout 600000 ms unchanged, or remove-run-counts removing only daily 60 and monthly 200 while retaining concurrency 1 and timeout 600000 ms, apply-tls-provider adding only registry.opentofu.org/hashicorp/tls, or use-native-providers replacing the pinned staging OCI digest and removing only the former provider ceiling with a reviewed --previous-config",
+        "post-conditions": "verify the sole serving Version, exact bindings and Runner pin, unchanged routes, discovery and login start",
         reversal: "restore the preceding Worker Version and private configuration, retaining all existing apps and sources",
         "failure-handling": "refuse drift or an intervening upload and inspect provider history after any uncertain write without retrying",
       },
@@ -291,6 +387,19 @@ const CONTRACT = {
       },
     },
     {
+      surface: FEDERATED_ASSERTION_ISSUER,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the exact already-converted no-container staging predecessor, clean source and dashboard/Worker digests plus the sole 100-percent serving Auth issuer Version",
+        "independent-review": "review the one new private TAKOSUMI_FEDERATED_ASSERTION_ISSUER Service Binding and the Auth AccountsFederatedAssertion issueForHostedSession RPC, with no signer JWK copied to Platform",
+        "post-conditions": "read the candidate and sole serving Version back with unchanged D1, Durable Object and R2 identities, secret names, routes and nonversioned settings; verify only the one reviewed Service was added and the issuer still serves the pinned Version",
+        reversal: "restore the preceding staging Platform Version before removing the Auth entrypoint, after separately checking dependent sessions and schema compatibility",
+        "failure-handling": "refuse predecessor, issuer handler, config, secret or artifact drift before upload and never retry ambiguous upload or activation without provider history reconciliation",
+      },
+    },
+    {
       surface: RUNNER_BILLING,
       target: PLATFORM_STAGING_CODE.target,
       lineage: "integration",
@@ -301,6 +410,32 @@ const CONTRACT = {
         "post-conditions": "verify the three exact variables and private HostedBillingEntrypoint binding with unchanged code and unrelated settings",
         reversal: "stop new work and reconcile all outstanding approvals and charges before restoring the preceding staging Worker and config",
         "failure-handling": "stop on drift or uncertain mutation and inspect serving history before any recovery",
+      },
+    },
+    {
+      surface: EXECUTION_HOST,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the exact serving Platform and private Control staging Versions, and for image rotation the Compute staging Version; pin clean source, Worker and dashboard digests, and the reviewed GHCR image digest",
+        "independent-review": "review the exact private TakosumiExecutionHost service binding, the prior and next runner image digest, and the operator's named approval",
+        "post-conditions": "read the uploaded and sole serving Versions back; preserve every other service, secret name, D1, DO, R2, route and nonversioned setting; for rotation require the pinned Control and Compute Versions still serving",
+        reversal: "restore the preceding staging Platform Version and prior config after stopping new execution requests; keep the Control entrypoint until callers are gone",
+        "failure-handling": "reject an unreviewed config delta, dependency or predecessor drift before upload; never retry an ambiguous upload or activation without provider history reconciliation",
+      },
+    },
+    {
+      surface: WEB_BILLING,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the exact serving Platform and Takoserver Control staging Versions, clean source, immutable Worker and dashboard digests, and compare the prior and next realized configs for only the private billing binding and reviewed checkout origin",
+        "independent-review": "review the dedicated TakosumiWebBilling RPC, its named staging service target and the exact independent HTTPS checkout origin before invoking the existing staging publication lane",
+        "post-conditions": "read uploaded and sole serving Versions back with exact private binding and checkout origin, unchanged execution, secret names, data bindings, routes and other settings; verify the pinned Control entrypoint still serves",
+        reversal: "restore the preceding staging Platform Version and config after reconciling any accepted billing actions; keep the Control entrypoint until callers are gone",
+        "failure-handling": "refuse a changed predecessor, config, source, artifact or dependency before upload; reconcile provider history after uncertain upload or activation without blind retry",
       },
     },
     {
@@ -452,6 +587,25 @@ const CONTRACT = {
           "read-only source, manifest, target, ledger, environment, and fence mismatches fail closed before fence creation; apply leaves the exact fence active on post-mutation failure, never retries a mutation, and does not invoke a production restore",
       },
     },
+    {
+      surface: CONTROL_SCHEMA_PRODUCTION_V79_V85.surface,
+      target: CONTROL_SCHEMA_PRODUCTION_V79_V85.target,
+      triggers: ["irreversible", "authority"],
+      obligations: {
+        provenance:
+          "delegates the temporary owner-only v79-to-v85 schema CLI; plan, verify, apply, and release are built from the exact v85 canonical manifest and the existing clean-checkout/source guard",
+        "pre-mutation-proof":
+          "the production target is fixed and caller environment overrides are refused; before the first fence mutation, apply refuses queued/running Runs and retained leases, atomically rechecks that boundary in the fence transaction, and admits only the exact canonical ledger prefix at v79 or an exact active in-place fence with the canonical prefix at every canonical head v80 through v85, and never accepts a future ledger or predecessor/export fence; every Worker on this database that has a public path or cron must already accept v79 through v85, because a Worker fails closed on a head it does not know (the 2026-12-25 production Workers stop at v82)",
+        "independent-review":
+          "an independent owner review covers the limited direct-fenced v79-to-v85 transition, populated fault-forward rehearsal, production index volume and measured index-build margin for the v85 index, retained backup/bookmark evidence, runtime compatibility cutoff, retained-fence repair path, and the existing exact-fence release checks",
+        "post-conditions":
+          "apply always retains the exact production in-place fence; after the v85-compatible platform runtime and every other Worker bound to the same Control D1 are read back, the separate target-v85 release verifies and releases that exact fence, followed by authenticated Control read/write smoke",
+        reversal:
+          "schema is forward-only and the retained fence is the recovery boundary; a failure at any partial head v80 through v84 is resumed from the same exact source/manifest/fence and repaired forward, never by down-migration or code rollback to a Worker that cannot read the committed head",
+        "failure-handling":
+          "read-only source, manifest, target, ledger, environment, and fence mismatches fail closed before fence creation; apply leaves the exact fence active on post-mutation failure, never retries a mutation, and does not invoke a production restore",
+      },
+    },
     RUNNER_IMAGE_RELEASE_CONTRACT_SURFACE,
     {
       surface: WEBSITE.surface,
@@ -551,6 +705,21 @@ if (!requested || !known.includes(requested)) {
 }
 
 const selected = requested;
+if (selected === CUSTOMER_CONTAINER) {
+  const { runCustomerStaging } = await import("./customer-container-staging.ts");
+  await runCustomerStaging(process.argv.slice(3));
+  process.exit(0);
+}
+if (selected === CUSTOMER_ATTACH && process.argv[3] === "restore") {
+  const { restoreCustomerStaging } = await import("./customer-container-staging.ts");
+  await restoreCustomerStaging(process.argv.slice(4));
+  process.exit(0);
+}
+if (selected === CUSTOMER_ATTACH) {
+  const { runPlatformCustomerRunnerActivation } = await import("./platform-worker-release.ts");
+  await runPlatformCustomerRunnerActivation(process.argv.slice(3));
+  process.exit(0);
+}
 if (selected === "takosumi-runner-next-staging" || selected === "takosumi-runner-next-schema" || selected === "takosumi-runner-next-owner") {
   const { deployRunnerRehearsal } = await import("./next-runner-staging.ts");
   await deployRunnerRehearsal(process.argv.slice(3), selected === "takosumi-runner-next-schema", selected === "takosumi-runner-next-owner");
@@ -699,6 +868,44 @@ if (selected === CONTROL_SCHEMA_PRODUCTION_V75_V79.surface) {
     ...args,
   ]));
 }
+if (selected === CONTROL_SCHEMA_PRODUCTION_V79_V85.surface) {
+  const [command, ...args] = process.argv.slice(3);
+  if (
+    args.some((arg) =>
+      arg === "--environment" || arg.startsWith("--environment=")
+    )
+  ) {
+    die("schema environment is fixed by the selected surface");
+  }
+  if (!["plan", "verify", "apply", "release"].includes(command)) {
+    die("production v79-v85 schema command must be plan, verify, apply, or release");
+  }
+  if (
+    args.some(
+      (arg) =>
+        arg === "--confirm-predecessor-source" ||
+        arg === "--confirm-predecessor-manifest" ||
+        arg.startsWith("--confirm-predecessor-source=") ||
+        arg.startsWith("--confirm-predecessor-manifest=") ||
+        arg === "--confirm-fence-source-commit" ||
+        arg.startsWith("--confirm-fence-source-commit=")
+    )
+  ) {
+    die("production v79-v85 schema does not accept predecessor or forward-repair confirmation");
+  }
+  if (command === "apply" && !args.includes("--retain-maintenance-fence")) {
+    args.push("--retain-maintenance-fence");
+  }
+  const { runControlD1SchemaProductionV79V85Cli } = await import(
+    "../deploy/platform/control_d1_schema_cli.ts"
+  );
+  process.exit(await runControlD1SchemaProductionV79V85Cli([
+    command,
+    "--environment",
+    CONTROL_SCHEMA_PRODUCTION_V79_V85.environment,
+    ...args,
+  ]));
+}
 if (controlSchema) {
   const [command, ...args] = process.argv.slice(3);
   if (
@@ -745,6 +952,24 @@ if (selected === NEXT_ACCOUNT) {
 if (selected === CAPSULE_OWNER_SUBJECT) {
   const { runPlatformCapsuleOwnerSubjectActivation } = await import("./platform-worker-release.ts");
   await runPlatformCapsuleOwnerSubjectActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === FEDERATED_ASSERTION_ISSUER) {
+  const { runPlatformFederatedAssertionActivation } = await import("./platform-worker-release.ts");
+  await runPlatformFederatedAssertionActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === EXECUTION_HOST) {
+  const { runPlatformExecutionHostActivation } = await import("./platform-worker-release.ts");
+  await runPlatformExecutionHostActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === WEB_BILLING) {
+  const { runPlatformWebBillingActivation } = await import("./platform-worker-release.ts");
+  await runPlatformWebBillingActivation(process.argv.slice(3), "staging");
   process.exit(0);
 }
 
@@ -807,6 +1032,18 @@ if (
   process.exit(0);
 }
 
+if (selected === PLATFORM_STAGING_TOPOLOGY.surface) {
+  const { runPlatformStageTopologyRelease } = await import("./platform-worker-release.ts");
+  await runPlatformStageTopologyRelease(process.argv.slice(3));
+  process.exit(0);
+}
+
+if (selected === PLATFORM_STAGING_STATE_EXPORT_REVIEW.surface) {
+  const { runPlatformStateExportReviewRelease } = await import("./platform-worker-release.ts");
+  await runPlatformStateExportReviewRelease(process.argv.slice(3));
+  process.exit(0);
+}
+
 if (
   selected === PLATFORM_STAGING.surface ||
   selected === PLATFORM_PRODUCTION.surface
@@ -835,6 +1072,12 @@ if (selected === CONTRACT_PACKAGE.surface) {
   const { runContractPackageRelease } = await import("./contract-package-release.ts");
   await runContractPackageRelease(process.argv.slice(3));
   process.exit(0);
+}
+
+// Only the website uses the inline publisher. An unhandled surface, plan
+// verb or dry-run flag must never fall through to a real Pages upload.
+if (selected !== WEBSITE.surface || process.argv.length !== 3) {
+  die("the website publisher accepts only takosumi-website with no arguments");
 }
 
 function git(...args) {

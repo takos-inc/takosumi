@@ -28,6 +28,7 @@ async function fixture(legacy = false, selectedAccountId?: string, control?: Pri
   let now = start;
   let refreshes = 0;
   let providerRequests = 0;
+  let subdomain = "fixture";
   let refreshFailure: "terminal" | "temporary" | undefined;
   let expectedRefreshToken = "refresh-fixture";
   let beforeRefresh: (() => Promise<void>) | undefined;
@@ -58,7 +59,7 @@ async function fixture(legacy = false, selectedAccountId?: string, control?: Pri
       }
       if (url.endsWith("/user/tokens/verify")) return Response.json({ success: true, result: { status: "active" } });
       if (url.endsWith("?per_page=2")) return Response.json({ success: true, result: [{ id: account }] });
-      if (url.endsWith("/workers/subdomain")) return Response.json({ success: true, result: { subdomain: "fixture" } });
+      if (url.endsWith("/workers/subdomain")) return Response.json({ success: true, result: { subdomain } });
       if (url.endsWith(account)) return Response.json({ success: true, result: { id: account } });
       throw new Error("Unexpected provider request");
     },
@@ -83,6 +84,7 @@ async function fixture(legacy = false, selectedAccountId?: string, control?: Pri
     materialization: "oauth", ...(registrationHints ? { scopeHints: registrationHints } : {}), values }, authority, null);
   return { store, vault, connection, advance: (elapsed = 3600_000) => { now += elapsed; },
     providerRequests: () => providerRequests,
+    changeSubdomain: () => { subdomain = "changed"; },
     restartWithScopes: (scopes: string) => new StaticSecretConnectionVault({ ...vaultOptions,
       credentialDrivers: referenceCredentialDriversFromEnv({ TAKOSUMI_CLOUDFLARE_OAUTH_CLIENT_ID: "client-id-fixture", TAKOSUMI_CLOUDFLARE_OAUTH_SCOPES: scopes }) }),
     refreshes: () => refreshes, failRefresh: (kind: "terminal" | "temporary" = "terminal") => { refreshFailure = kind; }, recover: () => { refreshFailure = undefined; },
@@ -114,6 +116,164 @@ test("OAuth preserves an explicitly selected account through recipe verification
   expect(JSON.stringify(current.scopeHints)).not.toContain("access-original");
   expect(JSON.stringify(current.scopeHints)).not.toContain("refresh-fixture");
   expect((await f.vault.mint(authority.workspaceId, [provider])).env).toEqual({ CLOUDFLARE_API_TOKEN: "access-original" });
+});
+
+test("unchanged OAuth verification preserves the exact execution revision and still checks the provider", async () => {
+  const f = await fixture(false, account);
+  const id = f.connection.id;
+  await f.vault.test(id, authority, null);
+  const original = await f.store.getConnection(id);
+  const sealed = await f.store.getSecretBlob(id);
+  const reads = f.providerRequests();
+  expect(original?.status).toBe("verified");
+  expect(original?.credentialVerification?.capabilities?.length).toBeGreaterThan(0);
+
+  f.advance(30_000);
+  expect(await f.vault.test(id, authority, null)).toEqual({ status: "verified" });
+  expect(f.providerRequests()).toBeGreaterThan(reads);
+  expect(f.refreshes()).toBe(0);
+  expect(await f.store.getConnection(id)).toEqual(original);
+  expect(await f.store.getSecretBlob(id)).toEqual(sealed);
+});
+
+test("a repeated OAuth verification still loses to a concurrent sealed-material change", async () => {
+  const f = await fixture(false, account);
+  const id = f.connection.id;
+  await f.vault.test(id, authority, null);
+  const original = await f.store.getConnection(id);
+  const sealed = (await f.store.getSecretBlob(id))!;
+  const commit = f.store.commitConnectionTestResult.bind(f.store);
+  let intercepted = false;
+  f.store.commitConnectionTestResult = async input => {
+    intercepted = true;
+    await f.store.putSecretBlob({ ...sealed, rotatedAt: new Date(start + 10_000).toISOString() });
+    return commit(input);
+  };
+  f.advance(30_000);
+  await expect(f.vault.test(id, authority, null)).rejects.toMatchObject({ code: "failed_precondition" });
+  expect(intercepted).toBe(true);
+  expect(await f.store.getConnection(id)).toEqual(original);
+  expect((await f.store.getSecretBlob(id))?.rotatedAt).toBe(new Date(start + 10_000).toISOString());
+});
+
+const grant = "account-settings.read workers-scripts.admin offline_access";
+
+test("automatic renewal proves the same grant and account before keeping an execution revision", async () => {
+  const f = await fixture(false, undefined, undefined, grant);
+  const id = f.connection.id;
+  const vault = f.restartWithScopes(grant);
+  await vault.test(id, authority, null);
+  const original = await f.store.getConnection(id);
+  const sealed = await f.store.getSecretBlob(id);
+  const reads = f.providerRequests();
+  f.advance();
+  expect((await vault.mint(authority.workspaceId, [provider])).env).toEqual({ CLOUDFLARE_API_TOKEN: "access-renewed-1" });
+  expect(f.providerRequests()).toBeGreaterThan(reads + 1);
+  expect(f.refreshes()).toBe(1);
+  expect(await f.store.getConnection(id)).toEqual(original);
+  const rotated = await f.store.getSecretBlob(id);
+  expect(rotated?.ciphertext).not.toBe(sealed?.ciphertext);
+  expect(rotated?.rotatedAt).toBe(new Date(start + 3600_000).toISOString());
+  expect(rotated?.renewalLease).toBeUndefined();
+  f.advance();
+  expect(await vault.test(id, authority, null)).toEqual({ status: "verified" });
+  expect(f.refreshes()).toBe(2);
+  expect(await f.store.getConnection(id)).toEqual(original);
+});
+
+test("a simultaneous connection check waits for the same renewal without replacing its profile", async () => {
+  const f = await fixture(false, undefined, undefined, grant);
+  const vault = f.restartWithScopes(grant);
+  await vault.test(f.connection.id, authority, null);
+  const prior = await f.store.getConnection(f.connection.id);
+  f.advance();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const observedLease = Promise.withResolvers<void>();
+  f.beforeRefresh(async () => { started.resolve(); await release.promise; });
+  const mint = vault.mint(authority.workspaceId, [provider]);
+  await started.promise;
+  const read = f.store.getSecretBlob.bind(f.store);
+  f.store.getSecretBlob = async key => {
+    const blob = await read(key);
+    if (blob?.renewalLease) observedLease.resolve();
+    return blob;
+  };
+  const verify = vault.test(f.connection.id, authority, null);
+  await observedLease.promise;
+  release.resolve();
+  const [, result] = await Promise.all([mint, verify]);
+  expect(result.status).toBe("verified");
+  expect(f.refreshes()).toBe(1);
+  expect(await f.store.getConnection(f.connection.id)).toEqual(prior);
+});
+
+test("same-tick reconnect and verification cannot restore the old execution revision", async () => {
+  const f = await fixture(false, undefined, undefined, grant);
+  const id = f.connection.id;
+  await f.vault.test(id, authority, null);
+  const first = (await f.store.getConnection(id))!;
+  const pending = await f.vault.reconnect(id, {
+    workspaceId: authority.workspaceId, provider, materialization: "oauth",
+    values: cloudflareOAuthValues({ clientId: "client-id-fixture", now: start, tokenResponse: {
+      access_token: "access-reconnected", refresh_token: "refresh-reconnected", expires_in: 3600, scope: grant,
+    } }),
+  }, authority, null);
+  expect(pending.status).toBe("pending");
+  expect(pending.verifiedAt).toBeUndefined();
+  expect(await f.vault.test(id, authority, null)).toEqual({ status: "verified" });
+  const current = (await f.store.getConnection(id))!;
+  expect(current.scopeHints).toEqual(first.scopeHints);
+  expect(current.credentialVerification).toEqual(first.credentialVerification);
+  expect(Date.parse(current.updatedAt)).toBeGreaterThan(Date.parse(first.updatedAt));
+  expect(await f.vault.test(id, authority, null)).toEqual({ status: "verified" });
+  expect(await f.store.getConnection(id)).toEqual(current);
+});
+
+test("a changed account proof during rotation stops minting and requires fresh verification", async () => {
+  const f = await fixture(false, undefined, undefined, grant);
+  const id = f.connection.id;
+  const vault = f.restartWithScopes(grant);
+  await vault.test(id, authority, null);
+  const sealed = await f.store.getSecretBlob(id);
+  f.advance();
+  f.changeSubdomain();
+  await expect(vault.mint(authority.workspaceId, [provider])).rejects.toMatchObject({ reason: "provider_connection_setup_required" });
+  const current = await f.store.getConnection(id);
+  expect(current?.status).toBe("pending");
+  expect(current?.verifiedAt).toBeUndefined();
+  expect(current?.credentialVerification).toBeUndefined();
+  const rotated = await f.store.getSecretBlob(id);
+  expect(rotated?.ciphertext).not.toBe(sealed?.ciphertext);
+  expect(rotated?.renewalLease).toBeUndefined();
+  f.advance(30_000);
+  expect(await vault.test(id, authority, null)).toEqual({ status: "verified" });
+  expect((await f.store.getConnection(id))?.scopeHints?.providerSettings?.workersSubdomain).toBe("changed");
+  expect(f.refreshes()).toBe(1);
+});
+
+test("unknown prior scopes or changed provider evidence produce a new execution revision", async () => {
+  const f = await fixture();
+  const id = f.connection.id;
+  await f.vault.test(id, authority, null);
+  const verified = (await f.store.getConnection(id))!;
+  const original = await f.store.getSecretBlob(id);
+  f.advance();
+  expect(await f.vault.test(id, authority, null)).toEqual({ status: "verified" });
+  const renewed = (await f.store.getConnection(id))!;
+  expect(f.refreshes()).toBe(1);
+  expect(renewed.verifiedAt).not.toBe(verified.verifiedAt);
+  expect((await f.store.getSecretBlob(id))?.ciphertext).not.toBe(original?.ciphertext);
+
+  const changed = { ...renewed, credentialVerification: { ...renewed.credentialVerification!,
+    capabilities: ["fixture.prior-authority.v1"] } };
+  await f.store.putConnection(changed);
+  f.advance(60_000);
+  expect(await f.vault.test(id, authority, null)).toEqual({ status: "verified" });
+  const reverified = (await f.store.getConnection(id))!;
+  expect(f.refreshes()).toBe(1);
+  expect(reverified.verifiedAt).not.toBe(changed.verifiedAt);
+  expect(reverified.credentialVerification).toEqual(verified.credentialVerification);
 });
 
 test("OAuth selected-account declarations keep private and undeclared hint material private", async () => {

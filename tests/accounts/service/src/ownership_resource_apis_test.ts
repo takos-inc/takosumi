@@ -340,6 +340,33 @@ test("workspace-less source ref POST requires account scope, JSON body, and reje
   expect((await handleSourceRefResolutions({ ...appCtx, session: { subject: "member", appIds: ["cap_1"] } }, ["source-ref-resolutions"], "POST"))?.status).toBe(403);
 });
 
+test("source ref metadata comparison requires a run-free resolver and an immutable commit", async () => {
+  const commit = "a".repeat(40);
+  let compared: unknown;
+  const operations = {
+    canReadStableSourceTagWithoutRun: () => true,
+    resolveStableSourceTag: async (_url: string, scope: unknown) => {
+      compared = scope;
+      return { tag: "v2.0.0", currentTag: "v1.0.0", newerThanCurrent: true };
+    },
+  } as unknown as ControlPlaneOperations;
+  const request = (body: Record<string, unknown>, ops = operations) =>
+    handleSourceRefResolutions(context("source-ref-resolutions", ops, "member", "POST", body), ["source-ref-resolutions"], "POST");
+  expect(await (await request({ url: "https://git.example/a.git", currentCommit: commit, metadataOnly: true }))?.json())
+    .toMatchObject({ newerThanCurrent: true });
+  expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
+  for (const body of [
+    { url: "https://git.example/a.git", metadataOnly: true },
+    { url: "https://git.example/a.git", currentCommit: "main", metadataOnly: true },
+    { url: "https://git.example/a.git", currentCommit: commit, metadataOnly: true, extra: 1 },
+  ]) {
+    expect((await request(body))?.status).toBe(400);
+  }
+  expect((await request({ url: "https://git.example/a.git", currentCommit: commit, metadataOnly: true },
+    { ...operations, canReadStableSourceTagWithoutRun: () => false }))?.status).toBe(409);
+  expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
+});
+
 test("workspace-less install uses only canonical personal bootstrap during the freeze", async () => {
   let creates = 0;
   const personal = { id: "ws_bootstrap", type: "personal", ownerUserId: "owner", createdAt: "2026-01-01" };

@@ -39,7 +39,10 @@ import type {
   CapsuleProviderBindingMintEntry,
   ConnectionVault,
 } from "../../adapters/vault/mod.ts";
-import type { OpenTofuControlStore } from "./store.ts";
+import {
+  moduleSecretGenerationOwnerMatches,
+  type OpenTofuControlStore,
+} from "./store.ts";
 import {
   CREDENTIAL_MINT_FAILED_REASON,
   CREDENTIAL_POLICY_FAILED_REASON,
@@ -84,7 +87,32 @@ import {
   providerVersionMeetsRuntimeInputFloor,
   type RunCredentialRecipeManifest,
 } from "takosumi-contract/credential-recipes";
-import { stableJsonDigest } from "../../shared/runtime/digest.ts";
+import { stableJsonDigest, stableStringify } from "../../shared/runtime/digest.ts";
+import { MODULE_SECRET_VARIABLE, moduleSecretKeys } from "../../../lib/rootgen/src/mod.ts";
+import {
+  moduleSecretOwnerRef,
+  type ModuleSecretMaterial,
+  type ModuleSecretScope,
+} from "./module_secret_material.ts";
+import {
+  requirePreparedPlanRunInputs,
+  resolveAppliedPlanInstallConfig,
+} from "./run-engine/prepared_plan_inputs.ts";
+import { readCurrentStatePlanProvenance } from "./run-engine/applied_state_provenance.ts";
+import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
+import { hasValidDerivedTargetSeal } from "../capsules/repository_re_adoption.ts";
+
+const MODULE_SECRET_PROVIDER_INSTANCE = "takosumi.module-secrets/v1";
+const MODULE_SECRET_MATERIAL_REASON = "module_secret_material_unavailable";
+const MODULE_SECRET_WIRING_REASON = "module_secret_wiring_changed";
+
+function refuseModuleSecret(reason: string): never {
+  throw new OpenTofuControllerError(
+    "failed_precondition",
+    `${reason}: reviewed module secret authority changed; create a new plan`,
+    { reason },
+  );
+}
 
 /**
  * Minted provider credential env/file material threaded onto the runner dispatch
@@ -113,7 +141,7 @@ export type RunCredentials = {
   }[];
   readonly manifest: import("takosumi-contract/credential-recipes").RunCredentialRecipeManifest;
   /**
-   * Run-scoped sensitive provider inputs for the declaring provider instance.
+   * Run-scoped sensitive inputs for a declaring provider or child module.
    * Dispatch-only, exactly like `env` / `files`: never persisted, never logged.
    * The runner binds each entry to the named generated-root ephemeral variable
    * and supplies it to `tofu` out of band, so no value reaches the generated
@@ -125,9 +153,9 @@ export type RunCredentials = {
 export interface RunCredentialRuntimeInputs {
   /** Exact generated-root ephemeral variable carrying this map. */
   readonly variableName: string;
-  /** Exact binding names; equals the InstallConfig generatedSecrets bindings. */
+  /** Exact FIFO binding names; module inputs use positional INPUT_XX aliases. */
   readonly names: readonly string[];
-  /** `{}` at plan and destroy; exactly `names` at a create/update apply. */
+  /** Provider maps are empty at plan/destroy; module maps carry exact values in every phase. */
   readonly values: Readonly<Record<string, string>>;
 }
 
@@ -161,6 +189,7 @@ export interface RunCredentialBrokerDependencies {
   ) => Promise<readonly DispatchRuntimeInputs[] | undefined>;
   /** Host materializer for run-scoped sensitive provider inputs. */
   readonly runtimeInputMaterializer?: RuntimeInputMaterializer;
+  readonly moduleSecretMaterial?: ModuleSecretMaterial;
 }
 
 /** Numeric-only, invocation-local Plan broker timings for diagnostics. */
@@ -220,6 +249,7 @@ export class RunCredentialBroker {
     planRun: PlanRun,
   ) => Promise<readonly DispatchRuntimeInputs[] | undefined>;
   readonly #runtimeInputMaterializer?: RuntimeInputMaterializer;
+  readonly #moduleSecretMaterial?: ModuleSecretMaterial;
 
   constructor(dependencies: RunCredentialBrokerDependencies) {
     this.#store = dependencies.store;
@@ -231,6 +261,7 @@ export class RunCredentialBroker {
     this.#policyForPlanRun = dependencies.policyForPlanRun;
     this.#runtimeInputsForPlanRun = dependencies.runtimeInputsForPlanRun;
     this.#runtimeInputMaterializer = dependencies.runtimeInputMaterializer;
+    this.#moduleSecretMaterial = dependencies.moduleSecretMaterial;
   }
 
   async mintRunCredentials(
@@ -314,10 +345,15 @@ export class RunCredentialBroker {
       readonly issuanceGenerationRef?: `sha256:${string}`;
     } = {},
   ): Promise<RunCredentials | undefined> {
-    if (planRun.requiredProviders.length === 0) {
-      return undefined;
-    }
     try {
+      if (planRun.requiredProviders.length === 0) {
+        const runtimeInputs = options.skipRuntimeInputs || options.releaseCommand
+          ? undefined
+          : await this.#mintModuleSecretRuntimeInputs(planRun, phase);
+        return runtimeInputs
+          ? { env: {}, manifest: { bindings: [] }, runtimeInputs }
+          : undefined;
+      }
       if (!planRun.capsuleContext) {
         throw new OpenTofuControllerError(
           "failed_precondition",
@@ -429,7 +465,7 @@ export class RunCredentialBroker {
       const runtimeInputsStartedAt = options.planTimings
         ? performance.now()
         : undefined;
-      const runtimeInputs = options.skipRuntimeInputs
+      const providerRuntimeInputs = options.skipRuntimeInputs
         ? undefined
         : await this.#mintRuntimeInputs(
             planRun,
@@ -437,6 +473,12 @@ export class RunCredentialBroker {
             mintable,
             options.releaseCommand === true,
           );
+      const moduleRuntimeInputs = options.skipRuntimeInputs || options.releaseCommand
+        ? undefined
+        : await this.#mintModuleSecretRuntimeInputs(planRun, phase);
+      const runtimeInputs = providerRuntimeInputs || moduleRuntimeInputs
+        ? [...(providerRuntimeInputs ?? []), ...(moduleRuntimeInputs ?? [])]
+        : undefined;
       if (options.planTimings) {
         options.planTimings.brokerRuntimeInputsMs = finiteElapsedMs(
           runtimeInputsStartedAt!,
@@ -606,6 +648,239 @@ export class RunCredentialBroker {
     }
   }
 
+  /** Opens only the exact module input generation pinned by the reviewed root. */
+  async #mintModuleSecretRuntimeInputs(
+    planRun: PlanRun,
+    phase: "plan" | "apply" | "destroy",
+  ): Promise<readonly RunCredentialRuntimeInputs[] | undefined> {
+    const descriptors = await this.#runtimeInputsForPlanRun?.(planRun);
+    const moduleDescriptors = descriptors?.filter(
+      (entry) => entry.providerInstance === MODULE_SECRET_PROVIDER_INSTANCE,
+    ) ?? [];
+    const capsuleId = planRun.capsuleContext?.capsuleId ?? planRun.capsuleId;
+    const capsule = capsuleId ? await this.#store.getCapsule(capsuleId) : undefined;
+    const currentConfig = capsule
+      ? await this.#store.getInstallConfig(capsule.installConfigId)
+      : undefined;
+    let config = currentConfig;
+    if (planRun.operation === "destroy" && capsule && currentConfig) {
+      const applied = await readCurrentStatePlanProvenance(this.#store, capsule);
+      const currentExecutionEpoch = await this.#store.getCapsuleExecutionAuthorityEpoch(capsule.id);
+      if (capsule.currentStateGeneration > 0 && !applied) {
+        refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+      }
+      config = applied
+        ? await resolveAppliedPlanInstallConfig(
+            this.#store,
+            capsule,
+            currentConfig,
+            applied,
+            currentExecutionEpoch,
+            "destroy",
+          ) ?? currentConfig
+        : currentConfig;
+    }
+    const names = config?.moduleSecretNames;
+    if (names === undefined && moduleDescriptors.length === 0) {
+      if (planRun.operation === "destroy") return undefined;
+      // Removing a declaration cannot silently turn an installed sealed
+      // generation into a credential-free run.
+      if (config?.moduleSecretGeneration !== undefined ||
+        (capsule && await this.#store.getSecretBlob(moduleSecretOwnerRef(capsule.id)))) {
+        refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+      }
+      return undefined;
+    }
+    if (!this.#moduleSecretMaterial) refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+    if (
+      !capsuleId || !capsule || !config || !currentConfig ||
+      capsule.workspaceId !== planRun.workspaceId ||
+      planRun.capsuleId !== capsuleId ||
+      planRun.capsuleContext?.workspaceId !== planRun.workspaceId ||
+      planRun.capsuleContext.capsuleId !== capsuleId ||
+      planRun.capsuleContext.environment !== capsule.environment ||
+      (planRun.operation !== "destroy" && config.id !== capsule.installConfigId) ||
+      (config.workspaceId !== undefined && config.workspaceId !== planRun.workspaceId) ||
+      capsule.status === "destroyed" ||
+      !capsule.sourceId ||
+      !names || moduleDescriptors.length !== 1
+    ) refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+    const descriptor = moduleDescriptors[0]!;
+    try {
+      moduleSecretOwnerRef(capsuleId, config.moduleSecretGeneration);
+    } catch {
+      refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+    }
+    let keys: readonly string[];
+    try {
+      keys = moduleSecretKeys(names);
+    } catch {
+      refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+    }
+    if (
+      descriptor.contract !== "takosumi.dispatch-runtime-inputs/v1" ||
+      descriptor.variableName !== MODULE_SECRET_VARIABLE ||
+      !sameNameSet(descriptor.names, keys) ||
+      descriptor.names.some((name, index) => name !== keys[index]) ||
+      !descriptor.nonce || !descriptor.profileDigest
+    ) refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+    if ((phase === "destroy" && planRun.operation !== "destroy") ||
+      (phase === "apply" && planRun.operation === "destroy")) {
+      refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+    }
+    const modulePath = normalizeCompatibilityReportModulePath(config.modulePath);
+    const snapshot = planRun.sourceSnapshotId
+      ? await this.#store.getSourceSnapshot(planRun.sourceSnapshotId)
+      : undefined;
+    if (
+      planRun.source.kind !== "git" ||
+      !snapshot || snapshot.workspaceId !== capsule.workspaceId ||
+      snapshot.sourceId !== capsule.sourceId ||
+      snapshot.url !== planRun.source.url ||
+      (planRun.source.commit !== undefined &&
+        snapshot.resolvedCommit !== planRun.source.commit) ||
+      normalizeCompatibilityReportModulePath(planRun.source.modulePath) !== modulePath
+    ) refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+    const [ownership, executionEpoch, prepared] = await Promise.all([
+      this.#appOwnership?.getOwnership(capsuleId),
+      this.#store.getCapsuleExecutionAuthorityEpoch(capsuleId),
+      requirePreparedPlanRunInputs(this.#store, planRun),
+    ]);
+    if (
+      !ownership || ownership.capsuleId !== capsuleId ||
+      ownership.managementState !== "active" ||
+      ownership.ownershipEpoch !== planRun.ownershipEpoch ||
+      !planRun.capsuleExecutionAuthorityEpoch ||
+      executionEpoch !== planRun.capsuleExecutionAuthorityEpoch
+    ) refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+    if (planRun.operation !== "destroy") {
+      // The seal's AAD includes the owner identity, but an owner can leave and
+      // later return with the same ID. The creation epoch of this generation
+      // must still match the current authority before its value is opened.
+      const generationConfig = config.moduleSecretGeneration === undefined
+        ? undefined
+        : await this.#store.getInstallConfig(config.moduleSecretGeneration);
+      if (
+        !moduleSecretGenerationOwnerMatches(
+          ownership,
+          capsuleId,
+          config.moduleSecretGeneration,
+          generationConfig,
+        ) ||
+        (generationConfig !== undefined && (
+          generationConfig.workspaceId !== capsule.workspaceId ||
+          !generationConfig.moduleSecretNames ||
+          generationConfig.moduleSecretNames.length !== names.length ||
+          generationConfig.moduleSecretNames.some((name, index) => name !== names[index]) ||
+          normalizeCompatibilityReportModulePath(generationConfig.modulePath) !== modulePath ||
+          !await hasValidDerivedTargetSeal(generationConfig)
+        ))
+      ) {
+        refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+      }
+    }
+    const variableBlock = [
+      `variable "${MODULE_SECRET_VARIABLE}" {`,
+      "  type      = map(string)",
+      "  sensitive = true",
+      "  ephemeral = true",
+      "}",
+    ].join("\n");
+    const variables = prepared.generatedRoot?.files["variables.tf"];
+    const main = prepared.generatedRoot?.files["main.tf"];
+    const reference = `var.${MODULE_SECRET_VARIABLE}[`;
+    if (
+      !variables || !main ||
+      !variables.includes(variableBlock) ||
+      variables.split(`variable "${MODULE_SECRET_VARIABLE}" {`).length !== 2 ||
+      main.split(reference).length !== names.length + 1 ||
+      names.some((name, index) =>
+        !main.includes(`  ${name} = ${reference}"${keys[index]}"]`)
+      )
+    ) refuseModuleSecret(MODULE_SECRET_WIRING_REASON);
+    const scopeBase = {
+      workspaceId: planRun.workspaceId,
+      capsuleId,
+      sourceId: capsule.sourceId,
+      modulePath,
+      names,
+      ...(config.moduleSecretGeneration !== undefined
+        ? { generation: config.moduleSecretGeneration }
+        : {}),
+    };
+    let ownerAccountId = ownership.ownerAccountId;
+    let values: Readonly<Record<string, string>>;
+    try {
+      let current: { readonly nonce: string; readonly profileDigest: string };
+      if (planRun.operation === "destroy") {
+        const original = await this.#moduleSecretMaterial.describeForDestroy(scopeBase);
+        ownerAccountId = original.ownerAccountId;
+        current = original;
+      } else {
+        current = await this.#moduleSecretMaterial.describe({ ...scopeBase, ownerAccountId });
+      }
+      if (
+        current.nonce !== descriptor.nonce ||
+        current.profileDigest !== descriptor.profileDigest
+      ) refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+      const scope: ModuleSecretScope = { ...scopeBase, ownerAccountId };
+      values = await this.#moduleSecretMaterial.open(scope, {
+        nonce: descriptor.nonce,
+        profileDigest: descriptor.profileDigest,
+      });
+    } catch {
+      refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+    }
+    if (!sameNameSet(Object.keys(values), names)) {
+      refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+    }
+    try {
+      assertRuntimeInputValues(names, values);
+    } catch {
+      refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+    }
+    // Opening the seal is asynchronous. Recheck authority after the read so a
+    // concurrent transfer or rebind cannot hand the old value to the runner.
+    const [currentOwnership, currentCapsule, currentEpoch, observedCurrentConfig, observedSelectedConfig] = await Promise.all([
+      this.#appOwnership?.getOwnership(capsuleId),
+      this.#store.getCapsule(capsuleId),
+      this.#store.getCapsuleExecutionAuthorityEpoch(capsuleId),
+      this.#store.getInstallConfig(capsule.installConfigId),
+      config.id === capsule.installConfigId
+        ? Promise.resolve(config)
+        : this.#store.getInstallConfig(config.id),
+    ]);
+    if (
+      currentOwnership?.ownerAccountId !== ownership.ownerAccountId ||
+      currentOwnership?.ownershipEpoch !== ownership.ownershipEpoch ||
+      currentOwnership?.managementEpoch !== ownership.managementEpoch ||
+      currentOwnership?.managementState !== "active" ||
+      currentCapsule?.workspaceId !== capsule.workspaceId ||
+      currentCapsule?.sourceId !== capsule.sourceId ||
+      currentCapsule?.installConfigId !== capsule.installConfigId ||
+      currentCapsule?.currentStateVersionId !== capsule.currentStateVersionId ||
+      currentCapsule?.currentStateGeneration !== capsule.currentStateGeneration ||
+      currentCapsule?.status === "destroyed" ||
+      currentEpoch !== executionEpoch ||
+      !observedCurrentConfig ||
+      stableStringify(observedCurrentConfig) !== stableStringify(currentConfig) ||
+      !observedSelectedConfig?.moduleSecretNames ||
+      observedSelectedConfig.moduleSecretNames.some((name, index) => name !== names[index]) ||
+      observedSelectedConfig.moduleSecretNames.length !== names.length ||
+      normalizeCompatibilityReportModulePath(observedSelectedConfig.modulePath) !== modulePath ||
+      observedSelectedConfig.moduleSecretGeneration !== config.moduleSecretGeneration
+    ) refuseModuleSecret(MODULE_SECRET_MATERIAL_REASON);
+    const aliasValues: Record<string, string> = Object.create(null);
+    names.forEach((name, index) => {
+      aliasValues[keys[index]!] = values[name]!;
+    });
+    return [{
+      variableName: MODULE_SECRET_VARIABLE,
+      names: keys,
+      values: aliasValues,
+    }];
+  }
+
   /**
    * Mints the Apply-only sensitive map for the single provider instance whose
    * installed recipe declares the protocol.
@@ -626,7 +901,9 @@ export class RunCredentialBroker {
     // and no ephemeral variable, so nothing there could consume a map. Minting
     // one would widen exposure past the Apply-only, generated-root-only path.
     if (releaseCommand) return undefined;
-    const descriptor = (await this.#runtimeInputsForPlanRun?.(planRun))?.[0];
+    const descriptor = (await this.#runtimeInputsForPlanRun?.(planRun))?.find(
+      (entry) => entry.providerInstance !== MODULE_SECRET_PROVIDER_INSTANCE,
+    );
     if (!descriptor) {
       // The reviewed plan wired no run-scoped sensitive inputs: a destroy plan,
       // a provider version that cannot accept them yet, or a Capsule whose

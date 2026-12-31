@@ -390,3 +390,57 @@ test("a malformed accepted repository profile fails closed without exposing pars
   });
   expect(JSON.stringify(result)).not.toContain("public_url");
 });
+
+test("only an exact required repository secret is offered as a write-only attempt input", () => {
+  const secret = { name: "service_key", type: "string" as const, required: true,
+    secret: true, label: { en: "Service key" } };
+  const optional = { name: "optional_key", type: "string" as const, required: false,
+    secret: true, label: { en: "Optional key" } };
+  const install = { ...config(), variablePresentation: [secret, optional] };
+  const report = { rootProviderRequirements: [], resources: [] } as unknown as CapsuleCompatibilityReport;
+  const facts = attemptInputFacts({ modulePath: ".", report, installConfig: install,
+    baseConfig: config(), repositoryManifest: true, moduleSecretNames: ["service_key"] });
+  expect(facts).toEqual({ ok: true, facts: expect.objectContaining({ variables: [{
+    name: "service_key", type: "string", required: true, sensitive: true,
+    label: { en: "Service key" },
+  }] }) });
+  if (!facts.ok) throw new Error("expected write-only secret input");
+  expect(checkAttemptVariables(facts.facts, { service_key: "private-value" })).toEqual({ ok: true });
+  expect(checkAttemptVariables(facts.facts, {})).toEqual({
+    ok: false, reason: "install_variable_required", names: ["service_key"],
+  });
+  expect(checkAttemptVariables(facts.facts, { service_key: "private-value", optional_key: "x" })).toEqual({
+    ok: false, reason: "install_variable_unknown", names: ["optional_key"],
+  });
+  expect(JSON.stringify(facts)).not.toContain("private-value");
+  expect(attemptInputFacts({ modulePath: ".", report, installConfig: install,
+    baseConfig: config(), repositoryManifest: true })).toEqual({
+    ok: false, code: "repository_install_ux_secret_materialization_required",
+    message: "This app needs a secret setting that Takosumi cannot accept at install time yet.",
+  });
+});
+
+test("generic scanner defaults stay installable while true/null flags cannot persist", () => {
+  const install = config({ repositoryProfile: false });
+  const report = (declarations: CapsuleCompatibilityReport["rootModuleVariableDeclarations"]) => ({
+    rootProviderRequirements: [], resources: [], rootModuleVariableDeclarations: declarations,
+  }) as unknown as CapsuleCompatibilityReport;
+  for (const declaration of [
+    { name: "token", type: "string" as const, hasDefault: false, sensitive: true, ephemeral: true },
+    { name: "unknown", type: "string" as const, hasDefault: false, sensitive: null },
+    { name: "ephemeral", type: "string" as const, hasDefault: false, ephemeral: null },
+  ]) {
+    expect(attemptInputFacts({ modulePath: ".", report: report([declaration]),
+      installConfig: install, baseConfig: install, repositoryManifest: false })).toEqual({
+        ok: false, code: "generic_opentofu_sensitive_variable_unsupported",
+        message: "This app requires a setting that cannot be safely stored during a generic install.",
+      });
+  }
+  const optional = attemptInputFacts({ modulePath: ".", report: report([
+    { name: "token", type: "string", hasDefault: true, sensitive: true, ephemeral: true },
+    { name: "public_setting", type: "string", hasDefault: false },
+  ]), installConfig: install, baseConfig: install, repositoryManifest: false });
+  expect(optional.ok).toBe(true);
+  if (!optional.ok) throw new Error("expected safe public input");
+  expect(optional.facts.variables.map((variable) => variable.name)).toEqual(["public_setting"]);
+});

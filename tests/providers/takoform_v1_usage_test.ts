@@ -79,6 +79,11 @@ describe("Takoform v1 native usage driver", () => {
                 activeAllowances: 1,
               },
             ],
+          }, {
+            headers: {
+              "x-takoform-resume-url":
+                `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+            },
           });
         }
         if (url === "https://edge.example.com/takoform/v1/allowances?status=active") {
@@ -89,7 +94,8 @@ describe("Takoform v1 native usage driver", () => {
                 status: "active",
                 asset: "USD",
                 maxAmount: "5.00",
-                chargedAmount: "1.25",
+                chargedAmount: "0.75",
+                heldAmount: "0.50",
                 availableAmount: "3.75",
                 windowStartedAt: "2026-12-01T00:00:00Z",
                 windowExpiresAt: "2026-12-31T23:59:59Z",
@@ -112,10 +118,13 @@ describe("Takoform v1 native usage driver", () => {
       periodStart: "2026-12-01T00:00:00.000Z",
       periodEnd: "2026-12-31T23:59:59.000Z",
       manageUrl: "https://edge.example.com/billing",
+      resumeUrl: `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
       budgets: [
         {
           asset: "USD",
           spent: "1.25",
+          spentIsEstimate: true,
+          held: "0.50",
           remaining: "3.75",
           limit: "5.00",
           activeAllowances: 1,
@@ -125,6 +134,74 @@ describe("Takoform v1 native usage driver", () => {
       ],
     });
     expect(JSON.stringify(summary)).not.toContain(fakeToken);
+  });
+
+  test("accepts the resume header only from successful same-origin JSON summaries with a strict signed cursor path", async () => {
+    const valid = `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`;
+    const read = (header: string | undefined, summaryResponse?: Response) =>
+      readTakoformV1Usage({
+        connection: fakeConnection(),
+        values: {
+          TAKOFORM_ENDPOINT: "https://edge.example.com",
+          TAKOFORM_TOKEN: "synthetic-token",
+        },
+        files: [],
+        now: () => NOW,
+        staticEvidence,
+        fetch: async (url) => {
+          if (url.endsWith("/.well-known/takoform")) {
+            return Response.json({
+              api: "takoform.com/v1",
+              baseUrl: "https://edge.example.com/takoform/v1",
+            });
+          }
+          if (url.endsWith("/billing/summary")) {
+            return summaryResponse ?? Response.json(
+              { currencies: [{ asset: "USD", availableBalance: "4.00" }] },
+              { headers: header ? { "x-takoform-resume-url": header } : undefined },
+            );
+          }
+          return Response.json({ items: [] });
+        },
+      });
+
+    expect((await read(valid)).resumeUrl).toBe(valid);
+    const shortestCursor = `https://edge.example.com/account/resume/A.${"B".repeat(43)}`;
+    expect((await read(shortestCursor)).resumeUrl).toBe(shortestCursor);
+    const longestCursor =
+      `https://edge.example.com/account/resume/${"A".repeat(160)}.${"B".repeat(43)}`;
+    expect((await read(longestCursor)).resumeUrl).toBe(longestCursor);
+    for (const invalid of [
+      `https://other.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://10.0.0.1/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://127.0.0.1/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `http://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://edge.example.com:443/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}?next=/`,
+      `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}#fragment`,
+      `https://user@edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}`,
+      valid.replace("/account/resume/", "/account /resume/"),
+      `https://edge.example.com/account/resume/${"A".repeat(161)}.${"B".repeat(43)}`,
+      valid.slice(0, -1),
+      `https://edge.example.com/account/resume/${"A".repeat(32)}.${"B".repeat(43)}/extra`,
+    ]) {
+      expect((await read(invalid)).resumeUrl, invalid).toBeUndefined();
+    }
+
+    const duplicateHeaders = new Headers();
+    duplicateHeaders.append("x-takoform-resume-url", valid);
+    duplicateHeaders.append("x-takoform-resume-url", valid);
+    const duplicated = await read(undefined, Response.json(
+      { currencies: [{ asset: "USD", availableBalance: "4.00" }] },
+      { headers: duplicateHeaders },
+    ));
+    expect(duplicated.resumeUrl).toBeUndefined();
+
+    const failed = await read(undefined, new Response(
+      JSON.stringify({ currencies: [{ asset: "USD", availableBalance: "4.00" }] }),
+      { status: 503, headers: { "content-type": "application/json", "x-takoform-resume-url": valid } },
+    ));
+    expect(failed.resumeUrl).toBeUndefined();
   });
 
   test("falls back to /allowances?status=active canonical Settlement fields when /billing/summary is 404", async () => {
@@ -156,6 +233,7 @@ describe("Takoform v1 native usage driver", () => {
                 asset: "USD",
                 maxAmount: "10.00",
                 chargedAmount: 1e-7,
+                heldAmount: "0.00000000",
                 availableAmount: "9.9999999",
                 windowStartedAt: "2026-12-01T00:00:00Z",
                 windowExpiresAt: "2026-12-31T00:00:00Z",
@@ -176,6 +254,7 @@ describe("Takoform v1 native usage driver", () => {
         {
           asset: "USD",
           spent: "0.0000001",
+          held: "0.00000000",
           remaining: "9.9999999",
           limit: "10.00",
           activeAllowances: 1,
@@ -184,6 +263,127 @@ describe("Takoform v1 native usage driver", () => {
         },
       ],
     });
+  });
+
+  test("keeps summary totals separate from incomplete, mixed and multiple allowance details", async () => {
+    const read = (summaryBody: unknown | undefined, allowanceBody: unknown) =>
+      readTakoformV1Usage({
+        connection: fakeConnection(),
+        values: {
+          TAKOFORM_ENDPOINT: "https://edge.example.com",
+          TAKOFORM_TOKEN: "synthetic-token",
+          TAKOFORM_ALLOWANCE_ID: "alw_primary",
+        },
+        files: [],
+        now: () => NOW,
+        staticEvidence,
+        fetch: async (url) => {
+          if (url.endsWith("/.well-known/takoform")) {
+            return Response.json({
+              api: "takoform.com/v1",
+              baseUrl: "https://edge.example.com/takoform/v1",
+            });
+          }
+          if (url.endsWith("/billing/summary")) {
+            return summaryBody === undefined
+              ? new Response(null, { status: 404 })
+              : Response.json(summaryBody);
+          }
+          return Response.json(allowanceBody);
+        },
+      });
+    const summaryCurrency = {
+      asset: "USD",
+      estimatedSpend: "0.00194053",
+      availableBalance: "9.95448015",
+      activeAllowances: 1,
+    };
+    const primary = {
+      id: "alw_primary",
+      status: "active",
+      asset: "USD",
+      maxAmount: "10.00000000",
+      chargedAmount: "0.00194053",
+      heldAmount: "0.04357932",
+      availableAmount: "9.95448015",
+      windowStartedAt: "2026-11-01T00:00:00Z",
+    };
+
+    const singleDistinctPeriod = await read(
+      {
+        periodStart: "2026-12-01T00:00:00Z",
+        periodEnd: "2027-01-01T00:00:00Z",
+        currencies: [summaryCurrency],
+      },
+      { items: [primary] },
+    );
+    expect(singleDistinctPeriod.periodStart).toBe("2026-12-01T00:00:00.000Z");
+    expect(singleDistinctPeriod.periodEnd).toBe("2027-01-01T00:00:00.000Z");
+    expect(singleDistinctPeriod.budgets?.[0]?.periodStart).toBe("2026-11-01T00:00:00.000Z");
+
+    const multiple = await read(
+      { currencies: [{ ...summaryCurrency, activeAllowances: 2 }] },
+      { items: [primary, { ...primary, id: "alw_other", maxAmount: "1" }] },
+    );
+    expect(multiple.budgets).toEqual([{
+      asset: "USD",
+      spent: "0.00194053",
+      spentIsEstimate: true,
+      remaining: "9.95448015",
+      activeAllowances: 2,
+    }]);
+
+    const partial = await read(
+      { currencies: [summaryCurrency] },
+      { items: [primary], nextCursor: "more" },
+    );
+    expect(partial.budgets).toEqual([{
+      asset: "USD",
+      spent: "0.00194053",
+      spentIsEstimate: true,
+      remaining: "9.95448015",
+      activeAllowances: 1,
+    }]);
+
+    const mismatchedId = await read(
+      { currencies: [summaryCurrency] },
+      { items: [{ ...primary, id: "alw_not_selected" }] },
+    );
+    expect(mismatchedId.budgets).toEqual(partial.budgets);
+
+    const missingAsset = await read(
+      { currencies: [summaryCurrency] },
+      { items: [{ ...primary, asset: undefined }] },
+    );
+    expect(missingAsset.budgets).toEqual(partial.budgets);
+
+    const otherAsset = await read(
+      { currencies: [summaryCurrency] },
+      { items: [{ ...primary, asset: "EUR" }] },
+    );
+    expect(otherAsset.budgets).toEqual([
+      {
+        asset: "USD",
+        spent: "0.00194053",
+        spentIsEstimate: true,
+        remaining: "9.95448015",
+        activeAllowances: 1,
+      },
+      {
+        asset: "EUR",
+        spent: "0.00194053",
+        held: "0.04357932",
+        remaining: "9.95448015",
+        limit: "10.00000000",
+        activeAllowances: 1,
+        periodStart: "2026-11-01T00:00:00.000Z",
+      },
+    ]);
+
+    const withoutSummary = await read(undefined, {
+      items: [primary, { ...primary, id: "alw_other" }],
+    });
+    expect(withoutSummary.budgets).toEqual([{ asset: "USD", activeAllowances: 2 }]);
   });
 
   test("returns unsupported when host has no Settlement (404 / 501) or empty budgets", async () => {
@@ -474,6 +674,40 @@ describe("Takoform v1 dynamic allowance minting", () => {
       TAKOFORM_TOKEN: "synthetic-token",
       TAKOFORM_ALLOWANCE_ID: "alw_active_01",
     });
+  });
+
+  test("never guesses a billing source from ambiguous, partial or display-normalized allowances", async () => {
+    const allowance = { id: "alw_one", status: "active", availableAmount: "0.00000001" };
+    const second = { ...allowance, id: "alw_two" };
+    const select = async (payload: unknown) => {
+      const result = await mintTakoformV1Credentials({
+        connection: fakeConnection({ envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"] }),
+        values: { TAKOFORM_ENDPOINT: "https://api.example.com", TAKOFORM_TOKEN: "synthetic-token" },
+        files: [], now: () => NOW, staticEvidence,
+        fetch: async (url) => Response.json(url.endsWith("/.well-known/takoform") ? {
+          api: "takoform.com/v1", baseUrl: "https://api.example.com/takoform/v1",
+          settlement: { publicOfferings: false },
+        } : payload),
+      });
+      return result.env.TAKOFORM_ALLOWANCE_ID;
+    };
+    expect(await select({ items: [allowance], nextCursor: null })).toBe("alw_one");
+    for (const payload of [
+      { items: [allowance, second] },
+      { items: [second, allowance] },
+      { items: [allowance, null] },
+      { items: [allowance], nextCursor: "page2" },
+      { items: [allowance, { id: "missing_status" }] },
+      { items: [{ ...allowance, id: " alw_one" }] },
+      { items: [{ ...allowance, id: "a".repeat(129) }] },
+      { items: [{ ...allowance, id: "alw_\u0000one" }] },
+      { items: [{ ...allowance, availableAmount: "0.00000000" }] },
+      { items: [{ ...allowance, stoppedAt: NOW.toISOString() }] },
+      { items: [{ ...allowance, windowSeconds: 600 }] },
+      { items: [{ ...allowance, windowExpiresAt: NOW.toISOString() }] },
+    ]) {
+      expect(await select(payload)).toBeUndefined();
+    }
   });
 
   test("preserves existing allowance ID without issuing remote requests", async () => {

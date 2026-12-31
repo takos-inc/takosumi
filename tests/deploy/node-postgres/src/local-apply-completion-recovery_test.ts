@@ -57,7 +57,8 @@ if (Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD !== "1") {
     try {
       await chmod(root, 0o700);
       await mkdir(join(root, "runs"), { mode: 0o700 });
-      child = spawn(process.execPath, ["--no-env-file", "test", import.meta.path], {
+      child = spawn(process.execPath, ["--no-env-file", "test", "--preload",
+        join(import.meta.dir, "../../../runner/toolchain_fixture_preload.ts"), import.meta.path], {
         detached: true,
         env: {
           ...process.env,
@@ -119,6 +120,7 @@ const { handleRunnerRequestWithDependencies } = await import("../../../../runner
 const { acquireRunRootOwnership } = await import("../../../../runner/lib/run_root_ownership.ts");
 const { ensureCustodyDirectory } = await import("../../../../runner/lib/run_completion.ts");
 const { RUN_ROOT } = await import("../../../../runner/lib/constants.ts");
+const { selectOpenTofuToolchain } = await import("../../../../runner/lib/version_selection.ts");
 const ROOT = join(RUN_ROOT, "..", "fixture");
 const FILES = Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_FILES ?? ROOT;
 const ARTIFACTS = join(FILES, "artifacts");
@@ -202,6 +204,7 @@ esac
   return new Uint8Array(await readFile(archive));
 }
 const archiveBytes = await ready();
+const fixtureTofu = await selectOpenTofuToolchain({ requirements: [] });
 const archiveDigest = await digestBytes(archiveBytes);
 const planBytes = savedPlanFixture();
 const planDigest = await digestBytes(planBytes);
@@ -222,7 +225,8 @@ async function job(name: string): Promise<OpenTofuApplyJob> {
   const plan: PlanRun = { id: planId, workspaceId: "workspace_fixture", capsuleId: `capsule_${name}`, operation: "create", runnerProfileId: profile.id, capsuleCurrentStateVersionId: null,
     source: { kind: "git", url: "https://git.example.test/custody.git", commit: "0123456789abcdef0123456789abcdef01234567" }, sourceDigest: archiveDigest,
     requiredProviders: [], status: "succeeded", policy: { status: "passed", reasons: [], checkedAt: 1 }, policyDecisionDigest: `sha256:${"d".repeat(64)}`, variablesDigest: `sha256:${"e".repeat(64)}`,
-    planDigest, planArtifact: { kind: "runner-local", ref: `runner-local://${planId}/tfplan`, digest: planDigest, sizeBytes: planBytes.byteLength }, auditEvents: [], createdAt: 1, updatedAt: 1 };
+    planDigest, planArtifact: { kind: "runner-local", ref: `runner-local://${planId}/tfplan`, digest: planDigest, sizeBytes: planBytes.byteLength,
+      tofuVersion: fixtureTofu.version, tofuSha256: fixtureTofu.sha256 }, auditEvents: [], createdAt: 1, updatedAt: 1 };
   return { planRun: plan, planArtifact: plan.planArtifact!, runnerProfile: profile,
     applyRun: { id, planRunId: planId, workspaceId: plan.workspaceId, capsuleId: plan.capsuleId, operation: "create", runnerProfileId: profile.id, status: "running",
       expected: applyExpectedGuardFromPlanRun(plan), stateBackend: profile.stateBackend, stateLock: { status: "pending", backendRef: stateBackendRef },

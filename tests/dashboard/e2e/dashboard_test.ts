@@ -20,6 +20,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS,
   PORTABLE_EXPECTATIONS,
   PORTABLE_SOURCE_COMMIT,
@@ -44,6 +45,8 @@ import { registerSessionIdentityCases } from "./session_identity_case.ts";
 import { registerSharedSignInCases } from "./shared_sign_in_case.ts";
 import { registerPasswordAuthCases } from "./password_auth_case.ts";
 import { registerInstallPublicUrlCases } from "./install_public_url_case.ts";
+import { registerWebBillingCase } from "./web_billing_case.ts";
+import { registerSharedStagingSignedOutCase } from "./shared_staging_signed_out_case.ts";
 
 type Expectations = {
   readonly appName: string;
@@ -68,6 +71,8 @@ registerSessionIdentityCases(mode);
 registerSharedSignInCases(mode);
 registerPasswordAuthCases(mode);
 registerInstallPublicUrlCases(mode);
+registerWebBillingCase(mode);
+registerSharedStagingSignedOutCase(mode);
 
 const expectedWorkerVersionId =
   mode === "live" || mode === "public-live"
@@ -399,6 +404,7 @@ async function stubProviderDestinationFixture(
 ): Promise<ProviderDestinationFixtureState> {
   const planRunId = "run_provider_plan_e2e";
   const attempts = createInstallAttemptFixture({
+    ...PORTABLE_CUSTOMER_EXECUTION,
     capsuleId: "cap_provider_destination_e2e",
     planRunId,
     resources: coordinates.resources ?? [],
@@ -577,7 +583,7 @@ async function startReadinessBrowserFixture(
   page: Page,
   onReadinessRead: ReadinessRouteHandler,
   onActivityRead?: ReadinessRouteHandler,
-  applyErrorCode?: "apply_failed" | "runner_mutation_indeterminate",
+  applyErrorCode?: "apply_failed" | "runner_mutation_indeterminate" | "runner_mutation_not_dispatched",
   committedStateVersionId?: string,
 ): Promise<ReadinessBrowserFixture> {
   const applyPosts: string[] = [];
@@ -590,6 +596,9 @@ async function startReadinessBrowserFixture(
     type: "apply",
     status: applyErrorCode ? "failed" : "succeeded",
     ...(applyErrorCode ? { errorCode: applyErrorCode } : {}),
+    ...(applyErrorCode === "runner_mutation_not_dispatched" ? {
+      sourceSnapshotId: "snapshot_in_sheet", compatibilityReportId: "report_in_sheet",
+    } : {}),
     ...(committedStateVersionId ? { executionEvidence: {
       runId: "run_provider_apply_e2e", planRunId: "run_provider_plan_e2e",
       action: "apply", outcome: "committed", commit: { stateVersionId: committedStateVersionId },
@@ -667,6 +676,52 @@ test.describe("Takosumi dashboard browser surface", () => {
     "public-live is an unauthenticated read-only profile",
   );
 
+  test("Store install shows each verified Host origin before selection and at Plan review", async ({ page }) => {
+    test.skip(mode !== "portable", "synthetic Host connections are portable-only");
+    const errors = pageErrors(page);
+    const providerSource = "custom.example/acme/host";
+    const hosts = [
+      { id: "host-old", displayName: "Takoserver Rehearsal", endpoint: "https://rehearsal.example.test" },
+      { id: "host-current", displayName: "Takoserver", endpoint: "https://api-staging.example.test" },
+    ].map((host) => ({
+      id: host.id, displayName: host.displayName, providerSource,
+      ownerAccountId: "sub_portable_e2e", workspaceId: "ws_alpha", scope: "workspace", status: "verified",
+      credentialRecipe: { id: "takoform-v1", authMode: "direct_login", secretPartition: "fixture" },
+      scopeHints: { providerSettings: { endpoint: host.endpoint } },
+    }));
+    await page.addInitScript(() => {
+      localStorage.setItem("tg_lang", "en");
+      localStorage.setItem("tcs.stores", JSON.stringify(["https://store.example.test"]));
+    });
+    const listing = {
+      id: "fixtures/host-service", source: { git: "https://github.com/example/host-service.git" },
+      suggestedName: "host-service", name: { ja: "Host Service", en: "Host Service" },
+      description: { ja: "Host fixture.", en: "Host fixture." },
+      badge: { ja: "Add", en: "Add" },
+      createdAt: "2026-08-04T00:00:00.000Z", updatedAt: "2026-08-04T00:00:00.000Z",
+    };
+    await page.route("https://store.example.test/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/tcs/v2/listings") return route.fulfill({ json: { items: [listing] } });
+      if (path === "/tcs/v2/listings/fixtures/host-service") return route.fulfill({ json: listing });
+      if (path === "/tcs/v2/listings/fixtures/host-service/reviews") return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ status: 404 });
+    });
+    await stubProviderDestinationFixture(page, hosts, [{ source: providerSource, moduleLocalName: "host",
+      credentialRequired: true }]);
+    await page.goto("/new", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Host Service", exact: true }).click();
+    await prepareInlineFixture(page);
+    const choice = page.getByTestId("install-connections").getByRole("combobox", { name: "Host / account" });
+    await expect(choice.locator("option[value=host-old]")).toHaveText("Takoserver Rehearsal · https://rehearsal.example.test");
+    await expect(choice.locator("option[value=host-current]")).toHaveText("Takoserver · https://api-staging.example.test");
+    await choice.selectOption("host-current");
+    await expect(page.getByTestId("install-required-connection").first()).toContainText("https://api-staging.example.test");
+    await expect(page.getByTestId("install-plan-target")).toContainText("Takoserver · https://api-staging.example.test");
+    await expect(page.getByTestId("install-plan-target")).not.toContainText("rehearsal.example.test");
+    await assertNoPageErrors(errors);
+  });
+
   for (const errorCode of ["runner_mutation_indeterminate", "apply_failed"] as const) {
     const unknown = errorCode === "runner_mutation_indeterminate";
     test(`install review ${unknown ? "holds an unknown Apply outcome" : "offers retry after a definite Apply failure"}`, async ({ page }) => {
@@ -687,6 +742,64 @@ test.describe("Takosumi dashboard browser surface", () => {
       await assertNoPageErrors(errors);
     });
   }
+
+  test("the install sheet recovers a stopped Apply with one fresh price and no extra dialog", async ({ page }) => {
+    test.skip(mode !== "portable", "isolated first install retry");
+    const errors = pageErrors(page);
+    const fixture = await startReadinessBrowserFixture(
+      page, (route) => route.fulfill({ json: { stateVersions: [] } }), undefined, "runner_mutation_not_dispatched",
+    );
+    const capsuleId = "cap_provider_destination_e2e";
+    const reviewId = `aer_1766800000000_${"a".repeat(32)}_${"c".repeat(64)}`;
+    const capture: string[] = [];
+    const installPath = `/api/v1/capsules/${capsuleId}`;
+    const time = "2026-08-01T00:00:00.000Z";
+    await page.route("**/api/v1/**", async route => {
+      const request = route.request(), path = new URL(request.url()).pathname;
+      if (path === installPath) {
+        return route.fulfill({ json: { capsule: { id: capsuleId, workspaceId: "ws_alpha",
+          name: "cloudflare-service", slug: "cloudflare-service", status: "pending", environment: "staging",
+          installConfigId: "config_in_sheet", currentStateGeneration: 0, compatibilityReportId: "report_in_sheet",
+          createdAt: time, updatedAt: time }, operatorApprovalRequired: true, customerApprovalRequired: false } });
+      }
+      if (path.startsWith(installPath + "/retry-initial-plan")) {
+        expect(request.headers()["idempotency-key"]).toBe("install-retry:run_provider_apply_e2e");
+        expect(request.postDataJSON()).toEqual({ compatibilityReportId: "report_in_sheet" });
+        const approval = request.headers()["x-takosumi-execution-approval"];
+        if (path.endsWith("-review")) {
+          expect(approval).toBeUndefined();
+          capture.push("read");
+          return route.fulfill({ json: { executionReview: { reviewId, action: "retry-initial", capsuleId,
+            runnerProfileId: "verified", computeProvider: "operator", destinationLabel: "Takoserver" } } });
+        }
+        capture.push(approval ?? "no-token");
+        return route.fulfill({ status: 201, json: { run: { id: "run_retry_shown" } } });
+      }
+      if (fixture.applyPosts.length && path === "/api/v1/runs/run_provider_plan_e2e") {
+        return route.fulfill({ json: { run: {
+          id: "run_provider_plan_e2e", capsuleId, workspaceId: "ws_alpha", type: "plan", status: "succeeded",
+          sourceSnapshotId: "snapshot_in_sheet", compatibilityReportId: "report_in_sheet", baseStateGeneration: 0,
+          createdAt: time, createdBy: "portable-e2e",
+        } } });
+      }
+      if (path === "/api/v1/runs/run_retry_shown") {
+        return route.fulfill({ json: { run: { id: "run_retry_shown", capsuleId, workspaceId: "ws_alpha",
+          type: "plan", status: "running", createdAt: time, createdBy: "portable-e2e" } } });
+      }
+      return route.fallback();
+    });
+    await fixture.startApply();
+    const offer = page.getByTestId("initial-retry-offer");
+    await expect(offer).toContainText("Takoserver");
+    expect(capture).toEqual(["read"]);
+    expect(await offer.innerText()).not.toMatch(/Takoserver|\$0\./u);
+    await offer.getByRole("button", { name: "Resume", exact: true }).click();
+    await expect.poll(() => capture).toEqual(["read", "confirm:" + reviewId]);
+    await expect(offer).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(fixture.applyPosts).toHaveLength(1);
+    await assertNoPageErrors(errors);
+  });
 
   for (const stalledAt of ["fetch", "body"] as const) {
     test(`Install review keeps one Run read in flight through ${stalledAt} stalls`, async ({ page }) => {
@@ -1309,8 +1422,21 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByRole("heading", { name: "Noise Service" })).toHaveCount(0);
     await page.getByRole("button", { name: "Readiness Service", exact: true }).click();
     await expect(page.locator(".iv-app-summary")).toContainText("Synthetic fixture: input and activation gated.");
-    await expect(page.getByTestId("install-source-fields").locator(":scope > summary")).toContainText("Latest");
-    await expect(page.getByTestId("install-source-fields").locator("input")).not.toBeVisible();
+    const sourceSettings = page.getByTestId("install-source-fields");
+    const sourceSummary = sourceSettings.locator(":scope > summary");
+    const sourceRef = sourceSettings.locator("input");
+    const latest = sourceSettings.locator("button").filter({ hasText: /^Latest$/u });
+    await expect(sourceSummary).toContainText("Install settings");
+    await expect(sourceSettings).not.toHaveAttribute("open", "");
+    await expect(sourceRef).not.toBeVisible();
+    await sourceSummary.click();
+    await expect(sourceRef).toBeVisible();
+    await expect(sourceRef).toHaveValue("");
+    await expect(latest).toHaveAttribute("aria-pressed", "true");
+    await sourceSummary.click();
+    await expect(sourceRef).not.toBeVisible();
+    await expect(sourceRef).toHaveValue("");
+    await expect(latest).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Retry Store details" })).toHaveCount(0);
     await prepareInlineFixture(page);
@@ -1421,11 +1547,27 @@ test.describe("Takosumi dashboard browser surface", () => {
     )).toBe(true);
   });
 
-  for (const change of ["none", "review", "applied"] as const) {
-    const title = change === "applied"
+  for (const change of ["none", "review", "applied", "approval", "declined", "inline", "updated", "existing", "apply", "wrongPlan"] as const) {
+    const applyFailed = change === "apply" || change === "wrongPlan";
+    const inline = applyFailed || change === "inline" || change === "updated" || change === "existing";
+    const title = change === "apply"
+      ? "shows the paid failed initial Plan action after an Apply stopped before dispatch"
+      : change === "wrongPlan"
+      ? "a failed initial Plan action cannot pay for a different Apply snapshot"
+      : change === "inline"
+      ? "shows one priced action without an extra modal for a paid failed initial Plan"
+      : change === "updated"
+      ? "a paid failed initial Plan rechecks the pinned source before the single priced action"
+      : change === "existing"
+      ? "a paid failed initial Plan can open the already accepted review without a second submission"
+      : change === "applied"
       ? "refuses a failed initial Plan retry when another Apply commits before the click"
       : change === "review"
       ? "refuses a failed initial Plan retry when its reviewed source changes before the click"
+      : change === "approval"
+      ? "asks for the exact execution charge before retrying a failed initial Plan"
+      : change === "declined"
+      ? "keeps the failed initial Plan without resending when execution charges are declined"
       : "retries a failed initial Plan with the same reviewed source without abandoning the Capsule";
     test(title, async ({ page }) => {
       test.skip(
@@ -1436,22 +1578,40 @@ test.describe("Takosumi dashboard browser surface", () => {
       const traffic = monitorDashboardTraffic(page, mode);
       const capsuleId = "cap_retry_initial";
       const oldRunId = "run_initial_failed";
-      const nextRunId = "run_initial_retried";
+      const nextRunId = change === "existing" ? "plan_" + "c".repeat(64) : "run_initial_retried";
+      let previews = 0;
       const compatibilityReportId = "report_initial_reviewed";
       let currentReportId = compatibilityReportId;
       let currentStateGeneration = 0;
       let currentStateVersionId: string | undefined;
-      const mutations: { path: string; body: unknown }[] = [];
+      const mutations: { path: string; body: unknown; approval?: string }[] = [];
+      const executionReviewId = `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`;
       const now = "2026-09-06T00:00:00.000Z";
       await page.route("**/api/v1/**", async (route) => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
+        if (path === `/api/v1/capsules/${capsuleId}/retry-initial-plan-review`) {
+          expect(inline).toBe(true);
+          expect(request.method()).toBe("POST");
+          expect(request.headers()["x-takosumi-execution-approval"]).toBeUndefined();
+          expect(request.headers()["idempotency-key"]).toBe(`install-retry:${oldRunId}`);
+          expect(request.postDataJSON()).toEqual({ compatibilityReportId });
+          previews++;
+          return route.fulfill({ json: change === "existing" ? { existingPlanRunId: nextRunId } : {
+            executionReview: {
+              reviewId: executionReviewId, action: "retry-initial", capsuleId, runnerProfileId: "runner_1",
+              computeProvider: "operator", destinationLabel: "Takoserver",
+            },
+          } });
+        }
         if (request.method() !== "GET") {
-          mutations.push({ path, body: request.postDataJSON() });
+          const approval = request.headers()["x-takosumi-execution-approval"];
+          mutations.push({ path, body: request.postDataJSON(), ...(approval ? { approval } : {}) });
         }
         if (path === `/api/v1/capsules/${capsuleId}`) {
           return route.fulfill({
             json: {
+              ...(inline ? { operatorApprovalRequired: true, customerApprovalRequired: false } : {}),
               capsule: {
                 id: capsuleId,
                 workspaceId: "ws_alpha",
@@ -1471,12 +1631,23 @@ test.describe("Takosumi dashboard browser surface", () => {
           });
         }
         if (path === `/api/v1/capsules/${capsuleId}/retry-initial-plan`) {
+          if ((change === "approval" || change === "declined") &&
+            !request.headers()["x-takosumi-execution-approval"]) {
+            return route.fulfill({ status: 409, json: { error: {
+              code: "app_execution_review_required", details: { executionReview: {
+                reviewId: executionReviewId, action: "retry-initial", capsuleId,
+                runnerProfileId: "runner_1", computeProvider: "operator",
+                destinationLabel: "Takoserver",
+              } },
+            } } });
+          }
           return route.fulfill({
             status: 201,
             json: { run: { id: nextRunId } },
           });
         }
-        const runId = [oldRunId, nextRunId].find((id) =>
+        const reviewedId = "plan_before_failed_apply";
+        const runId = [oldRunId, nextRunId, reviewedId].find((id) =>
           path.startsWith(`/api/v1/runs/${id}`)
         );
         if (runId && path === `/api/v1/runs/${runId}`) {
@@ -1486,11 +1657,12 @@ test.describe("Takosumi dashboard browser surface", () => {
                 id: runId,
                 workspaceId: "ws_alpha",
                 capsuleId,
-                type: "plan",
-                baseStateGeneration: 0,
-                status: runId === oldRunId ? "failed" : "running",
+                ...(applyFailed && runId === oldRunId
+                  ? { type: "apply", planRunId: reviewedId, errorCode: "runner_mutation_not_dispatched" }
+                  : { type: "plan", baseStateGeneration: 0 }),
+                status: runId === oldRunId ? "failed" : runId === reviewedId ? "succeeded" : "running",
                 policyStatus: "pass",
-                sourceSnapshotId: "snapshot_retained",
+                sourceSnapshotId: change === "wrongPlan" && runId === reviewedId ? "other_snapshot" : "snapshot_retained",
                 compatibilityReportId,
                 createdBy: "portable-e2e",
                 createdAt: now,
@@ -1499,7 +1671,9 @@ test.describe("Takosumi dashboard browser surface", () => {
           });
         }
         if (runId && path.endsWith("/logs")) {
-          return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+          return route.fulfill({ json: { diagnostics: applyFailed && runId === oldRunId ? [
+            { severity: "error", code: "runner_mutation_not_dispatched", message: "technical-detail-for-support" },
+          ] : [], auditEvents: [] } });
         }
         if (runId && path.endsWith("/cost")) {
           return route.fulfill({
@@ -1529,34 +1703,93 @@ test.describe("Takosumi dashboard browser surface", () => {
       });
       await gotoDashboardDocument(page, `/runs/${oldRunId}`);
       const retry = page.getByRole("button", {
-        name: /もう一度変更を確認|Review changes again/u,
+        name: change === "existing" ? /続きから開く|Open existing review/u
+          : inline ? /^(?:続きから再開|Resume)$/u
+          : /もう一度変更を確認|Review changes again/u,
       });
       await expect(retry).toBeVisible();
+      if (inline) {
+        expect(mutations).toEqual([]);
+        expect(previews).toBe(1);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        if (change !== "existing") {
+          const offer = page.getByTestId("initial-retry-offer");
+          expect(await offer.innerText()).not.toMatch(/Takoserver|\$0\./u);
+          await offer.locator("summary").click();
+          expect(await offer.innerText()).toContain("Takoserver");
+          expect(await offer.innerText()).toContain("$0.01");
+        }
+      }
       await expect(page.getByRole("button", {
         name: /最新のソースで最初からやり直す|latest source/u,
-      })).toBeVisible();
-      if (change === "review") {
+      })).toBeVisible({ visible: !applyFailed });
+      if (applyFailed) {
+        await expect(page.getByText(/クラウドに変更を送信する前に停止|stopped before sending any changes/u).first()).toBeVisible();
+        const details = page.getByTestId("run-diagnostics-disclosure");
+        await expect(details).toBeVisible();
+        await expect(details).not.toHaveAttribute("open", "");
+        await expect(page.getByText("technical-detail-for-support")).toHaveCount(0);
+        await details.locator("summary").click();
+        await expect(page.getByText("technical-detail-for-support")).toBeVisible();
+        await details.locator("summary").click();
+      }
+      if (change === "review" || change === "updated") {
         currentReportId = "report_replaced_after_page_load";
       } else if (change === "applied") {
         currentStateGeneration = 1;
         currentStateVersionId = "state_committed_after_page_load";
       }
       await retry.click();
-      if (change !== "none") {
+      if (change === "approval" || change === "declined") {
+        const dialog = page.getByRole("dialog");
+        expect(await dialog.innerText()).not.toContain("$0.10");
+        await dialog.locator("summary").click();
+        expect(await dialog.innerText()).toContain("$0.10");
+        await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+        expect(mutations).toEqual([{ path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
+          body: { compatibilityReportId } }]);
+        if (change === "declined") {
+          await dialog.getByRole("button", { name: /Cancel|キャンセル/u }).click();
+          await expect(dialog).toHaveCount(0);
+          await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+          expect(mutations).toHaveLength(1);
+        } else {
+          await dialog.getByRole("button", { name: /^(Continue|続ける)$/u }).click();
+        }
+      }
+      if (change === "wrongPlan") {
+        await expect(page.getByRole("alert")).toBeVisible();
+        await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+        expect(mutations).toEqual([]);
+      } else if (change === "review" || change === "applied" || change === "updated") {
         await expect(page.getByRole("alert")).toContainText(
           /確認結果が古くなりました|The check result is out of date/u,
         );
         await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
         expect(mutations).toEqual([]);
-      } else {
+      } else if (change === "inline" || change === "apply" || change === "existing") {
+        await expect(page).toHaveURL(new RegExp(`/runs/${nextRunId}$`, "u"));
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        expect(mutations).toEqual(change === "existing" ? [] : [{
+          path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
+          body: { compatibilityReportId }, approval: `confirm:${executionReviewId}`,
+        }]);
+      } else if (change === "approval" || change === "none") {
         await expect(page).toHaveURL(new RegExp(`/runs/${nextRunId}$`, "u"));
         expect(mutations).toEqual([{
           path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
           body: { compatibilityReportId },
-        }]);
+        }, ...(change === "approval" ? [{
+          path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
+          body: { compatibilityReportId }, approval: `confirm:${executionReviewId}`,
+        }] : [])]);
       }
       await assertNoPageErrors(errors);
-      traffic.assertNoFailures();
+      if (change === "approval" || change === "declined") {
+        expect(traffic.failures.filter((failure) =>
+          failure.kind !== "response" || failure.status !== 409 ||
+          new URL(failure.url).pathname !== `/api/v1/capsules/${capsuleId}/retry-initial-plan`)).toEqual([]);
+      } else traffic.assertNoFailures();
     });
   }
 
@@ -2344,7 +2577,9 @@ test.describe("Takosumi dashboard browser surface", () => {
       releaseCatalog.resolve();
     }
     await expect(catalog.locator(".tcs-empty")).toContainText("The store could not be reached.");
-    await expect(catalogStatus.filter({ hasText: "The store could not be reached." })).toHaveCount(1);
+    // One failure is one notice, for reading and for announcing.
+    await expect(catalog.getByText("The store could not be reached.")).toHaveCount(1);
+    await expect(catalog.getByRole("alert")).toHaveText("The store could not be reached.");
     await expect(catalogStatus.filter({ hasText: "No matching apps" })).toHaveCount(0);
     await expect(directGit).toBeVisible();
     catalogReadable = true;
@@ -2499,7 +2734,12 @@ test.describe("Takosumi dashboard browser surface", () => {
       await page.getByRole("button", { name: "Example Service", exact: true }).click();
       await expect(page.getByRole("heading", { level: 1 })).toHaveText("Example Service");
       await expect(page.locator(".iv-app-summary")).toContainText("サービスの説明");
-      await expect(page.getByTestId("install-source-fields").locator(":scope > summary")).toContainText("最新");
+      const versionChoice = page.getByTestId("install-source-fields");
+      const versionSummary = versionChoice.locator(":scope > summary");
+      const versionInput = versionChoice.locator("input[name=ref]");
+      const latest = versionChoice.locator("button").filter({ hasText: /^最新$/u });
+      await expect(versionSummary).toContainText("インストール設定");
+      await expect(versionChoice).not.toHaveAttribute("open", "");
       await expect(page.getByRole("heading", { level: 2, name: "Example Service" })).toHaveCount(0);
       await expect(page.getByTestId("install-steps")).toHaveCount(0);
       // Direct Google Play-simple CTA: Install (never Review settings / 設定を確認).
@@ -2512,20 +2752,30 @@ test.describe("Takosumi dashboard browser surface", () => {
       await expect(page.getByTestId("install-source-fields").locator("input")).toHaveCount(1);
       await expect(page.getByTestId("install-source-fields").locator("input")).not.toBeVisible();
       await expect(page.getByTestId("install-source-fields")).not.toHaveAttribute("open");
+      await versionSummary.click();
+      await expect(versionInput).toBeVisible();
+      await expect(versionInput).toHaveValue("");
+      await expect(latest).toHaveAttribute("aria-pressed", "true");
+      await versionSummary.click();
+      await expect(versionInput).not.toBeVisible();
+      await expect(versionInput).toHaveValue("");
+      await expect(latest).toHaveAttribute("aria-pressed", "true");
       await page.screenshot({ path: test.info().outputPath("selected-375.png") });
-      const versionChoice = page.getByTestId("install-source-fields");
       await versionChoice.locator(":scope > summary").focus();
       await page.keyboard.press("Enter");
-      const versionInput = versionChoice.getByRole("textbox", { name: "バージョン（省略可）" });
       await expect(versionInput).toBeVisible();
       await versionChoice.getByRole("button", { name: "開発版" }).click();
       await expect(versionInput).toHaveValue("HEAD");
-      await expect(versionChoice.locator(":scope > summary")).toContainText("開発版");
-      await versionChoice.getByRole("button", { name: "最新", exact: true }).click();
+      await expect(versionChoice.getByRole("button", { name: "開発版" })).toHaveAttribute("aria-pressed", "true");
+      await expect(versionSummary).toContainText("インストール設定");
+      await latest.click();
       await expect(versionInput).toHaveValue("");
-      await expect(versionChoice.locator(":scope > summary")).toContainText("最新");
+      await expect(latest).toHaveAttribute("aria-pressed", "true");
       await versionChoice.locator(":scope > summary").click();
       await expect(versionInput).not.toBeVisible();
+      await expect(versionInput).toHaveValue("");
+      await expect(latest).toHaveAttribute("aria-pressed", "true");
+      await expect(versionSummary).toContainText("インストール設定");
       for (const width of [320, 375, 390, 414, 768, 1440]) {
         await page.setViewportSize({ width, height: 844 });
         await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
@@ -2560,8 +2810,18 @@ test.describe("Takosumi dashboard browser surface", () => {
   const rootReloadCard = /Something went wrong|問題が発生しました/u;
   const homeLink = (page: Page) =>
     page
-      .locator(".sidebar-nav")
+      .getByRole("navigation", { name: /^(Main menu|主なメニュー)$/u })
       .getByRole("link", { name: /^(Home|ホーム)$/u });
+  const activateHomeLink = async (page: Page, touch: boolean) => {
+    const link = homeLink(page);
+    await expect(link).toBeVisible();
+    if (touch) {
+      await expect(link).toBeInViewport({ ratio: 0.8 });
+      await link.tap();
+    } else {
+      await link.click();
+    }
+  };
 
   test("an unreadable run keeps the shell and shows its own recovery", async ({
     page,
@@ -2880,7 +3140,7 @@ test.describe("Takosumi dashboard browser surface", () => {
   }
 
   test("a page that fails to load keeps the nav and recovers on navigation", async ({
-    page,
+    page, hasTouch,
   }) => {
     test.skip(mode !== "portable", "blocking a route chunk is portable-only");
     const errors = pageErrors(page);
@@ -2903,7 +3163,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByText(rootReloadCard)).toHaveCount(0);
 
     // The chrome stays usable: leaving the broken page clears the error.
-    await homeLink(page).click();
+    await activateHomeLink(page, hasTouch);
     await expect(page).toHaveURL(/\/$/u);
     await expect(
       page.getByRole("heading", {
@@ -2962,9 +3222,11 @@ test.describe("Takosumi dashboard browser surface", () => {
       // Wait for any mistaken automatic navigation to commit, even if a
       // second copy of the same error screen would look identical.
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (failure !== "unavailable") await expect.poll(() => checks.length).toBe(1);
+      await expect(reload).not.toHaveAttribute("aria-busy", "true");
       expect(scripts).toEqual(["script", "fetch"]);
       expect(documents).toEqual([]);
-      expect(checks).toEqual([]);
+      expect(checks).toEqual(failure === "unavailable" ? [] : ["fetch"]);
       expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
       expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
       ready = true;
@@ -2973,6 +3235,243 @@ test.describe("Takosumi dashboard browser surface", () => {
       await expect(page).toHaveURL(/\/account$/u);
       expect(documents).toEqual(["/account"]);
       expect(writes).toEqual([]);
+    });
+  }
+
+  for (const withQuery of [false, true]) {
+    test(`a retired initial shell ${withQuery ? "leaves parameterized navigation to the user" : "recovers once from a verified new entry"}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const destination = withQuery ? "/account?from=review" : "/account";
+      const documents: string[] = [];
+      const writes: string[] = [];
+      let inspected = 0;
+      let verified = false;
+      let rechecked = 0;
+      page.on("request", request => {
+        if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/assets/ShellLayout-*.js", route => {
+        if (verified) return route.continue();
+        if (route.request().resourceType() === "fetch") rechecked++;
+        return route.fulfill({ status: 404, body: "" });
+      });
+      await page.route(url => url.pathname === "/", async route => {
+        if (route.request().resourceType() !== "fetch") return route.continue();
+        inspected++;
+        const source = await route.fetch();
+        const html = await source.text();
+        const old = html.match(/\/assets\/startup-[\w-]{8}\.js/u)?.[0];
+        expect(old).toBeTruthy();
+        return route.fulfill({
+          status: 200, contentType: "text/html",
+          body: html.replace(old!, "/assets/startup-next1234.js"),
+        });
+      });
+      await page.route("**/assets/startup-next1234.js", route => {
+        expect(route.request().resourceType()).toBe("fetch");
+        verified = true;
+        return route.fulfill({ status: 200, contentType: "application/javascript", body: "throw Error('probe executed')" });
+      });
+      await page.goto(destination, { waitUntil: "domcontentloaded" });
+      if (withQuery) {
+        const reload = page.getByRole("button", { name: "Reload", exact: true });
+        await expect(reload).toBeVisible();
+        await expect(reload).not.toHaveAttribute("aria-busy", "true");
+        expect(verified).toBe(false);
+        expect(inspected).toBe(0);
+        expect(documents).toEqual(["/account"]);
+        expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+      } else {
+        await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+        expect(inspected).toBe(1);
+        expect(verified).toBe(true);
+        expect(documents).toEqual(["/account", "/account"]);
+        const marker = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
+        expect(JSON.parse(marker ?? "null")?.href).toBe(page.url());
+      }
+      expect(rechecked).toBe(1);
+      expect(writes).toEqual([]);
+    });
+  }
+
+  const savedAttemptEntry = "/new?installPlan=gip_0123456789abcdef";
+  for (const scenario of [
+    { name: "saved attempt GET", destination: savedAttemptEntry, automatic: true },
+    { name: "a persistently missing saved attempt entry", destination: savedAttemptEntry, automatic: true, persist: true },
+    { name: "extra query", destination: `${savedAttemptEntry}&source=other`, automatic: false },
+    { name: "callback parameter", destination: `${savedAttemptEntry}&callback=code`, automatic: false },
+    { name: "fragment", destination: `${savedAttemptEntry}#review`, automatic: false },
+    { name: "mounted draft input", destination: savedAttemptEntry, automatic: false, input: true },
+  ] as const) {
+    test(`a retired entry on ${scenario.name} ${scenario.automatic ? "reopens only the saved GET" : "keeps manual recovery"}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      if ("input" in scenario) await page.addInitScript(() => {
+        const mount = () => {
+          const root = document.getElementById("root");
+          if (!root) return false;
+          const input = document.createElement("input");
+          input.value = "unsaved draft";
+          input.id = "unsaved-recovery-probe";
+          root.append(input);
+          return true;
+        };
+        if (!mount()) {
+          const observer = new MutationObserver(() => { if (mount()) observer.disconnect(); });
+          observer.observe(document, { childList: true, subtree: true });
+        }
+      });
+      const documents: string[] = [];
+      const writes: string[] = [];
+      let inspected = 0;
+      let verified = false;
+      let planReads = 0;
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (request.isNavigationRequest()) documents.push(request.url());
+        if (request.method() !== "GET") writes.push(request.method());
+        if (url.pathname === "/api/v1/install-plans/gip_0123456789abcdef" && request.method() === "GET") planReads++;
+      });
+      await page.route("**/assets/ShellLayout-*.js", route =>
+        verified && !("persist" in scenario) ? route.continue() : route.fulfill({ status: 404, body: "" }),
+      );
+      await page.route(url => url.pathname === "/", async route => {
+        if (route.request().resourceType() !== "fetch") return route.continue();
+        inspected++;
+        const source = await route.fetch();
+        const html = await source.text();
+        const old = html.match(/\/assets\/startup-[\w-]{8}\.js/u)?.[0];
+        expect(old).toBeTruthy();
+        return route.fulfill({ status: 200, contentType: "text/html",
+          body: html.replace(old!, "/assets/startup-next1234.js") });
+      });
+      await page.route("**/assets/startup-next1234.js", route => {
+        expect(route.request().resourceType()).toBe("fetch");
+        verified = true;
+        return route.fulfill({ status: 200, contentType: "application/javascript", body: "throw Error('probe executed')" });
+      });
+      await page.goto(scenario.destination, { waitUntil: "domcontentloaded" });
+      if (scenario.automatic) {
+        await expect.poll(() => documents.length).toBe(2);
+        expect(inspected).toBe(1);
+        expect(verified).toBe(true);
+        // The second request is counted before its document replaces this one.
+        await expect(async () => {
+          const marker = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
+          expect(JSON.parse(marker ?? "null")).toMatchObject({ href: page.url(), once: true });
+        }).toPass({ timeout: 10_000 });
+        // Keep the script missing across the automatic reload in the failure
+        // case. A successful immutable module can remain in a WebKit cache.
+        if ("persist" in scenario) {
+          const reload = page.getByRole("button", { name: "Reload", exact: true });
+          await expect(reload).toBeVisible();
+          await expect(reload).not.toHaveAttribute("aria-busy", "true");
+          expect(planReads).toBe(0);
+        } else {
+          await expect.poll(() => planReads).toBe(1);
+          await expect(page.getByRole("heading", { name: "App", exact: true })).toBeVisible();
+        }
+        expect(documents).toEqual([page.url(), page.url()]);
+        expect(inspected).toBe(1);
+      } else {
+        await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        expect(documents).toHaveLength(1);
+        expect(inspected).toBe(0);
+        expect(verified).toBe(false);
+        expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+      }
+      expect(writes).toEqual([]);
+    });
+  }
+
+  test("a retired route chunk reopens its destination only after a new dashboard entry is available", async ({ page }) => {
+    test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+    await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+    await gotoDashboardDocument(page, "/");
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    const requests: string[] = [];
+    const writes: string[] = [];
+    let replacementVerified = false;
+    page.on("request", request => {
+      if (request.isNavigationRequest()) requests.push(routePath(request.url()));
+      if (request.method() !== "GET") writes.push(request.method());
+    });
+    await page.route("**/assets/AccountView-*.js", route =>
+      replacementVerified ? route.continue() : route.fulfill({ status: 404, body: "" }),
+    );
+    await page.route(url => url.pathname === "/", async route => {
+      if (route.request().resourceType() !== "fetch") return route.continue();
+      const response = await route.fetch();
+      const html = await response.text();
+      const oldEntry = html.match(/\/assets\/startup-[\w-]{8}\.js/u)?.[0];
+      expect(oldEntry).toBeTruthy();
+      return route.fulfill({
+        status: 200, contentType: "text/html",
+        body: html.replace(oldEntry!, "/assets/startup-next1234.js"),
+      });
+    });
+    await page.route("**/assets/startup-next1234.js", route => {
+      expect(route.request().resourceType()).toBe("fetch");
+      replacementVerified = true;
+      return route.fulfill({ status: 200, contentType: "application/javascript", body: "globalThis.unexpectedProbeExecution = true;" });
+    });
+    await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+    await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/account$/u);
+    expect(replacementVerified).toBe(true);
+    expect(requests).toEqual(["/account"]);
+    expect(writes).toEqual([]);
+    const cooldown = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
+    expect(JSON.parse(cooldown ?? "null")?.href).toBe(page.url());
+    expect(await page.evaluate(() => "unexpectedProbeExecution" in globalThis)).toBe(false);
+  });
+
+  for (const unavailable of ["entry", "script", "foreign"] as const) {
+    test(`a retired chunk keeps the shell when the replacement ${unavailable} is unavailable`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await gotoDashboardDocument(page, "/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const shell = await page.locator("main").elementHandle();
+      const requests: string[] = [];
+      const assetProbes: string[] = [];
+      const foreignRequests: string[] = [];
+      let entryProbes = 0;
+      page.on("request", request => {
+        if (request.isNavigationRequest()) requests.push(routePath(request.url()));
+        if (request.resourceType() === "fetch" && routePath(request.url()) === "/") entryProbes += 1;
+        if (request.resourceType() === "fetch" && request.url().includes("startup-next1234")) assetProbes.push(request.url());
+        if (request.url().includes("untrusted.example")) foreignRequests.push(request.url());
+      });
+      await page.route("**/assets/AccountView-*.js", route => route.fulfill({ status: 404, body: "" }));
+      await page.route(url => url.pathname === "/", async route => {
+        if (route.request().resourceType() !== "fetch") return route.continue();
+        if (unavailable === "entry") return route.fulfill({ status: 503, body: "" });
+        const response = await route.fetch();
+        const html = await response.text();
+        return route.fulfill({ status: 200, contentType: "text/html", body: html.replace(
+          /\/assets\/startup-[\w-]{8}\.js/u,
+          unavailable === "foreign" ? "https://untrusted.example/assets/startup-next1234.js" : "/assets/startup-next1234.js",
+        ) });
+      });
+      await page.route("**/assets/startup-next1234.js", route =>
+        route.fulfill({ status: 503, contentType: "application/javascript", body: "" }),
+      );
+      await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+      const card = page.getByRole("alert");
+      const reload = card.getByRole("button", { name: "Reload", exact: true });
+      await expect(reload).toBeVisible();
+      await expect.poll(() => entryProbes).toBe(1);
+      if (unavailable === "script") await expect.poll(() => assetProbes.length).toBe(1);
+      await expect(reload).not.toHaveAttribute("aria-busy", "true");
+      expect(requests).toEqual([]);
+      expect(assetProbes.length).toBe(unavailable === "script" ? 1 : 0);
+      expect(foreignRequests).toEqual([]);
+      expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
+      expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
     });
   }
 

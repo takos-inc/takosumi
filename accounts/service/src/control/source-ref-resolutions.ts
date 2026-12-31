@@ -20,17 +20,27 @@ export async function handleSourceRefResolutions(
   }
   const body = await readJsonObject(ctx.request);
   const url = body ? stringValue(body.url) : undefined;
-  if (!body || !url || Object.keys(body).some((key) => key !== "url")) {
+  const currentCommit = body?.currentCommit;
+  const metadataOnly = body?.metadataOnly === true;
+  if (!body || !url || Object.keys(body).some((key) => !["url", "currentCommit", "metadataOnly"].includes(key)) ||
+    (currentCommit !== undefined && (typeof currentCommit !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(currentCommit))) ||
+    (body.metadataOnly !== undefined && body.metadataOnly !== true) ||
+    (metadataOnly && currentCommit === undefined)) {
     return errorJson(
       "invalid_request",
-      "body must contain only a non-empty url",
+      "body must contain a url and valid options; metadataOnly requires currentCommit",
       400,
       ctx.request,
     );
   }
+  if (metadataOnly && !ctx.operations.canReadStableSourceTagWithoutRun?.()) {
+    return errorJson("metadata_only_unavailable", "Run-free source tag metadata is unavailable.", 409, ctx.request);
+  }
   return json(
     await ctx.operations.resolveStableSourceTag(url, {
       accountId: ctx.session.subject,
+      ...(currentCommit ? { currentCommit: currentCommit.toLowerCase() } : {}),
+      ...(metadataOnly ? { metadataOnly: true } : {}),
     }),
   );
 }

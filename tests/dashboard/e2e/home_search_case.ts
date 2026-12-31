@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
-import { PORTABLE_APPS } from "./fixture-data.ts";
+import { PORTABLE_APPS, portableCapsule, portableCapsuleApp } from "./fixture-data.ts";
 
 function app(id: string, name: string) {
   return { ...PORTABLE_APPS[0], capsuleId: id, name, displayName: name, screens: [] };
@@ -15,22 +15,6 @@ function activityKey() {
     "sub_portable_e2e", "sub_portable_e2e", "ws_alpha",
   ])).digest("hex");
 }
-function preparingInstallStatus(id: string) {
-  const capsuleId = "cap_pending_notes";
-  const planRunId = "plan_pending_notes";
-  const now = new Date().toISOString();
-  return {
-    installPlan: {
-      id, workspaceId: "ws_alpha", createdBy: "sub_portable_e2e", mode: "attempt", operation: "install",
-      requestDigest: "sha256:fixture", source: { name: "Pending Notes", url: "https://example.test/notes.git", ref: "main", path: "." },
-      capsule: { name: "Pending Notes", environment: "production" }, options: {}, phase: "reviewable",
-      capsuleId, planRunId, generation: 1, createdAt: now, updatedAt: now,
-    },
-    backgroundInstall: { stage: "preparing" },
-    nextAction: "review_run", userAction: { kind: "review_run", capsuleId, planRunId },
-    links: { self: `/api/v1/install-plans/${id}` },
-  };
-}
 function initialsFit(label: Element): boolean {
   const text = document.createRange();
   text.selectNodeContents(label);
@@ -40,17 +24,644 @@ function initialsFit(label: Element): boolean {
     ink.top >= face.top - 1 && ink.bottom <= face.bottom + 1;
 }
 
-async function openHome(page: Page) {
+async function openHome(page: Page, viewport = { width: 1440, height: 900 }) {
   await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize(viewport);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("searchbox", { name: "Search your apps" })).toBeVisible();
   return page.getByTestId("home-apps");
 }
 
+async function emptyUnfinishedHistory(page: Page): Promise<void> {
+  await page.route(url => url.pathname === "/api/v1/install-plans" &&
+    url.searchParams.get("includeFailed") === "1", route =>
+    route.fulfill({ json: { includeFailed: true, installPlans: [] } }));
+}
+
 export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
+
+    test("mixed launcher keeps every installed app in one list on mobile and desktop", async ({ page }) => {
+      await page.addInitScript(() => {
+        if (!localStorage.getItem("tg_lang")) localStorage.setItem("tg_lang", "en");
+      });
+      await page.setViewportSize({ width: 375, height: 812 });
+      const rows = [
+        { ...app("chat", "Yurucommu"), screens: [{ interfaceId: "chat-home", url: "https://apps.example.test/chat" }] },
+        { ...app("manage", "Takosumi"), primaryAction: "view_resources" },
+        ...Array.from({ length: 4 }, (_, index) => ({
+          ...app(`cloud_${index}`, `Cloud ${index + 1}`), state: "needs_attention", primaryAction: "fix_connection",
+          applied: true, ...(index === 1 ? { removalIssue: "incomplete" } : {}),
+        })),
+        { ...app("sign_in", "Old sign-in"), state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" },
+      ];
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/"))
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+        const q = new URL(route.request().url()).searchParams.get("q")?.toLowerCase() ?? "";
+        return route.fulfill({ json: { projection: "home", apps: rows.filter(row => row.name.toLowerCase().includes(q)),
+          ...(q ? { appliedQuery: q } : {}) } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const tiles = home.getByTestId("home-app");
+      await expect(tiles).toHaveCount(7);
+      await expect(tiles.first()).toHaveAttribute("data-capsule-id", "chat");
+      await expect(tiles.first()).toHaveAttribute("data-app-opens", "true");
+      await expect(home.getByTestId("home-other-group")).toHaveCount(0);
+      await expect(home.getByTestId("home-background-disclosure")).toHaveCount(0);
+      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("Settings and history");
+      const unfinished = home.locator('[data-capsule-id="cloud_1"]');
+      await expect(unfinished).toContainText("Review unfinished removal");
+      await expect(unfinished).not.toContainText("Check cloud connection");
+      await expect(unfinished).toHaveAttribute("data-app-opens", "false");
+      await expect(unfinished.locator(".av-tile")).toHaveAttribute("href", "/apps/cloud_1#attention");
+      await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("Check cloud connection");
+      await expect(home.locator('[data-capsule-id="sign_in"]')).toContainText("Check sign-in");
+      await page.screenshot({ path: test.info().outputPath("home-unified-en-mobile.png"), fullPage: true });
+      for (const width of [320, 375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 812 });
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await expect(tiles).toHaveCount(7);
+        await expect(home.locator('[data-capsule-id="manage"] .av-tile')).toHaveAttribute("href", "/apps/manage");
+      }
+      await page.screenshot({ path: test.info().outputPath("home-unified-en-desktop.png"), fullPage: true });
+      const search = home.getByRole("searchbox", { name: "Search your apps" });
+      await search.fill("Cloud");
+      await expect(tiles).toHaveCount(4);
+      await search.fill("Yurucommu");
+      await expect(tiles).toHaveCount(1);
+      await search.fill("");
+      await expect(tiles).toHaveCount(7);
+      await home.getByRole("button", { name: "Manage apps" }).click();
+      await expect(tiles).toHaveCount(7);
+      await expect(tiles.first().locator(".av-tile")).toHaveAttribute("href", "/apps/chat");
+      await home.getByRole("button", { name: "Done" }).click();
+      await page.evaluate(() => localStorage.setItem("tg_lang", "ja"));
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(home.getByRole("searchbox", { name: "アプリを検索" })).toBeVisible();
+      await expect(tiles).toHaveCount(7);
+      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("設定と履歴");
+      await expect(unfinished).toContainText("削除の続きを確認");
+      await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("クラウド接続を確認");
+      await page.setViewportSize({ width: 375, height: 812 });
+      await expect.poll(() => tiles.evaluateAll(rows => {
+        const entries = rows.map(row => row.getBoundingClientRect());
+        return entries.every((box, i) => i === 0 || box.top >= entries[i - 1]!.bottom - 1);
+      })).toBe(true);
+      await expect.poll(() => home.locator(".av-tile-state").evaluateAll(captions =>
+        captions.every(el => el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight) + 1),
+      )).toBe(true);
+      await page.screenshot({ path: test.info().outputPath("home-unified-ja-mobile.png") });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.screenshot({ path: test.info().outputPath("home-unified-ja-desktop.png"), fullPage: true });
+      expect(writes).toEqual([]);
+    });
+
+    test("critical and still-unknown apps remain visible in the same list", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const rows = [
+        { ...app("chat", "Yurucommu"), screens: [{ interfaceId: "chat-home", url: "https://apps.example.test/chat" }] },
+        { ...app("manage", "Takosumi management"), role: "owner", primaryAction: "view_resources" },
+        { ...app("cloud", "Cloud connection"), state: "needs_attention", primaryAction: "fix_connection" },
+        { ...app("review", "Needs approval"), state: "needs_attention", primaryAction: "review" },
+        { ...app("remove", "Removal action"), state: "needs_attention", primaryAction: "cancel_uninstall" },
+        { ...app("installing", "Install in progress"), applied: true, state: "installing", primaryAction: "review" },
+        { ...app("unknown", "Unverified app"), primaryAction: "open" },
+      ];
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: rows } }));
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const tiles = home.getByTestId("home-app");
+      await expect(tiles).toHaveCount(7);
+      for (const id of ["chat", "review", "remove", "installing", "unknown", "manage", "cloud"]) {
+        await expect(home.locator(`[data-capsule-id="${id}"]`)).toBeVisible();
+      }
+      await expect(home.getByTestId("home-other-group")).toHaveCount(0);
+    });
+
+    test("all apps remain visible when none is currently openable", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const rows = [
+        { ...app("manage", "Takosumi management"), role: "owner", primaryAction: "view_resources" },
+        { ...app("cloud", "Cloud connection"), state: "needs_attention", primaryAction: "fix_connection" },
+        { ...app("review", "Needs approval"), state: "needs_attention", primaryAction: "review" },
+      ];
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: rows } }));
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByTestId("home-app")).toHaveCount(3);
+      await expect(home.getByTestId("home-background-disclosure")).toHaveCount(0);
+      await expect(home.locator('[data-capsule-id="manage"]')).toBeVisible();
+      await expect(home.locator('[data-capsule-id="cloud"]')).toBeVisible();
+      await expect(home.locator('[data-capsule-id="review"]')).toBeVisible();
+    });
+
+    test("a verified safe failed update moves into the usable group without losing keyboard focus", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const old = { ...app("cap_repository_office", "Office with failed update"), state: "needs_attention",
+        primaryAction: "retry", screens: [{ interfaceId: "office-home", url: "https://apps.example.test/office" }] };
+      const healthy = { ...app("healthy", "Healthy app"),
+        screens: [{ interfaceId: "healthy-home", url: "https://apps.example.test/healthy" }] };
+      let release!: () => void;
+      const detailAllowed = new Promise<void>(resolve => { release = resolve; });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [old, healthy] } }));
+      await page.route(url => url.pathname === "/api/v1/capsules/cap_repository_office/app", async route => {
+        await detailAllowed;
+        const capsule = portableCapsule("cap_repository_office")!;
+        return route.fulfill({ json: { app: {
+          ...portableCapsuleApp(capsule), state: "needs_attention", primaryAction: "retry", viewerRole: "owner",
+          latestRun: { id: "run-update", type: "apply", status: "failed", createdAt: "2026-12-21T00:00:00Z" },
+          problems: [{ code: "run_failed", severity: "error", runType: "apply", runId: "run-update", errorCode: "provider_apply_failed" }],
+        } } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const tile = home.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+      await expect(tile).toBeVisible();
+      await expect(tile).toHaveAttribute("href", "/apps/cap_repository_office#attention");
+      await tile.focus();
+      release();
+      await expect(home.getByTestId("home-app").first()).toHaveAttribute("data-capsule-id", "healthy");
+      await expect(tile).toHaveAttribute("data-open-route", /.+/u);
+      await expect(tile).toBeFocused();
+      await expect(home.getByTestId("home-other-group")).toHaveCount(0);
+    });
+
+    test("Home management opens the app overview while status and Uninstall keep their routes", async ({ page }) => {
+      const id = "cap_repository_office";
+      const row = { ...app(id, "App with failed removal"), role: "owner", state: "needs_attention",
+        primaryAction: "retry" };
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+        route => route.fulfill({ json: { projection: "home", apps: [row] } }));
+      await page.route(url => url.pathname === `/api/v1/capsules/${id}/app`, route => {
+        const capsule = portableCapsule(id)!;
+        return route.fulfill({ json: { app: {
+          ...portableCapsuleApp(capsule), viewerRole: "owner", state: "needs_attention",
+          primaryAction: "retry", latestRun: {
+            id: "run_failed_removal", type: "destroy_apply", status: "failed", createdAt: "2026-12-21T00:00:00Z",
+          },
+          problems: [{ code: "run_failed", severity: "error", runType: "destroy_apply", runId: "run_failed_removal" }],
+        } } });
+      });
+      const home = await openHome(page, page.viewportSize() ?? undefined);
+      let tile = home.locator(`[data-capsule-id="${id}"]`);
+      await expect(tile.locator(".av-tile")).toHaveAttribute("href", `/apps/${id}#attention`);
+      await tile.getByTestId("home-app-menu-btn").click();
+      const menu = tile.getByRole("menu");
+      const manage = menu.getByRole("menuitem", { name: "Manage & settings" });
+      const uninstall = menu.getByRole("menuitem", { name: "Uninstall" });
+      await expect(manage).toBeFocused();
+      await expect(manage).toHaveAttribute("href", `/apps/${id}`);
+      await expect(uninstall).toHaveAttribute("href", `/apps/${id}?action=uninstall#danger`);
+      await manage.click();
+      await expect(page).toHaveURL(url => url.pathname === `/apps/${id}` && !url.hash && !url.search);
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      await expect(page.getByTestId("app-management").locator('[data-app-section-link="settings"]')).toBeVisible();
+
+      await page.goto("/");
+      await home.getByTestId("home-manage-toggle").click();
+      tile = home.locator(`[data-capsule-id="${id}"]`);
+      await expect(tile.locator(".av-tile")).toHaveAttribute("href", `/apps/${id}`);
+      await tile.locator(".av-tile").click();
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      await expect(page.getByTestId("app-management").locator('[data-app-section-link="settings"]')).toBeVisible();
+
+      await page.goto("/");
+      tile = home.locator(`[data-capsule-id="${id}"]`);
+      await tile.getByTestId("home-app-menu-btn").click();
+      await tile.getByRole("menuitem", { name: "Uninstall" }).click();
+      await expect(page).toHaveURL(url => url.pathname === `/apps/${id}` &&
+        url.search === "?action=uninstall" && url.hash === "#danger");
+    });
+
+    test("Manage finds only reverified owner initial installs on request, across account pages", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await emptyUnfinishedHistory(page);
+      await page.setViewportSize({ width: 375, height: 812 });
+      const reads: string[] = [];
+      const details: string[] = [];
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/"))
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "home") return route.fulfill({ json: {
+          projection: "home", apps: [], ...(url.searchParams.has("q") ? { appliedQuery: "" } : {}),
+        } });
+        reads.push(url.search);
+        if (!url.searchParams.has("cursor")) return route.fulfill({ json: { apps: [
+          { capsuleId: "draft_owner", name: "Failed paid Plan", role: "owner", applied: false,
+            state: "needs_attention", primaryAction: "retry" },
+          { capsuleId: "draft_member", name: "Another account", role: "member", applied: false,
+            state: "installing", primaryAction: "review" },
+          { capsuleId: "draft_downgraded", name: "Role changed", role: "owner", applied: false,
+            state: "needs_attention", primaryAction: "retry" },
+        ], nextCursor: "second" } });
+        return route.fulfill({ json: { apps: [
+          { capsuleId: "draft_revoked", name: "Access changed", role: "owner", applied: false,
+            state: "installing", primaryAction: "review" },
+        ] } });
+      });
+      await page.route(url => /^\/api\/v1\/capsules\/draft_(?:owner|revoked|member|downgraded)\/app$/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/")[4]!;
+        details.push(id);
+        if (id === "draft_revoked") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
+        return route.fulfill({ json: { app: { kind: "takosumi.capsule-app@v1", capsuleId: id,
+          workspaceId: "ws_alpha", viewerRole: id === "draft_downgraded" ? "member" : "owner", applied: false,
+          state: "needs_attention", name: "Failed paid Plan", primaryAction: "retry",
+          problems: [], screens: [], version: {}, progress: {}, uninstall: {} } } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      expect(reads).toEqual([]);
+      expect(details).toEqual([]);
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByText("Failed paid Plan", { exact: false })).toBeVisible();
+      await expect(recovery.getByRole("link", { name: "Details: Failed paid Plan" })).toHaveAttribute("href", "/apps/draft_owner");
+      await expect(recovery).not.toContainText("Another account");
+      await expect(recovery).not.toContainText("Role changed");
+      await expect(recovery).not.toContainText("Access changed");
+      expect(reads).toEqual(["", "?cursor=second"]);
+      expect(details).toEqual(["draft_owner", "draft_downgraded", "draft_revoked"]);
+      expect(writes).toEqual([]);
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+
+    test("Manage reopens the owner's failed or paused pre-app setup without starting work", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const plan = (id: string, name: string, phase: string, createdBy = "sub_portable_e2e", capsuleId?: string) => ({
+        installPlan: { id, createdBy, mode: "attempt", phase, capsule: { name }, ...(capsuleId ? { capsuleId } : {}) },
+        userAction: phase === "failed" ? { kind: "retry", restart: true, code: "source_sync_failed" } : { kind: "provide_inputs" },
+      });
+      const failed = plan("gip_0000000000000001", "Failed Plan", "failed", "sub_portable_e2e", "cap_reserved_not_created");
+      const paused = plan("gip_0000000000000002", "Paused Plan", "awaiting_input");
+      const transferred = plan("gip_0000000000000003", "Other person", "failed", "another_account");
+      const attached = plan("gip_0000000000000004", "Has app", "reviewable", "sub_portable_e2e", "cap_attached");
+      const revoked = plan("gip_0000000000000005", "Access removed", "failed");
+      const historyReads: string[] = [];
+      const exactReads: string[] = [];
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/"))
+          writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("includeFailed") === "1", route => {
+        const url = new URL(route.request().url());
+        historyReads.push(url.search);
+        return route.fulfill({ json: url.searchParams.has("cursor")
+          ? { includeFailed: true, installPlans: [revoked] }
+          : { includeFailed: true, installPlans: [failed, paused, transferred, attached], nextCursor: "next" } });
+      });
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        exactReads.push(id);
+        if (id === "gip_0000000000000005") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
+        const result = [failed, paused, transferred, attached].find((entry) => entry.installPlan.id === id);
+        return route.fulfill({ json: result ?? { error: { code: "not_found" } }, status: result ? 200 : 404 });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      expect(historyReads).toEqual([]);
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByRole("link", { name: "Review restart: Failed Plan" }))
+        .toHaveAttribute("href", "/new?installPlan=gip_0000000000000001");
+      await expect(recovery.getByRole("link", { name: "Continue: Paused Plan" }))
+        .toHaveAttribute("href", "/new?installPlan=gip_0000000000000002");
+      await expect(recovery).toContainText("Failed Plan · Failed");
+      await expect(recovery).toContainText("Paused Plan · Paused");
+      await expect(recovery).not.toContainText("Other person");
+      await expect(recovery).not.toContainText("Has app");
+      await expect(recovery).not.toContainText("Access removed");
+      expect(historyReads).toEqual(["?open=1&includeFailed=1", "?open=1&includeFailed=1&cursor=next"]);
+      expect(exactReads).toEqual(["gip_0000000000000001", "gip_0000000000000002", "gip_0000000000000005"]);
+      expect(writes).toEqual([]);
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+    });
+
+    test("Manage offers current setups and owner-confirmed invalidated restarts only", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.addInitScript(() => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_current");
+      });
+      const attempt = (digit: number, workspaceId = "ws_current") => ({
+        installPlan: { id: "gip_" + String(digit).repeat(16), mode: "attempt", operation: "install", workspaceId,
+          createdBy: "sub_portable_e2e", phase: "awaiting_input",
+          capsule: { name: "app-5799245d6a2b4f66a4aac07cdf057762" },
+          source: { url: "https://github.com/example/notebook.git", path: "." },
+          installModulePath: "examples/opentofu-basic" },
+        userAction: { kind: "provide_inputs" },
+      });
+      const expired = { ...attempt(1), installPlan: { ...attempt(1).installPlan, capsule: { name: "Expired setup" } },
+        invalidated: "install_attempt_expired", userAction: { kind: "retry", code: "install_attempt_expired", restart: true } };
+      const old = attempt(2);
+      const legacy = { ...old, installPlan: { ...old.installPlan, mode: undefined } };
+      const valid = attempt(3);
+      const changed = attempt(4);
+      const hidden = attempt(5);
+      const nonactionable = { ...attempt(6), installPlan: { ...attempt(6).installPlan,
+        capsule: { name: "No restart action" } }, invalidated: "workspace_management_changed",
+        userAction: { kind: "retry", code: "workspace_management_changed", restart: false } };
+      const wrongWorkspace = { ...attempt(7, "ws_other"), installPlan: { ...attempt(7, "ws_other").installPlan,
+        capsule: { name: "Wrong workspace" } } };
+      const changedCurrent = { ...changed, installPlan: { ...changed.installPlan, capsule: { name: "Changed workspace setup" } },
+        invalidated: "workspace_management_changed",
+        userAction: { kind: "retry", code: "workspace_management_changed", restart: true } };
+      const exactReads: string[] = [];
+      const writes: string[] = [];
+      page.on("request", req => {
+        if (req.method() !== "GET" && new URL(req.url()).pathname.startsWith("/api/v1/")) writes.push(req.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("includeFailed") === "1",
+        route => route.fulfill({ json: { includeFailed: true,
+          installPlans: [expired, legacy, valid, changed, hidden, nonactionable, wrongWorkspace] } }));
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        exactReads.push(id);
+        if (id === hidden.installPlan.id) return route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
+        const item = id === changed.installPlan.id ? changedCurrent : [expired, legacy, valid].find(row => row.installPlan.id === id);
+        return route.fulfill({ json: item });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: "Find unfinished installations" }).click();
+      const section = page.getByTestId("home-unfinished-installs");
+      await expect(section.getByRole("link", { name: "Continue: notebook example" }))
+        .toHaveAttribute("href", "/new?installPlan=" + valid.installPlan.id);
+      await expect(section.getByRole("link", { name: "Review restart: Expired setup" }))
+        .toHaveAttribute("href", "/new?installPlan=" + expired.installPlan.id);
+      await expect(section.getByRole("link", { name: "Review restart: Changed workspace setup" }))
+        .toHaveAttribute("href", "/new?installPlan=" + changed.installPlan.id);
+      await expect(section).toContainText("Expired setup · Expired");
+      await expect(section).toContainText("Changed workspace setup · App management changed");
+      await expect(section.getByRole("link")).toHaveCount(3);
+      await expect(section).not.toContainText("app-");
+      await expect(section).not.toContainText("No restart action");
+      await expect(section).not.toContainText("Wrong workspace");
+      await expect(section.getByRole("button", { name: "Refresh" })).toBeVisible();
+      expect(exactReads.sort()).toEqual([expired, valid, changed, hidden].map(row => row.installPlan.id).sort());
+      expect(writes).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    });
+
+    test("Manage keeps checked waiting installs visible when one old failed detail read is temporarily unavailable", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const attempt = (id: string, name: string, phase: string) => ({
+        installPlan: { id, createdBy: "sub_portable_e2e", mode: "attempt", operation: "install", phase,
+          capsule: { name } },
+        userAction: phase === "failed"
+          ? { kind: "retry", restart: true, code: "source_sync_failed" }
+          : { kind: "provide_inputs" },
+      });
+      const failed = attempt("gip_0000000000000001", "Old failed setup", "failed");
+      const waiting = attempt("gip_0000000000000002", "Prepared Cloudflare Worker", "awaiting_input");
+      const exactReads: string[] = [];
+      const writes: string[] = [];
+      let failedDetailReads = 0;
+      let expiredSession = false;
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/")) {
+          writes.push(request.method());
+        }
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("includeFailed") === "1", route => expiredSession
+          ? route.fulfill({ status: 401, json: { error: "unauthorized" } })
+          : route.fulfill({ json: { includeFailed: true, installPlans: [failed, waiting] } }));
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        exactReads.push(id);
+        if (id === failed.installPlan.id && failedDetailReads++ === 0) {
+          return route.fulfill({ status: 503, json: { error: { code: "temporary_unavailable" } } });
+        }
+        const item = id === failed.installPlan.id ? failed : id === waiting.installPlan.id ? waiting : undefined;
+        return route.fulfill(item ? { json: item } : { status: 404, json: { error: { code: "not_found" } } });
+      });
+
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery).toContainText("Some installations couldn't be checked");
+      await expect(recovery.getByRole("link", { name: "Continue: Prepared Cloudflare Worker" }))
+        .toHaveAttribute("href", "/new?installPlan=" + waiting.installPlan.id);
+      await expect(recovery.getByRole("link", { name: "Review restart: Old failed setup" })).toHaveCount(0);
+      await expect(recovery.getByRole("button", { name: "Retry" })).toBeVisible();
+
+      await recovery.getByRole("button", { name: "Retry" }).click();
+      await expect(recovery.getByRole("link", { name: "Continue: Prepared Cloudflare Worker" }))
+        .toHaveAttribute("href", "/new?installPlan=" + waiting.installPlan.id);
+      await expect(recovery.getByRole("link", { name: "Review restart: Old failed setup" }))
+        .toHaveAttribute("href", "/new?installPlan=" + failed.installPlan.id);
+      await expect(recovery.getByText("Some installations couldn't be checked")).toHaveCount(0);
+      expect(exactReads.sort()).toEqual([
+        failed.installPlan.id, waiting.installPlan.id,
+        failed.installPlan.id, waiting.installPlan.id,
+      ].sort());
+      expect(writes).toEqual([]);
+
+      expiredSession = true;
+      await recovery.getByRole("button", { name: "Refresh" }).click();
+      await page.waitForURL(url => url.pathname === "/sign-in");
+      await expect(recovery.getByText("Prepared Cloudflare Worker")).toHaveCount(0);
+    });
+
+    test("Back from a recovery preserves the Home search, refetches and restores only the selected focus", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha"));
+      const id = "gip_1234567890abcdef";
+      const plan = { installPlan: { id, mode: "attempt", operation: "install", workspaceId: "ws_alpha",
+        createdBy: "sub_portable_e2e", phase: "awaiting_input", generation: 1,
+        capsule: { name: "Paused setup" }, source: { url: "https://github.com/example/paused.git", path: "." },
+        options: { modulePath: "." } }, userAction: { kind: "provide_inputs" }, links: { self: `/api/v1/install-plans/${id}` } };
+      const draft = { capsuleId: "draft_paused", name: "Paused setup app", role: "owner", applied: false,
+        state: "installing", primaryAction: "review" };
+      const appGate = heldResponse();
+      const plansGate = heldResponse();
+      let appDetailReads = 0;
+      let historyReads = 0;
+      let exactStatusReads = 0;
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const search = new URL(route.request().url()).searchParams;
+        const q = search.get("q") ?? "";
+        return route.fulfill({ json: search.get("projection") === "home"
+          ? { projection: "home", apps: [app("home_visible", "Needle example")].filter(row => row.name.toLowerCase().includes(q)),
+              ...(q ? { appliedQuery: q } : {}) }
+          : { apps: [draft] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/capsules/draft_paused/app", async route => {
+        appDetailReads++;
+        await appGate.ready;
+        return route.fulfill({ json: { app: { kind: "takosumi.capsule-app@v1", capsuleId: "draft_paused",
+          workspaceId: "ws_alpha", viewerRole: "owner", applied: false, state: "installing",
+          name: "Paused setup app", primaryAction: "review", problems: [], screens: [], version: {}, progress: {}, uninstall: {} } } });
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("includeFailed") === "1",
+        async route => {
+          historyReads++;
+          await plansGate.ready;
+          return route.fulfill({ json: { includeFailed: true, installPlans: [plan] } });
+        });
+      await page.route(url => url.pathname === `/api/v1/install-plans/${id}`, route => {
+        if (new URL(route.request().url()).search === "?summary=0") {
+          exactStatusReads++;
+          return route.fulfill({ json: plan });
+        }
+        return route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
+      });
+
+      const home = await openHome(page, { width: 390, height: 844 });
+      expect(historyReads).toBe(0);
+      await home.getByRole("searchbox", { name: "Search your apps" }).fill("needle");
+      await home.getByTestId("home-manage-toggle").click();
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      await expect.poll(() => appDetailReads).toBe(1);
+      await expect.poll(() => historyReads).toBe(1);
+      appGate.release();
+      plansGate.release();
+
+      const recovery = home.getByTestId("home-unfinished-installs");
+      const resume = recovery.getByRole("link", { name: "Continue: Paused setup" });
+      await expect(resume).toBeVisible();
+      await resume.click();
+      await expect(page).toHaveURL(new RegExp(`/new\\?installPlan=${id}$`));
+      const routeState = await page.evaluate(() => JSON.stringify(history.state));
+      expect(routeState).toMatch(/takosumiHomeRecoveryReturnFocus/);
+      expect(routeState).not.toContain(id);
+      expect(routeState).not.toContain("Paused setup");
+
+      await page.goBack();
+      await expect(page).toHaveURL(url => url.pathname === "/" && url.searchParams.get("manage") === "1");
+      const restoredHome = page.getByTestId("home-apps");
+      await expect(restoredHome.getByRole("searchbox", { name: "Search your apps" })).toHaveValue("needle");
+      const restoredRecovery = restoredHome.getByTestId("home-unfinished-installs");
+      const restored = restoredRecovery.getByRole("link", { name: "Continue: Paused setup" });
+      await expect(restored).toBeVisible();
+      await expect(restored).toBeFocused();
+      expect(historyReads).toBe(2);
+      expect(appDetailReads).toBe(2);
+      expect(exactStatusReads).toBe(2);
+      expect(writes).toEqual([]);
+      const returnedState = await page.evaluate(() => JSON.stringify(history.state));
+      expect(returnedState).not.toContain("takosumiHomeRecoveryReturnFocus");
+      expect(returnedState).not.toContain(id);
+      expect(returnedState).not.toContain("Paused setup");
+
+      const details = restoredRecovery.getByRole("link", { name: "Details: Paused setup app" });
+      await details.click();
+      await expect(page).toHaveURL(url => url.pathname === "/apps/draft_paused");
+      // The app became inaccessible while the owner was away. Do not retain
+      // a stale Details link or focus a different app with a similar name.
+      await page.route(url => url.pathname === "/api/v1/capsules/draft_paused/app",
+        route => route.fulfill({ status: 403, json: { error: { code: "forbidden" } } }));
+      await page.goBack();
+      await expect(restoredHome.getByRole("searchbox", { name: "Search your apps" })).toHaveValue("needle");
+      await expect(restoredRecovery.getByRole("button", { name: "Refresh" })).toBeFocused();
+      await expect(details).toHaveCount(0);
+      await expect(restored).toBeVisible();
+      expect(historyReads).toBe(3);
+      expect(exactStatusReads).toBe(3);
+      expect(writes).toEqual([]);
+    });
+
+    test("Manage refuses an unacknowledged or repeated pre-app history page", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const plan = { installPlan: { id: "gip_0000000000000006", mode: "attempt", createdBy: "sub_portable_e2e", phase: "failed",
+        capsule: { name: "Repeated setup" } }, userAction: { kind: "retry", restart: true } };
+      let acknowledged = false;
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("includeFailed") === "1", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        return route.fulfill({ json: acknowledged
+          ? { includeFailed: true, installPlans: [plan], ...(cursor ? {} : { nextCursor: "next" }) }
+          : { installPlans: [] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans/gip_0000000000000006", route =>
+        route.fulfill({ json: plan }));
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByRole("alert")).toBeVisible();
+      await expect(recovery.getByRole("link")).toHaveCount(0);
+      acknowledged = true;
+      await recovery.getByRole("button", { name: "Retry" }).click();
+      await expect(recovery.getByRole("alert")).toBeVisible();
+      await expect(recovery.getByRole("link")).toHaveCount(0);
+    });
+
+    test("Manage refuses a duplicate account page instead of showing a stale recovery link", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const draft = { capsuleId: "draft_duplicate", name: "One attempt", role: "owner", applied: false,
+        state: "needs_attention", primaryAction: "retry" };
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "home") return route.fulfill({ json: { projection: "home", apps: [] } });
+        return route.fulfill({ json: { apps: [draft], ...(!url.searchParams.has("cursor") ? { nextCursor: "second" } : {}) } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByRole("alert")).toContainText(/couldn't load/iu);
+      await expect(recovery.getByRole("link", { name: "Manage One attempt" })).toHaveCount(0);
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+    });
+
+    test("Manage keeps installed tiles and defers unfinished history until Find is pressed", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await emptyUnfinishedHistory(page);
+      let historyReads = 0;
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "home") return route.fulfill({ json: {
+          projection: "home", apps: [{ ...app("installed_one", "Installed app"),
+            role: "owner", applied: true, state: "installed", primaryAction: "open" }],
+        } });
+        historyReads += 1;
+        return route.fulfill({ json: { apps: [] } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByTestId("home-app")).toHaveCount(1);
+      expect(historyReads).toBe(0);
+      await home.getByTestId("home-manage-toggle").click();
+      expect(historyReads).toBe(0);
+      await home.getByTestId("home-unfinished-installs")
+        .getByRole("button", { name: "Find unfinished installations" }).click();
+      await expect(home.getByTestId("home-unfinished-installs")).toContainText("No unfinished installations need your review.");
+      expect(historyReads).toBe(1);
+      await expect(home.getByTestId("home-app")).toHaveCount(1);
+    });
 
     test("app reads overlap management download only after opening the app", async ({ page }) => {
       const id = "cap_repository_office";
@@ -638,10 +1249,8 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
-    test("an empty Home keeps Store available and lets a person retry an unavailable install status", async ({ page }) => {
+    test("an empty Home ignores an install pointer and keeps Store available", async ({ page }) => {
       const attemptId = "gip_0000000000000000";
-      const held = heldResponse();
-      const retryHeld = heldResponse();
       const writes: string[] = [];
       let statusReads = 0;
       await page.clock.install();
@@ -660,53 +1269,29 @@ export function registerHomeSearchCases(mode: string): void {
         const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
         return route.fulfill({ headers, json: { ...(projection === "home" ? { projection: "home" } : {}), apps: [] } });
       });
-      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, route => {
         statusReads++;
-        if (statusReads === 1) {
-          await held.ready;
-          return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
-        }
-        await retryHeld.ready;
-        return route.fulfill({ json: preparingInstallStatus(attemptId) });
+        return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
       });
-      try {
-        await page.goto("/", { waitUntil: "domcontentloaded" });
-        const home = page.getByTestId("home-apps");
-        await expect.poll(() => statusReads).toBe(1);
-        await expect(home.getByRole("alert")).toHaveCount(0);
-        await expect(home.getByText("Checking installs…", { exact: true })).toBeVisible();
-        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
-        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
-        await expect(home.locator(".av-tile-skel, .av-start")).toHaveCount(0);
-        held.release();
-        await expect(home.getByRole("alert")).toHaveText("Couldn’t check installation progress.");
-        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
-        await expect(home.getByRole("heading", { name: "No apps yet" })).toHaveCount(0);
-        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toHaveAttribute("href", "/new");
-        expect(await home.evaluate(element => element.scrollWidth <= window.innerWidth)).toBe(true);
-
-        const retry = home.getByRole("button", { name: "Retry", exact: true });
-        await retry.focus();
-        await page.keyboard.press("Enter");
-        await expect.poll(() => statusReads).toBe(2);
-        await expect(retry).toHaveAttribute("aria-busy", "true");
-        await expect(retry).toBeFocused();
-        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
-        retryHeld.release();
-        await expect(home.locator(".av-install-tile")).toContainText("Preparing");
-        await expect(home.locator(".av-install-tile")).toBeFocused();
-        expect(statusReads).toBe(2);
-        expect(writes).toEqual([]);
-      } finally {
-        held.release();
-        retryHeld.release();
-      }
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByRole("heading", { name: "No apps yet" })).toBeVisible();
+      const browse = home.getByRole("link", { name: "Find apps", exact: true });
+      await expect(browse).toHaveAttribute("href", "/new");
+      await expect(home.getByTestId("home-install-activity")).toHaveCount(0);
+      await expect(home.getByRole("alert")).toHaveCount(0);
+      await page.clock.fastForward(2_000);
+      expect(statusReads).toBe(0);
+      expect(await home.evaluate(element => element.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(writes).toEqual([]);
+      await browse.click();
+      await expect(page).toHaveURL(/\/new$/u);
     });
 
-    test("an unavailable install status does not hide existing Home apps", async ({ page }) => {
+    test("a stored install pointer cannot interrupt existing Home apps or search", async ({ page }) => {
       const attemptId = "gip_0000000000000000";
-      const held = heldResponse();
       let statusReads = 0;
+      let appReads = 0;
       const writes: string[] = [];
       const start = Date.now();
       await page.clock.install({ time: start - 60_000 });
@@ -721,6 +1306,7 @@ export function registerHomeSearchCases(mode: string): void {
         if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
       });
       await page.route(url => url.pathname === "/api/v1/apps", route => {
+        appReads++;
         const projection = new URL(route.request().url()).searchParams.get("projection");
         const sharedRead = "x-takosumi-shared-auth-read";
         const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
@@ -730,49 +1316,36 @@ export function registerHomeSearchCases(mode: string): void {
           ...(q ? { apps: [], appliedQuery: q } : { apps: [app("existing_home_app", "既存アプリ")] }),
         }, headers });
       });
-      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, route => {
         statusReads++;
-        await held.ready;
-        if (statusReads > 1) return route.fulfill({ json: preparingInstallStatus(attemptId) });
         return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
       });
-      try {
-        await page.goto("/", { waitUntil: "domcontentloaded" });
-        const home = page.getByTestId("home-apps");
-        const existing = home.getByTestId("home-app");
-        await expect(existing).toContainText("既存アプリ");
-        await expect.poll(() => statusReads).toBe(1);
-        await expect(home.getByRole("alert")).toHaveCount(0);
-        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
-        const notice = home.getByText("インストールを確認中", { exact: true });
-        const progress = home.locator(".av-home-check");
-        await expect(notice).toHaveCount(0);
-        await expect(progress).not.toHaveAttribute("role", "status");
-        const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
-        await page.clock.fastForward(400);
-        await expect(notice).toBeVisible();
-        await expect(progress).toHaveAttribute("role", "status");
-        expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);
-        held.release();
-        await expect(home.getByRole("alert")).toHaveText("インストール状況を確認できません。");
-        await expect(progress).not.toHaveAttribute("role", "status");
-        await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
-        const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
-        await home.getByRole("searchbox").fill("pending");
-        await page.clock.fastForward(250);
-        await query;
-        await expect(home.getByTestId("home-app")).toHaveCount(0);
-        await expect(home.getByRole("alert")).toBeVisible();
-        await expect(home.locator(".av-search-empty")).toHaveCount(0);
-        await home.getByRole("button", { name: "再試行", exact: true }).press("Enter");
-        await expect(home.locator(".av-install-tile")).toBeFocused();
-        await expect(home.getByRole("searchbox")).toHaveValue("pending");
-        await expect(home.getByRole("alert")).toHaveCount(0);
-        expect(statusReads).toBe(2);
-        expect(writes).toEqual([]);
-      } finally {
-        held.release();
-      }
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const existing = home.getByTestId("home-app");
+      await expect(existing).toContainText("既存アプリ");
+      await expect(existing.getByRole("link")).toHaveAttribute("href", "/apps/existing_home_app");
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
+      const readsBeforePointerNotice = appReads;
+      await page.evaluate(key => window.dispatchEvent(new StorageEvent("storage", { key })), activityKey());
+      await page.clock.fastForward(2_000);
+      expect(statusReads).toBe(0);
+      expect(appReads).toBe(readsBeforePointerNotice);
+      await expect(home.getByTestId("home-install-activity")).toHaveCount(0);
+      await expect(home.getByRole("alert")).toHaveCount(0);
+      expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);
+      const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
+      await home.getByRole("searchbox").fill("pending");
+      await page.clock.fastForward(250);
+      await query;
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      await expect(home.locator(".av-search-empty")).toBeVisible();
+      await expect(home.getByRole("alert")).toHaveCount(0);
+      await home.getByRole("button", { name: "すべてのアプリを表示" }).click();
+      await expect(existing).toContainText("既存アプリ");
+      expect(statusReads).toBe(0);
+      expect(writes).toEqual([]);
     });
 
     test("applied-query search follows an empty candidate page without showing false no-results", async ({ page }) => {
@@ -996,19 +1569,19 @@ export function registerHomeSearchCases(mode: string): void {
         const items = grid.getByTestId("home-app");
         const columns = () => items.evaluateAll(nodes =>
           new Set(nodes.map(node => Math.round(node.getBoundingClientRect().left))).size);
-        await expect.poll(columns).toBe(5);
+        await expect.poll(columns).toBe(3);
         const tile = items.nth(1).locator(".av-tile");
         await tile.focus();
         const selected = await items.nth(1).getAttribute("data-capsule-id");
         await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
         try {
           await page.setViewportSize({ width: 320, height: 844 });
-          await expect.poll(columns).toBe(3);
+          await expect.poll(columns).toBe(1);
           expect(await items.count()).toBeLessThan(apps.length);
           await expect(tile).toBeFocused();
           expect(await items.nth(1).getAttribute("data-capsule-id")).toBe(selected);
           await page.setViewportSize({ width: 1440, height: 900 });
-          await expect.poll(columns).toBe(5);
+          await expect.poll(columns).toBe(3);
         } finally {
           await page.clock.resume();
         }
@@ -1039,7 +1612,7 @@ export function registerHomeSearchCases(mode: string): void {
           await page.evaluate(size => { document.documentElement.style.fontSize = size; }, size);
           await expect.poll(() => layout.evaluate(el => {
             const row = parseFloat(getComputedStyle(el).gridAutoRows);
-            return Math.abs(el.clientHeight - row) < 1 && el.scrollHeight <= el.clientHeight + 1 &&
+            return Math.abs(el.clientHeight - 2 * row) < 1 && el.scrollHeight <= el.clientHeight + 1 &&
               el.getBoundingClientRect().bottom <= document.querySelector(".app-shell-footer")!.getBoundingClientRect().top;
           })).toBe(true);
         }
@@ -1055,8 +1628,19 @@ export function registerHomeSearchCases(mode: string): void {
         })).toBe(true);
         await expect.poll(() => grid.locator(".av-tile-face").evaluateAll(faces => {
           const rects = faces.map(face => face.getBoundingClientRect());
-          return rects.length === 2 && rects.every(r => r.left >= 0 && r.right <= innerWidth) && rects[0]!.right <= rects[1]!.left;
+          return rects.length === 2 && rects.every(r => r.left >= 0 && r.right <= innerWidth) && rects[0]!.bottom <= rects[1]!.top;
         })).toBe(true);
+        const menu = grid.locator('[data-capsule-id="cap_repository_office"]').getByTestId("home-app-menu-btn");
+        await expect(menu).toBeVisible();
+        const appBounds = (await tile.boundingBox())!;
+        const menuBounds = (await menu.boundingBox())!;
+        expect(menuBounds.width).toBeGreaterThanOrEqual(44);
+        expect(menuBounds.height).toBeGreaterThanOrEqual(44);
+        expect(appBounds.x + appBounds.width).toBeLessThanOrEqual(menuBounds.x + 1);
+        await menu.tap();
+        await expect(grid.getByRole("menu")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(grid.getByRole("menu")).toHaveCount(0);
         await tile.locator(".av-tile-face").tap();
         const management = page.getByTestId("app-management");
         await expect(management).toBeVisible();

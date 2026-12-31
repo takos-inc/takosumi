@@ -451,8 +451,16 @@ export function mountDeployControlSourceRoutes(
           c,
           "stableSourceTagResolution",
         );
+        if (body.currentCommit !== undefined &&
+          (typeof body.currentCommit !== "string" ||
+            !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(body.currentCommit))) {
+          return c.json(errorEnvelope(c, "invalid_argument", "currentCommit must be an immutable Git commit"), 400);
+        }
         return c.json(
-          await controller.resolveStableSourceTag(body.url, { workspaceId }),
+          await controller.resolveStableSourceTag(body.url, {
+            workspaceId,
+            ...(body.currentCommit ? { currentCommit: body.currentCommit.toLowerCase() } : {}),
+          }),
           200,
         );
       });

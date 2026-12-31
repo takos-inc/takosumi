@@ -20,6 +20,18 @@ const CREATED_AT = "2026-08-01T00:00:00.000Z";
 
 export const PORTABLE_SESSION_COOKIE = "takosumi_session=portable-e2e";
 
+export function portableBillingPlan(overrides: Record<string, unknown> = {}) {
+  return {
+    checkoutOrigin: "https://checkout.stripe.com", sandbox: true, state: "unstarted", baseMicros: 2_000_000,
+    thresholdMicros: 10_000_000, cardMinimumMicros: 2_000_000,
+    maximumMicros: null, basePaidMicros: 0, usage: "0", reserved: "0",
+    projected: "0", periodEnd: "2027-01-01T00:00:00.000Z",
+    active: { management: false, runtime: false },
+    available: ["management", "runtime"], hasPaymentMethod: true,
+    canRegisterPayment: false, cancelReviews: {}, ...overrides,
+  };
+}
+
 export const PORTABLE_EXPECTATIONS = {
   workspaceName: "Alpha Workspace",
   switchWorkspaceName: "Beta Workspace",
@@ -403,8 +415,9 @@ export function workspacesResponse() {
 //
 // A deterministic stand-in for the install-plan coordinator's attempt routes:
 // POST /install-plans (mode "attempt") and its legacy
-// /workspaces/:id/install-plans alias, GET ?open=1, GET/PATCH/DELETE
-// /install-plans/:id and POST /install-plans/:id/reconcile. It follows
+// /workspaces/:id/install-plans alias, GET ?open=1, the separate GET
+// /install-plans/runner-preference, GET/PATCH/DELETE /install-plans/:id,
+// and POST /install-plans/:id/reconcile. It follows
 // the public contract shapes (contract/install-plans.ts) and keeps no setting
 // value: a confirming answer's values are only checked for presence.
 
@@ -452,10 +465,18 @@ export interface InstallAttemptFixtureVariable {
 
 export interface InstallAttemptFixtureOptions {
   readonly runnerComputeProvider?: "customer" | "operator";
+  readonly customerApprovalRequired?: true;
+  readonly runnerPreference?: () => { readonly revision: number; readonly runnerProfileId: string | null };
+  readonly planExecutionReviewId?: () => string;
+  readonly preparedCreateReviewId?: () => string | undefined;
+  readonly preparedInstallerMcp?: () => true | undefined;
+  readonly combinedInstall?: () => "included" | "changed" | "create";
   readonly runnerConnectionNames?: Record<string, string>;
   readonly runnerProfileIds?: () => readonly string[];
   /** Optional Run-side handoff for the first explicit install. */
   readonly backgroundInstall?: () => NonNullable<GitInstallPlanResponse["backgroundInstall"]>;
+  /** Server-owned first preparation, observed without browser reconciliation. */
+  readonly backgroundPreparation?: () => GitInstallPlanResponse["backgroundPreparation"];
   readonly workspaceId?: string;
   readonly createdBy?: string;
   readonly capsuleId?: string;
@@ -483,6 +504,7 @@ export interface InstallAttemptFixtureOptions {
 
 interface StoredAttempt {
   id: string;
+  budget?: "both" | "create";
   sequence: number;
   idempotencyKey: string;
   workspaceId: string;
@@ -492,6 +514,7 @@ interface StoredAttempt {
   options: { modulePath?: string; runnerProfileId?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
   reviewedConnections?: GitInstallPlanReviewSummary["connections"];
   background?: boolean;
+  backgroundPreparation?: true | "paused";
   /** Test-only public values and value-free presence markers for the committed settings. */
   settings?: readonly { name: string; type: InstallAttemptFixtureVariable["type"]; required: boolean; sensitive: boolean; set: boolean; value?: unknown }[];
   phase: AttemptPhase;
@@ -541,6 +564,15 @@ function offerable(connection: InstallAttemptFixtureConnection, provider: string
     (connection.scope === "personal" && connection.ownerAccountId === ownerAccountId) ||
     (connection.scope === "workspace" && (connection.workspaceId === undefined || connection.workspaceId === workspaceId));
 }
+
+/** Explicitly selected customer compute for fixtures testing other steps.
+ * The generic coordinator still starts with no default or spending authority. */
+export const PORTABLE_CUSTOMER_EXECUTION = {
+  runnerProfileIds: () => ["portable-customer"],
+  runnerConnectionNames: { "portable-customer": "Portable cloud" },
+  runnerPreference: () => ({ revision: 1, runnerProfileId: "portable-customer" }),
+  runnerComputeProvider: "customer",
+} as const satisfies InstallAttemptFixtureOptions;
 
 /** One scripted coordinator. Each test (or the fixture server) owns its own. */
 export function createInstallAttemptFixture(options: InstallAttemptFixtureOptions = {}) {
@@ -690,6 +722,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
 
   const respond = (attempt: StoredAttempt, status = 200): InstallAttemptFixtureResponse => {
     const action = userAction(attempt);
+    const preparationStatus = attempt.backgroundPreparation === "paused" ? "paused"
+      : attempt.backgroundPreparation ? options.backgroundPreparation?.() : undefined;
     return {
       status,
       json: {
@@ -704,6 +738,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           capsule: attempt.capsule,
           options: attempt.options,
           ...(options.runnerComputeProvider ? {runnerComputeProvider: options.runnerComputeProvider} : {}),
+          ...(options.customerApprovalRequired ? { customerApprovalRequired: true as const } : {}),
           ...(attempt.awaitingInput ? { awaitingInput: attempt.awaitingInput } : {}),
           ...(attempt.capsuleId ? { capsuleId: attempt.capsuleId } : {}),
           ...(attempt.planRunId ? { planRunId: attempt.planRunId } : {}),
@@ -713,9 +748,31 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           createdAt: attempt.createdAt,
           updatedAt: attempt.updatedAt,
         },
+        ...(attempt.budget ? {
+          totalInstallMaximumMicros: 200_000,
+          ...(action.kind === "provide_inputs" && options.combinedInstall?.() !== "changed"
+            ? { planExecutionPreapproved: true,
+              ...(attempt.budget === "create" && options.combinedInstall?.() === "create" &&
+                !(options.variables ?? []).some((variable) => variable.required && variable.defaultValue === undefined) &&
+                (options.requirements ?? []).length === 0
+                ? { canCreateInBackground: true, canInstallInBackground: true } : {}) }
+            : {}),
+        } : {}),
+        ...(options.runnerComputeProvider === "operator" && action.kind === "provide_inputs"
+          ? { planExecutionReview: { status: "ready", priceReviewId: options.planExecutionReviewId?.() ?? "plan-price-fixture",
+              capsuleId: options.capsuleId ?? "cap_provider_destination_e2e",
+              planRunId: options.planRunId ?? "run_provider_plan_e2e" } }
+          : {}),
+        ...(action.kind === "provide_inputs" && action.missing.length === 0 &&
+          action.interfaces.length === 0 && action.connections.every((row) =>
+            row.candidates.some((candidate) => candidate.id === row.selectedConnectionId && candidate.status === "verified")) &&
+          options.preparedCreateReviewId?.()
+          ? { preparedCreateReviewId: options.preparedCreateReviewId!(), canInstallInBackground: true,
+              ...(options.preparedInstallerMcp?.() === true ? { preparedInstallerMcp: true as const } : {}) } : {}),
         nextAction: action.kind === "wait" ? "reconcile" : action.kind === "review_run" ? "review_run" : "none",
         userAction: action,
         ...(options.backgroundInstall && action.kind === "provide_inputs" ? { canInstallInBackground: true } : {}),
+        ...(preparationStatus ? { backgroundPreparation: preparationStatus } : {}),
         ...(attempt.background && action.kind === "review_run" ? { backgroundInstall: options.backgroundInstall!() } : {}),
         ...(attempt.invalidated ? { invalidated: attempt.invalidated } : {}),
         links: { self: `/api/v1/install-plans/${attempt.id}`, reconcile: `/api/v1/install-plans/${attempt.id}/reconcile` },
@@ -789,8 +846,14 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
     const bindings = Array.isArray(optionsBody?.providerBindings)
       ? optionsBody.providerBindings as Record<string, unknown>[]
       : undefined;
+    const reviewed = body.executionReview as { totalInstallMaximumMicros?: number;
+      createWhenReady?: boolean; completeInBackground?: boolean } | undefined;
     const attempt: StoredAttempt = {
       id,
+      ...(options.combinedInstall && reviewed?.totalInstallMaximumMicros === 200_000
+        ? { budget: reviewed.createWhenReady === true ? "create" as const : "both" as const } : {}),
+      ...(options.backgroundPreparation && reviewed?.createWhenReady === true &&
+        reviewed.completeInBackground === true ? { backgroundPreparation: true } : {}),
       sequence,
       idempotencyKey: key,
       workspaceId,
@@ -841,6 +904,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
     if (attempt.phase !== "awaiting_input") {
       return attemptError(409, "install_plan_not_awaiting_input", "This install plan is not waiting for an answer.");
     }
+    if (attempt.backgroundPreparation === "paused") delete attempt.backgroundPreparation;
     if (body.variables !== undefined && body.continue !== true) {
       return attemptError(400, "invalid_request", "variables are accepted only with continue.");
     }
@@ -861,6 +925,10 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
       attempt.options = { ...attempt.options, interfaceLinks: body.interfaceLinks as unknown as readonly GitInstallPlanInterfaceLinkRequest[] };
     }
     if (body.continue === true) {
+      if (body.preparedCreateReviewId !== undefined &&
+        body.preparedCreateReviewId !== options.preparedCreateReviewId?.()) {
+        return attemptError(409, "install_review_changed", "The prepared creation review changed.");
+      }
       const action = userAction(attempt) as { missing?: readonly string[] };
       if (action.missing?.includes("connections")) {
         return attemptError(409, "install_inputs_incomplete", "Choose a connection for every provider.", "provider_connection_required");
@@ -917,6 +985,20 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
   /** Answer one request, or undefined when it is not an attempt route. */
   const handle = (request: InstallAttemptFixtureRequest): InstallAttemptFixtureResponse | undefined => {
     const method = request.method.toUpperCase();
+    const workspacePreference = request.path.match(/^\/api\/v1\/workspaces\/([^/]+)\/install-plans\/runner-preference$/u);
+    const preference = request.path === "/api/v1/install-plans/runner-preference" || workspacePreference;
+    if (preference && method === "GET") {
+      if (workspacePreference && decodeURIComponent(workspacePreference[1] ?? "") !== workspaceId)
+        return attemptError(404, "not_found", "Workspace not found.");
+      return { status: 200, json: {
+        installPlans: [],
+        ...(options.runnerConnectionNames ? { runnerConnectionNames: options.runnerConnectionNames } : {}),
+        ...(options.runnerProfileIds ? { runnerProfileIds: options.runnerProfileIds() } : {}),
+        ...(options.runnerPreference ? { runnerPreference: options.runnerPreference() } : {}),
+      } };
+    }
+    // PUT is handled by the preference fixture, never as an attempt item.
+    if (preference) return undefined;
     const workspaceCollection = request.path.match(/^\/api\/v1\/workspaces\/([^/]+)\/install-plans$/u);
     const collection = request.path === "/api/v1/install-plans" || workspaceCollection
       ? true
@@ -937,6 +1019,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           installPlans,
           ...(includeRunners && options.runnerConnectionNames ? { runnerConnectionNames: options.runnerConnectionNames } : {}),
           ...(includeRunners && options.runnerProfileIds ? { runnerProfileIds: options.runnerProfileIds() } : {}),
+          ...(includeRunners && options.runnerPreference ? { runnerPreference: options.runnerPreference() } : {}),
         } };
       }
       return attemptError(405, "method_not_allowed", "GET, POST");
@@ -961,6 +1044,17 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
   return {
     handle,
     log,
+    settleBackgroundPreparation: (kind: "manual" | "paused" | "install") => {
+      const attempt = [...attempts.values()].at(-1);
+      if (!attempt?.backgroundPreparation) return;
+      if (kind === "paused") attempt.backgroundPreparation = "paused";
+      else delete attempt.backgroundPreparation;
+      if (kind !== "install") move(attempt, "awaiting_input", "inputs");
+      else {
+        move(attempt, "reviewable");
+        attempt.background = true;
+      }
+    },
     /** The newest attempt, for assertions. */
     latest: () => [...attempts.values()].at(-1),
     /** Mark an attempt invalid, as the server does on read after expiry. */

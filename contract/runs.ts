@@ -141,6 +141,30 @@ export function runIsInFlight(
   return status !== undefined && RUN_PROGRESS_PHASE[status] === "in-flight";
 }
 
+/** Public failure reasons shared by the app, run history and notifications.
+ * A missing State version does not prove that a mutation never started. */
+export function runRequiresStateCheck(
+  entry: { readonly errorCode?: string } | undefined,
+): entry is { readonly errorCode: "runner_mutation_indeterminate" | "runtime_safety_mismatch" | "uninstall_state_mismatch" } {
+  return entry?.errorCode === "runner_mutation_indeterminate" ||
+    entry?.errorCode === "runtime_safety_mismatch" ||
+    entry?.errorCode === "uninstall_state_mismatch";
+}
+
+/** Failed output projection has a known outcome. It allows removal but not another Apply. */
+export function runApplyRequiresRecovery(
+  entry: { readonly errorCode?: string } | undefined,
+): entry is { readonly errorCode: "runner_mutation_indeterminate" | "runtime_safety_mismatch" |
+  "uninstall_state_mismatch" | "apply_output_projection_failed" } {
+  return runRequiresStateCheck(entry) || entry?.errorCode === "apply_output_projection_failed";
+}
+
+/** Such errors cannot be dismissed as harmless even if carried by a read-only review. */
+export function runFailureMayAffectRuntime(entry: { readonly errorCode?: string } | undefined): boolean {
+  return runApplyRequiresRecovery(entry) || entry?.errorCode === "removal_unconfirmed" ||
+    entry?.errorCode === "capsule_lifecycle_action_failed";
+}
+
 export type RunSubject =
   | { readonly kind: "capsule"; readonly id: string }
   | { readonly kind: "resource"; readonly id: string }
@@ -256,7 +280,7 @@ export interface RunPolicyReason {
  * only.
  */
 export type RunPlanOrigin =
-  | { readonly kind: "revision"; readonly ref: string }
+  | { readonly kind: "revision"; readonly ref: string; readonly coordinatorPlanId?: string }
   | { readonly kind: "rollback"; readonly stateVersionId: string }
   | { readonly kind: "configuration" }
   | { readonly kind: "update" }
@@ -276,6 +300,10 @@ export interface RunChangeSummary {
  * appear on Run records.
  */
 export interface RunPlanResource {
+  /** Markers only. The original address and import values remain private. */
+  readonly importing?: true;
+  readonly moved?: true;
+  readonly unverified?: true;
   readonly address: string;
   readonly type: string;
   readonly actions: readonly string[];
@@ -629,6 +657,17 @@ export interface Run {
   readonly type: RunType;
   readonly status: RunStatus;
   readonly sourceSnapshotId?: string;
+  /** Value-free compatibility execution identity, present only on newly leased checks. */
+  readonly runnerProfileId?: string;
+  readonly actorAccountId?: string;
+  readonly ownerCapsuleId?: string;
+  readonly ownershipEpoch?: number;
+  readonly appManagementEpoch?: number;
+  readonly sourceArchiveRef?: string;
+  readonly modulePath?: string;
+  readonly requireProviderMirror?: boolean;
+  readonly allowedProviders?: readonly string[];
+  readonly installPlanId?: string;
   /** Read-only historical reference; current Runs never create this link. */
   readonly dependencySnapshotId?: string;
   readonly compatibilityReportId?: string;

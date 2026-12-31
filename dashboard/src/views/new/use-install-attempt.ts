@@ -62,6 +62,9 @@ import {
 } from "../../lib/install-activity.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { t } from "../../i18n/index.ts";
+import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
+import { currentCustomerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import {
   installRestartReceiptKey,
   installStartReceiptKey,
@@ -74,6 +77,9 @@ import {
   appNameValue,
   attemptBelongsHere,
   attemptPastInputs,
+  planIncludedInInstall,
+  canHandOffInstall,
+  preparedCreateReview,
   attemptCreateRequest,
   attemptProblemKey,
   awaitingResubmission,
@@ -111,6 +117,41 @@ import {
 } from "./install-attempt.ts";
 
 type ProvideInputs = Extract<GitInstallPlanUserAction, { kind: "provide_inputs" }>;
+
+/** Only stable, user-visible selection and immutable preparation identity. */
+function samePreparedCreateScope(before: GitInstallPlanResponse, after: GitInstallPlanResponse): boolean {
+  if (before.userAction.kind !== "provide_inputs" || after.userAction.kind !== "provide_inputs") return false;
+  const oldPlan = before.installPlan;
+  const newPlan = after.installPlan;
+  const oldSource = oldPlan.source;
+  const newSource = newPlan.source;
+  const oldName = before.userAction.name;
+  const newName = after.userAction.name;
+  const oldRows = before.userAction.connections;
+  const newRows = after.userAction.connections;
+  return oldPlan.workspaceId === newPlan.workspaceId && oldPlan.createdBy === newPlan.createdBy &&
+    oldPlan.sourceSnapshotId === newPlan.sourceSnapshotId && oldPlan.sourceId === newPlan.sourceId &&
+    oldPlan.installModulePath === newPlan.installModulePath &&
+    oldPlan.compatibilityRequestDigest === newPlan.compatibilityRequestDigest &&
+    oldPlan.installConfigBaseDigest === newPlan.installConfigBaseDigest &&
+    oldSource.name === newSource.name && oldSource.url === newSource.url &&
+    oldSource.ref === newSource.ref && oldSource.path === newSource.path &&
+    oldSource.authConnectionId === newSource.authConnectionId &&
+    oldPlan.capsule.name === newPlan.capsule.name && oldPlan.capsule.environment === newPlan.capsule.environment &&
+    oldPlan.options.modulePath === newPlan.options.modulePath &&
+    sameBindings(oldPlan.options.providerBindings ?? [], newPlan.options.providerBindings ?? []) &&
+    before.userAction.modulePath === after.userAction.modulePath &&
+    oldName.current === newName.current && oldName.proposed === newName.proposed &&
+    oldName.conflict === newName.conflict &&
+    oldRows.length === newRows.length && oldRows.every((oldRow) => {
+      const next = newRows.find((row) => connectionKey(row) === connectionKey(oldRow));
+      const oldSelected = oldRow.candidates.find((candidate) => candidate.id === oldRow.selectedConnectionId);
+      const newSelected = next?.candidates.find((candidate) => candidate.id === next.selectedConnectionId);
+      return next?.selectedConnectionId === oldRow.selectedConnectionId &&
+        oldSelected?.status === "verified" && newSelected?.status === "verified" &&
+        oldSelected.displayName === newSelected.displayName && oldSelected.scope === newSelected.scope;
+    });
+}
 
 /**
  * Move straight to the next distinct command after an acknowledged checkpoint.
@@ -244,7 +285,13 @@ async function discardInstallAttempt(
   pause: (milliseconds: number) => Promise<void> = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
   isCurrent: () => boolean = () => true,
+  approvedGeneration?: number,
 ): Promise<GitInstallPlanResponse | undefined> {
+  // An approved replacement applies only to the generation the user saw.
+  // Only an ordinary cancellation can follow a newer coordinator response.
+  if (approvedGeneration !== undefined && approvedGeneration !== plan.generation) {
+    throw new ControlApiError(409, "install_plan_generation_conflict", "Install changed before replacement.");
+  }
   const scope = { isCurrent };
   let expected = plan.generation;
   const confirmedDiscard = (reply: GitInstallPlanResponse | undefined) => {
@@ -279,6 +326,7 @@ async function discardInstallAttempt(
         throw cause;
       }
       const code = errorCode(cause);
+      if (approvedGeneration !== undefined) throw cause;
       if (code === "reconcile_in_progress") {
         const waitMs = DISCARD_LEASE_WAITS_MS[leaseWaits];
         if (waitMs === undefined) throw new InstallAttemptStillProcessingError();
@@ -307,6 +355,14 @@ export function installErrorMessage(cause: unknown): string {
   }
   if (cause instanceof ControlApiError) {
     switch (cause.code) {
+      case "paid_execution_review_required":
+      case "paid_execution_review_changed":
+      case "paid_plan_review_required":
+      case "paid_install_budget_changed":
+      case "paid_plan_review_changed":
+      case "paid_plan_review_not_applicable":
+      case "runner_preference_conflict":
+        return t("installStore.executionReviewChanged");
       case "management_subscription_required":
         if (cause.status === 403 && !cause.isIndeterminate) return t("installStore.error.managementNeeded");
         break;
@@ -377,6 +433,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [loadFailed, setLoadFailed] = createSignal(false);
   const [driving, setDriving] = createSignal(false);
   const [mutating, setMutating] = createSignal<InstallMutation>();
+  const [paidReplacementPending, setPaidReplacementPending] = createSignal<
+    { readonly kind: "replan" } | { readonly kind: "restart"; readonly scope: "original" | "module" | "billing" }
+  >();
+  const [customerReplacementPending, setCustomerReplacementPending] = createSignal<
+    { readonly kind: "replan" } | { readonly kind: "restart"; readonly scope: "original" | "module" | "billing" }
+  >();
   const [confirming, setConfirming] = createSignal(false);
   const [submitPending, setSubmitPending] = createSignal(false);
   const [submittingInstall, setSubmittingInstall] = createSignal(false);
@@ -384,9 +446,17 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [backgroundReadFailed, setBackgroundReadFailed] = createSignal(false);
   const [backgroundRetrying, setBackgroundRetrying] = createSignal(false);
   const [backgroundRetry, setBackgroundRetry] = createSignal(0);
+  /** A successful POST without a preparation receipt gets one read-only check. */
+  const [backgroundReceiptUnconfirmedId, setBackgroundReceiptUnconfirmedId] = createSignal<string>();
   const pendingBackgroundId = createMemo(() => {
     const held = response();
-    return held?.backgroundInstall?.stage === "preparing" ? held.installPlan.id : undefined;
+    if (!held || held.invalidated || held.installPlan.phase === "discarded") return undefined;
+    if (held?.backgroundInstall) {
+      return held.backgroundInstall.stage === "preparing" ? held.installPlan.id : undefined;
+    }
+    return (held.backgroundPreparation && held.backgroundPreparation !== "paused") ||
+      backgroundReceiptUnconfirmedId() === held.installPlan.id
+      ? held.installPlan.id : undefined;
   });
   // Retain a billing action only for a definite refusal of this personal
   // install. A generic 403, a stale attempt and a Workspace-scoped start
@@ -507,6 +577,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [startedInSessionId, setStartedInSessionId] = createSignal<string>();
   /** True once the user manually edits an input on the sheet. */
   let hasManualEdit = false;
+  // Ephemeral click intent for this visit only. The server must independently
+  // authorize the fixed release, current connection and create-only changes.
+  const [directInstallId, setDirectInstallId] = createSignal<string>();
   /** `editVersion` when this attempt's Plan was asked for. */
   const [planVersion, setPlanVersion] = createSignal<number>();
   /** The install is being prepared again until its new Plan (or the person) is needed. */
@@ -720,6 +793,30 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     const record = rememberInstallActivity(owner, plan.id);
     rememberInstallRepository(options.repositories, owner, record, plan, dispatchSession);
   };
+  // Only a user-initiated, accepted preparation creates a local pointer.
+  // Resume reads current permissions and prices, without restoring consent.
+  let preparedPointer: string | undefined;
+  // An explicit inspection retry can finish in a reopened tab. It may restore
+  // a setup link, never the original install click or its spending consent.
+  let inspectionRetry: Pick<GitInstallPlan, "id" | "generation" | "sourceSnapshotId" | "workspaceId"> | undefined;
+  const rememberPrepared = (next: GitInstallPlanResponse) => {
+    const plan = next.installPlan;
+    const retried = inspectionRetry?.id === plan.id && plan.generation > inspectionRetry.generation &&
+      plan.workspaceId === inspectionRetry.workspaceId && plan.sourceSnapshotId === inspectionRetry.sourceSnapshotId &&
+      plan.runnerComputeProvider === "customer" && plan.customerApprovalRequired === true;
+    if (preparedPointer === plan.id || (!retried && untrack(startedInSessionId) !== plan.id) ||
+      !dispatchSession() || next.invalidated || plan.operation !== "install" || plan.planRunId ||
+      (plan.runnerComputeProvider !== "operator" && !plan.customerApprovalRequired)) return;
+    const accepted = plan.runnerComputeProvider === "operator" &&
+      next.totalInstallMaximumMicros === 200_000 &&
+      (next.backgroundPreparation === "active" || next.backgroundPreparation === "unknown" ||
+        untrack(backgroundReceiptUnconfirmedId) === plan.id);
+    const waiting = plan.phase === "awaiting_input" &&
+      (next.userAction.kind === "provide_inputs" || next.userAction.kind === "choose_module");
+    if (!accepted && !waiting) return;
+    rememberDispatch(plan);
+    preparedPointer = plan.id;
+  };
   const rememberSubmission = () => {
     const plan = untrack(response)?.installPlan;
     if (!disposed && plan?.id === untrack(options.attemptId) && plan?.createdBy === options.principalId &&
@@ -730,6 +827,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const forgetActivity = () => {
     const plan = untrack(response)?.installPlan;
     if (plan && plan.createdBy === options.principalId) {
+      if (preparedPointer === plan.id) preparedPointer = undefined;
       options.repositories?.delete(plan.id);
       forgetInstallActivity(activityOwner(), plan.id);
     }
@@ -748,6 +846,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
 
   /** Everything this page view kept for one install, values included. */
   const forgetSession = () => {
+    setDirectInstallId(undefined);
+    setBackgroundReceiptUnconfirmedId(undefined);
     forgetInputs();
     setSheet(undefined);
     setReviewSummary(undefined);
@@ -763,6 +863,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     setArmed(false);
     setAutoApplyArmed(false);
     setStartedInSessionId(undefined);
+    inspectionRetry = undefined;
     setLocked(false);
     setSubmitPending(false);
     setSubmittingInstall(false);
@@ -780,6 +881,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   /** The person changed something: count it, and let the page act on it. */
   const edited = () => {
     hasManualEdit = true;
+    setDirectInstallId(undefined);
     setAutoApplyArmed(false);
     setEditVersion((value) => value + 1);
     setArmed(true);
@@ -809,6 +911,16 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       return undefined;
     }
     if (held && next.installPlan.generation < held.installPlan.generation) return held;
+    if (next.backgroundPreparation !== undefined &&
+      next.backgroundPreparation !== "active" && next.backgroundPreparation !== "paused" &&
+      next.backgroundPreparation !== "unknown") return undefined;
+    if (next.backgroundPreparation) {
+      // This receipt is the server's work. A later GET that asks for input
+      // must not inherit the browser's one-click authorization.
+      setArmed(false);
+      setAutoApplyArmed(false);
+      setDirectInstallId(undefined);
+    }
     const background = next.backgroundInstall;
     if (background) {
       const { installPlan, userAction } = next;
@@ -871,6 +983,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       }
     }
     setResponse(next);
+    if (backgroundReceiptUnconfirmedId() === next.installPlan.id) setBackgroundReceiptUnconfirmedId(undefined);
+    rememberPrepared(next);
     setLoadFailed(false);
     return next;
   };
@@ -904,7 +1018,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     let polls = 0;
     const schedule = () => {
       if (document.hidden || !isCurrent() || backgroundReadFailed()) return;
-      timer = setTimeout(() => void read(), Math.min(1_000 + polls * 500, 5_000));
+      const preparing = response()?.backgroundPreparation !== undefined;
+      timer = setTimeout(() => void read(), preparing
+        ? Math.min(3_000 + polls * 1_000, 10_000)
+        : Math.min(1_000 + polls * 500, 5_000));
     };
     const read = async (retrying = false) => {
       if (!isCurrent() || document.hidden || reading || (backgroundReadFailed() && !retrying)) {
@@ -915,7 +1032,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       try {
         const receipt = await getGitInstallPlan(id, { signal, isCurrent });
         if (!isCurrent()) return;
-        if (!receipt.backgroundInstall || !accept(receipt, expected)) {
+        if (!accept(receipt, expected)) {
           setBackgroundReadFailed(true);
           return;
         }
@@ -1021,7 +1138,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    */
   const drive = () => {
     const current = response();
-    if (driveRun || disposed || !current || !canAdvance(current)) return;
+    if (driveRun || disposed || backgroundReceiptUnconfirmedId() || !current || !canAdvance(current)) return;
     stopRequested = false;
     const expected = epoch;
     const controller = new AbortController();
@@ -1152,9 +1269,14 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     try {
       const created = await createGitInstallAttempt(workspaceId, request, key, {
         isCurrent,
-        ...(receipt
-          ? { beforeDispatch: () => retainInstallStartReceipt(receipt.storageKey, { key, ...(latest ? { latest } : {}) }) }
-          : {}),
+        beforeDispatch: () => {
+          // Session preflight can finish after this surface lost the ability to approve a new run.
+          if ((request.executionReview || request.customerExecutionConsent) &&
+            (!dispatchSession() || billingReadOnly())) {
+            throw new ControlApiError(409, "paid_execution_review_changed", "Execution approval is no longer current.");
+          }
+          if (receipt) retainInstallStartReceipt(receipt.storageKey, { key, ...(latest ? { latest } : {}) });
+        },
       });
       // A success status can reach the browser even when the receipt body is
       // lost. Keep the same key and pinned source until a receipt arrives.
@@ -1178,6 +1300,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       readonly latest?: ResolvedStoreVersion;
       readonly autoApply?: boolean;
       readonly reviewOnly?: boolean;
+      readonly backgroundRequested?: boolean;
     } = {},
   ): boolean => {
     if (disposed || expected !== epoch ||
@@ -1194,6 +1317,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     }
     // Preparing again keeps the person's answers (and the sheet they see)
     // for the new attempt; anything else starts from nothing.
+    setDirectInstallId(undefined);
     if (!adoptOptions.keepAnswers) forgetSession();
     else if (reviewSummary()) {
       // A committed review belongs to its old attempt. Keep only public
@@ -1212,16 +1336,22 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     // An idempotent start may return the attempt after it already reached
     // its sheet. Adopt that sheet just as a later GET or PATCH response.
     if (created.userAction.kind === "provide_inputs") accept(created, expected);
+    if (adoptOptions.backgroundRequested && !created.backgroundPreparation && !created.backgroundInstall) {
+      setBackgroundReceiptUnconfirmedId(created.installPlan.id);
+    }
     if (created.userAction.kind !== "review_run") {
       setStartedInSessionId(created.installPlan.id);
+      rememberPrepared(created);
     }
-    if (adoptOptions.autoApply && !created.installPlan.options.runnerProfileId && created.userAction.kind !== "review_run") {
+    if (adoptOptions.autoApply && created.installPlan.runnerComputeProvider === "customer" &&
+      !created.installPlan.customerApprovalRequired &&
+      created.userAction.kind !== "review_run") {
       setAutoApplyArmed(true);
     }
     setLoadFailed(false);
-    setArmed(!adoptOptions.reviewOnly);
+    setArmed(!adoptOptions.reviewOnly && !adoptOptions.backgroundRequested && !created.backgroundPreparation);
     options.onStarted(created.installPlan.id, created.installPlan);
-    drive();
+    if (!adoptOptions.backgroundRequested) drive();
     return true;
   };
 
@@ -1244,7 +1374,17 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       const created = await postAttempt(workspaceId, request, isCurrent, latest, {
         key, replay: previousKey !== undefined, storageKey,
       });
-      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest, autoApply, reviewOnly })) return false;
+      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest, autoApply, reviewOnly,
+        backgroundRequested: request.executionReview?.completeInBackground === true })) return false;
+      if (!previousKey && !reviewOnly && request.executionReview?.completeInBackground !== true &&
+        !created.backgroundPreparation &&
+        request.executionReview?.createWhenReady === true &&
+        created.totalInstallMaximumMicros === 200_000 && created.installPlan.runnerComputeProvider === "operator" &&
+        created.installPlan.source.ref === request.source.ref && created.installPlan.source.url === request.source.url &&
+        created.installPlan.options.runnerProfileId === request.executionReview.runnerProfileId &&
+        created.installPlan.options.modulePath === request.options?.modulePath) {
+        setDirectInstallId(created.installPlan.id);
+      }
       releaseInstallStartReceipt(storageKey, key);
       return true;
     } catch (cause) {
@@ -1302,6 +1442,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         latest ??= await resolveStoreVersion(workspaceId, candidate.url);
       }
       if (!stillStartingHere()) return;
+      const reviewed = startOptions.expectedRelease;
+      if (reviewed && (latest?.tag !== reviewed.tag || latest.commit !== reviewed.commit)) {
+        startOptions.onReleaseChanged?.();
+        setError(t("installStore.error.releaseChanged"));
+        return;
+      }
       const request = attemptCreateRequest({ ...candidate, ref: latest?.commit ?? ref });
       await startWithReceipt({
         workspaceId, request, storageKey, retainedKey: retained?.key, latest, expected,
@@ -1333,7 +1479,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * that failed, or try a Plan that failed again with the same answers.
    */
   const resume = () => {
-    if (mutating() || reviewHeld()) return;
+    if (mutating() || (response()?.backgroundPreparation && response()?.backgroundPreparation !== "paused") ||
+      backgroundReceiptUnconfirmedId() || reviewHeld() ||
+      paidReplacementPending() || customerReplacementPending()) return;
     setArmed(true);
     if (interfaceLinksToSend() !== undefined && response()?.userAction.kind === "provide_inputs") {
       setInterfaceSendBlocked(false);
@@ -1364,7 +1512,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     kind: "answer" | "continue",
   ): Promise<GitInstallPlanResponse | undefined> => {
     const current = response();
-    if (!current || mutating()) return undefined;
+    if (!current || (current.backgroundPreparation && current.backgroundPreparation !== "paused") ||
+      backgroundReceiptUnconfirmedId() || mutating()) return undefined;
     const expected = epoch;
     const sameSession = currentSessionCheck();
     const isCurrent = () => !disposed && expected === epoch && sameSession() &&
@@ -1673,7 +1822,14 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * The page sends it on its own once the sheet is complete and edits
    * settle; it only makes a Plan.
    */
-  const confirm = async (explicitInstall = false): Promise<void> => {
+  const confirm = async (
+    explicitInstall = false,
+    planExecutionReview?: PatchGitInstallPlanRequest["planExecutionReview"],
+    customerExecutionConsent?: PatchGitInstallPlanRequest["customerExecutionConsent"],
+    includedQuote?: GitInstallPlanResponse,
+    preparedCreateReviewId?: string,
+    allowInstallerMcp = false,
+  ): Promise<void> => {
     if (confirming() || locked()) return;
     const expected = epoch;
     setConfirming(true);
@@ -1683,6 +1839,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (interfaceLinksToSend() !== undefined) return;
       const current = response();
       if (current?.userAction.kind !== "provide_inputs") return;
+      if (current.installPlan.runnerComputeProvider === "operator" &&
+        (billingReadOnly() || (!planExecutionReview &&
+          !(explicitInstall && includedQuote === current && planIncludedInInstall(current))))) return;
+      if (current.installPlan.customerApprovalRequired && !customerExecutionConsent) return;
       if (!view().readyToConfirm || outdated()) return;
       const action = current.userAction;
       const values = continueVariables(action, drafts());
@@ -1714,7 +1874,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       // Dated before it is sent: if the answer is lost but the server made
       // the Plan, a later read adopts this edit number for it.
       unconfirmedPlanVersion ??= untrack(editVersion);
-      const handoff = explicitInstall && current.canInstallInBackground === true;
+      const preparedHandoff = explicitInstall && preparedCreateReviewId !== undefined &&
+        preparedCreateReview(current, drafts()) === preparedCreateReviewId &&
+        !editing() && !outdated() && nameDraft() === undefined && refDraft() === undefined &&
+        bindingsToSend() === undefined && interfaceLinksToSend() === undefined &&
+        planExecutionReview !== undefined;
+      const handoff = explicitInstall && (canHandOffInstall(current, drafts()) || preparedHandoff);
       if (handoff) {
         setSubmittingInstall(true);
         setAutoApplyArmed(false);
@@ -1722,7 +1887,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       const next = await answer(
         {
           continue: true,
+          ...(planExecutionReview ? { planExecutionReview } : {}),
+          ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
           ...(handoff ? { installWhenReady: true as const } : {}),
+          ...(preparedHandoff ? { preparedCreateReviewId } : {}),
+          ...(preparedHandoff && allowInstallerMcp && current.preparedInstallerMcp === true
+            ? { allowInstallerMcp: true as const } : {}),
           ...(endpointRow && endpointOrigin ? { providerBindings: bindingsWith(action.connections, endpointRow, endpointOrigin.connectionId) } : {}),
           ...(observedInterfaces.length > 0 ? { observedInterfaces } : {}),
           ...(Object.keys(values.variables).length > 0 ? { variables: values.variables } : {}),
@@ -1758,9 +1928,23 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * and a replacement that could not be confirmed is sent again exactly as
    * it was (same idempotency key), never a second one beside it.
    */
-  const replan = async (reviewOnly = false): Promise<boolean> => {
+  const replan = async (
+    reviewOnly = false,
+    executionReview?: CreateGitInstallAttemptRequest["executionReview"],
+    customerExecutionConsent?: CreateGitInstallAttemptRequest["customerExecutionConsent"],
+  ): Promise<boolean> => {
     const current = response();
     if (!current || mutating() || locked()) return false;
+    if (current.installPlan.runnerComputeProvider === "operator" && !executionReview) {
+      setPaidReplacementPending({ kind: "replan" });
+      setReplanStalled(true);
+      return false;
+    }
+    if (current.installPlan.customerApprovalRequired && !customerExecutionConsent) {
+      setCustomerReplacementPending({ kind: "replan" });
+      setReplanStalled(true);
+      return false;
+    }
     let expected = epoch;
     const isCurrent = () => !disposed && expected === epoch;
     replannedVersion = untrack(editVersion);
@@ -1788,7 +1972,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           : refText === undefined ? resolvedVersion() : undefined;
         if (!isCurrent()) return false;
         const ref = selectedLatest?.commit ?? refText ?? plan.source.ref;
-        const { request, keepAutomaticConnections } = prepareReplanRequest(plan, {
+        const prepared = prepareReplanRequest(plan, {
           name,
           ref,
           retained,
@@ -1796,13 +1980,18 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           rows,
           linkedRows,
         });
+        if ((executionReview || customerExecutionConsent) && (!dispatchSession() || billingReadOnly())) return false;
         if (plan.phase !== "discarded" && replanDiscarded !== plan.id) {
-          const discarded = await discardInstallAttempt(plan, wait, isCurrent);
+          const discarded = await discardInstallAttempt(plan, wait, isCurrent,
+            executionReview || customerExecutionConsent ? current.installPlan.generation : undefined);
           if (!discarded || !isCurrent()) return false;
           forgetActivity();
           replanDiscarded = plan.id;
         }
-        replacement = { workspaceId: planWorkspaceId, request, name, refText, latest: selectedLatest, keepAutomaticConnections };
+        const request = { ...prepared.request, ...(executionReview ? { executionReview } : {}),
+          ...(customerExecutionConsent ? { customerExecutionConsent } : {}) };
+        replacement = { workspaceId: planWorkspaceId, request, name, refText,
+          latest: selectedLatest, keepAutomaticConnections: prepared.keepAutomaticConnections };
       }
       if (legacyWorkspaceContext && currentWorkspaceId() !== legacyWorkspaceSelection) return false;
       clearCaches(replacement.workspaceId);
@@ -1819,6 +2008,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         return false;
       }
       pendingReplan = undefined;
+      setPaidReplacementPending(undefined);
+      setCustomerReplacementPending(undefined);
       replanDiscarded = undefined;
       // A start sent again as it was may carry older connections than the
       // person chose meanwhile: the new sheet receives the current ones.
@@ -1933,6 +2124,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     const ready = view().readyToConfirm;
     const version = editVersion();
     if (current?.userAction.kind !== "provide_inputs" || !ready || locked()) return;
+    if (current.installPlan.runnerComputeProvider === "operator" || current.installPlan.customerApprovalRequired) return;
     if (!armed() || mutating() || confirming() || editing() || nameInvalid() || outdated()) return;
     if (bindingsToSend() !== undefined || interfaceLinksToSend() !== undefined) return;
     const key = `${current.installPlan.id}:${version}`;
@@ -1990,7 +2182,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
 
   // An out-of-date Plan is prepared again once edits settle, once per edit.
   createEffect(() => {
-    if (!outdated() || locked() || replanStalled()) return;
+    if (!outdated() || locked() || replanStalled() || paidReplacementPending() || customerReplacementPending()) return;
     const stage = view().stage;
     const version = editVersion();
     if ((!INSTALL_SCREEN_STAGES.has(stage) && stage !== "failed") || stage === "starting") return;
@@ -2077,9 +2269,21 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * person's answers still on the screen (a Plan that failed), they are
    * kept: the install is prepared again with them.
    */
-  const restart = async (scope: "original" | "module" | "billing" = "original"): Promise<boolean> => {
+  const restart = async (
+    scope: "original" | "module" | "billing" = "original",
+    executionReview?: CreateGitInstallAttemptRequest["executionReview"],
+    customerExecutionConsent?: CreateGitInstallAttemptRequest["customerExecutionConsent"],
+  ): Promise<boolean> => {
     const current = response();
     if (!current || mutating() || reviewHeld()) return false;
+    if (current.installPlan.runnerComputeProvider === "operator" && !executionReview) {
+      setPaidReplacementPending({ kind: "restart", scope });
+      return false;
+    }
+    if (current.installPlan.customerApprovalRequired && !customerExecutionConsent) {
+      setCustomerReplacementPending({ kind: "restart", scope });
+      return false;
+    }
     const module = scope === "module" ? recoveryModule() : undefined;
     if (scope === "module" && !module) return false;
     // A failed billing decision can only reopen the input sheet. Never
@@ -2088,9 +2292,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (current.userAction.kind !== "review_run" || locked()) return false;
       setAutoApplyArmed(false);
       setArmed(false);
-      if (sheet()) return await replan(true);
+      if (sheet()) return await replan(true, executionReview, customerExecutionConsent);
     }
-    if (sheet()) return await replan();
+    if (sheet()) return await replan(false, executionReview, customerExecutionConsent);
     let expected = epoch;
     const isCurrent = () => !disposed && expected === epoch;
     setMutating("restart");
@@ -2100,9 +2304,11 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (!isCurrent()) return false;
       const latest = response() ?? current;
       if (module && (latest !== current || recoveryModule() !== module)) return false;
+      if ((executionReview || customerExecutionConsent) && (!dispatchSession() || billingReadOnly())) return false;
       const discarded = latest.installPlan.phase === "discarded"
         ? latest
-        : await discardInstallAttempt(latest.installPlan, wait, isCurrent);
+        : await discardInstallAttempt(latest.installPlan, wait, isCurrent,
+          executionReview || customerExecutionConsent ? current.installPlan.generation : undefined);
       const workspaceId = legacyWorkspaceContext;
       if (!discarded || !isCurrent() || (legacyWorkspaceContext && currentWorkspaceId() !== legacyWorkspaceSelection)) return false;
       if (module && recoveryModule() !== module) return false;
@@ -2122,18 +2328,87 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         authConnectionId: current.installPlan.source.authConnectionId,
         runnerProfileId: current.installPlan.options.runnerProfileId,
       }) : restartRequest(discarded.installPlan);
-      const storageKey = restartReceiptKey(discarded.installPlan, request);
+      const reviewedRequest = { ...request, ...(executionReview ? { executionReview } : {}),
+        ...(customerExecutionConsent ? { customerExecutionConsent } : {}) };
+      const storageKey = restartReceiptKey(discarded.installPlan, reviewedRequest);
       const saved = readInstallStartReceipt(storageKey);
       expected = ++epoch;
-      return await startWithReceipt({
-        workspaceId, request, storageKey, retainedKey: saved?.key, latest: saved?.latest ?? latestVersion, expected, isCurrent, reviewOnly: scope === "billing",
+      const started = await startWithReceipt({
+        workspaceId, request: reviewedRequest, storageKey, retainedKey: saved?.key, latest: saved?.latest ?? latestVersion, expected, isCurrent, reviewOnly: scope === "billing",
       });
+      if (started) setPaidReplacementPending(undefined);
+      if (started) setCustomerReplacementPending(undefined);
+      return started;
     } catch (cause) {
+      if (isCurrent() && errorCode(cause) === "install_plan_generation_conflict") await refresh(expected);
       if (isCurrent()) setError(installErrorMessage(cause));
       return false;
     } finally {
       if (!disposed) setMutating(undefined);
     }
+  };
+
+  const confirmPaidReplacement = async (executionReview: NonNullable<CreateGitInstallAttemptRequest["executionReview"]>) => {
+    const pending = paidReplacementPending();
+    if (!pending || mutating() || !dispatchSession() || billingReadOnly()) return false;
+    setReplanStalled(false);
+    return pending.kind === "replan"
+      ? await replan(false, executionReview)
+      : await restart(pending.scope, executionReview);
+  };
+
+  const confirmCustomerReplacement = async (
+    customerExecutionConsent: NonNullable<CreateGitInstallAttemptRequest["customerExecutionConsent"]>,
+  ) => {
+    const pending = customerReplacementPending();
+    if (!pending || mutating() || billingReadOnly()) return false;
+    setReplanStalled(false);
+    return pending.kind === "replan"
+      ? await replan(false, undefined, customerExecutionConsent)
+      : await restart(pending.scope, undefined, customerExecutionConsent);
+  };
+
+  /** A new, explicit consent retries only inspection of the captured source.
+   * Re-read the attempt before the one PATCH; an uncertain reply is only read,
+   * never submitted again or converted into a new install. */
+  const retryInspection = async (
+    customerExecutionConsent: NonNullable<CreateGitInstallAttemptRequest["customerExecutionConsent"]>,
+  ): Promise<boolean> => {
+    const current = response();
+    if (!current || mutating() || billingReadOnly() || reviewHeld() ||
+      current.installPlan.canRetryInspection !== true || current.installPlan.phase !== "failed") return false;
+    const expected = epoch;
+    const session = currentSessionCheck();
+    const isCurrent = () => !disposed && expected === epoch && session() && response() === current &&
+      (!legacyWorkspaceContext || currentWorkspaceId() === legacyWorkspaceSelection);
+    let fresh: GitInstallPlanResponse;
+    try {
+      fresh = await getGitInstallPlan(current.installPlan.id, { isCurrent });
+    } catch {
+      if (isCurrent()) setError(t("installStore.executionUnavailable"));
+      return false;
+    }
+    if (!isCurrent() || billingReadOnly()) return false;
+    if (fresh.invalidated || fresh.installPlan.id !== current.installPlan.id ||
+      fresh.installPlan.workspaceId !== current.installPlan.workspaceId ||
+      fresh.installPlan.generation !== current.installPlan.generation ||
+      fresh.installPlan.sourceSnapshotId !== current.installPlan.sourceSnapshotId ||
+      fresh.installPlan.options.runnerProfileId !== current.installPlan.options.runnerProfileId ||
+      fresh.installPlan.phase !== "failed" || fresh.installPlan.canRetryInspection !== true ||
+      fresh.installPlan.customerApprovalRequired !== true || fresh.userAction.kind !== "retry") {
+      accept(fresh, expected);
+      setError(t("installStore.executionReviewChanged"));
+      return false;
+    }
+    setArmed(false);
+    setAutoApplyArmed(false);
+    setDirectInstallId(undefined);
+    const { id, generation, workspaceId, sourceSnapshotId } = fresh.installPlan;
+    inspectionRetry = { id, generation, workspaceId, sourceSnapshotId };
+    const next = await answer({ retryInspection: true, customerExecutionConsent }, "answer");
+    if (!next) return false;
+    drive();
+    return true;
   };
 
   const reload = async (): Promise<void> => {
@@ -2158,12 +2433,18 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * connections or settings: flush active edits, arm the in-memory fast path,
    * and confirm immediately without waiting for SETTLE_MS.
    */
-  const submitInstall = async (): Promise<void> => {
+  const submitInstall = async (
+    fromStoreClick?: GitInstallPlanResponse,
+    displayedCustomerConsent?: NonNullable<Awaited<ReturnType<typeof currentCustomerRunnerConsent>>>,
+  ): Promise<void> => {
     if (submitPending() || (mutating() && mutating() !== "answer") || reviewHeld() || locked() || confirming()) return;
     const expected = epoch;
+    const clickIsCurrent = () => fromStoreClick === undefined ||
+      (response() === fromStoreClick && !hasManualEdit && fromStoreClick.canCreateInBackground === true &&
+       fromStoreClick.canInstallInBackground === true && planIncludedInInstall(fromStoreClick));
     setSubmitPending(true);
     try {
-      if (!(await waitForAnswerRun())) return;
+      if (!(await waitForAnswerRun()) || !clickIsCurrent()) return;
       if (disposed || expected !== epoch || reviewHeld() || locked() || confirming() || (mutating() && mutating() !== "answer")) return;
       if (settingsEditing().size > 0) setSettingsEditing(new Set<string>());
       const nameSaved = nameEditing() ? await saveName() : true;
@@ -2178,6 +2459,125 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       }
       const current = response();
       if (current?.userAction.kind === "provide_inputs" && view().readyToConfirm) {
+        if (current.installPlan.runnerComputeProvider === "operator") {
+          if (billingReadOnly()) {
+            setError(t("installStore.runnerReadOnly"));
+            return;
+          }
+          const included = planIncludedInInstall(current);
+          const profileId = current.installPlan.options.runnerProfileId;
+          const displayed = current.planExecutionReview;
+          if (!profileId || !displayed || displayed.status !== "ready") {
+            setError(t(executionReviewProblemKey(displayed?.status ?? "unavailable")));
+            return;
+          }
+          const isCurrent = () => !disposed && expected === epoch && response()?.installPlan.id === current.installPlan.id;
+          let fresh: GitInstallPlanResponse;
+          let settings: Awaited<ReturnType<typeof readInstallRunnerSettings>>;
+          try {
+            [fresh, settings] = await Promise.all([
+              getGitInstallPlan(current.installPlan.id, { isCurrent }),
+              readInstallRunnerSettings(current.installPlan.workspaceId || undefined, { isCurrent }),
+            ]);
+          } catch {
+            if (isCurrent()) setError(t("installStore.executionUnavailable"));
+            return;
+          }
+          if (!isCurrent() || response() !== current || !clickIsCurrent()) return;
+          const decision = installExecutionDecision(profileId, settings);
+          const reviewed = fresh.planExecutionReview;
+          const prepared = preparedCreateReview(current, drafts());
+          if (fresh.installPlan.id !== current.installPlan.id || fresh.installPlan.workspaceId !== current.installPlan.workspaceId ||
+            fresh.installPlan.generation !== current.installPlan.generation || fresh.installPlan.options.runnerProfileId !== profileId ||
+            fresh.userAction.kind !== "provide_inputs" || !reviewed || reviewed.status !== "ready" ||
+            planIncludedInInstall(fresh) !== included ||
+            fresh.preparedCreateReviewId !== current.preparedCreateReviewId ||
+            fresh.preparedInstallerMcp !== current.preparedInstallerMcp ||
+            fresh.canCreateInBackground !== current.canCreateInBackground ||
+            fresh.canInstallInBackground !== current.canInstallInBackground ||
+            (prepared !== undefined && (!samePreparedCreateScope(current, fresh) ||
+              preparedCreateReview(fresh, drafts()) !== prepared)) ||
+            reviewed.priceReviewId !== displayed.priceReviewId ||
+            reviewed.capsuleId !== displayed.capsuleId || reviewed.planRunId !== displayed.planRunId ||
+            decision.kind !== "operator") {
+            if (fresh.installPlan.id === current.installPlan.id &&
+              fresh.installPlan.workspaceId === current.installPlan.workspaceId &&
+              fresh.installPlan.generation === current.installPlan.generation &&
+              fresh.userAction.kind === "provide_inputs" && response() === current) accept(fresh, expected);
+            setError(t(decision.kind === "blocked"
+              ? executionReviewProblemKey(decision.reason) : "installStore.executionReviewChanged"));
+            return;
+          }
+          const acknowledgment: NonNullable<PatchGitInstallPlanRequest["planExecutionReview"]> = {
+            runnerProfileId: profileId, runnerPreferenceRevision: decision.revision,
+            payer: "operator", priceReviewId: reviewed.priceReviewId, acknowledged: true,
+            capsuleId: reviewed.capsuleId, planRunId: reviewed.planRunId,
+          };
+          autoSentFor = `${current.installPlan.id}:${editVersion()}`;
+          setArmed(true);
+          setAutoApplyArmed(false);
+          if (included) {
+            // The button represents the input confirmation. Do not mint a new
+            // spending acknowledgement, including on an old or resumed tab.
+            await confirm(true, undefined, undefined, current);
+          } else {
+            const prepared = !editing() && !outdated() && nameDraft() === undefined &&
+              refDraft() === undefined && bindingsToSend() === undefined &&
+              interfaceLinksToSend() === undefined
+              ? preparedCreateReview(current, drafts()) : undefined;
+            await confirm(true, acknowledgment, undefined, undefined, prepared,
+              fromStoreClick === undefined && prepared !== undefined && current.preparedInstallerMcp === true);
+          }
+          return;
+        }
+        if (current.installPlan.customerApprovalRequired) {
+          if (billingReadOnly()) {
+            setError(t("installStore.runnerReadOnly"));
+            return;
+          }
+          const profileId = current.installPlan.options.runnerProfileId;
+          if (!profileId) {
+            setError(t("installStore.executionUnavailable"));
+            return;
+          }
+          const isCurrent = () => !disposed && expected === epoch && response()?.installPlan.id === current.installPlan.id;
+          const workspaceId = current.installPlan.workspaceId || undefined;
+          let fresh: GitInstallPlanResponse;
+          let settings: Awaited<ReturnType<typeof readInstallRunnerSettings>>;
+          try {
+            [fresh, settings] = await Promise.all([
+              getGitInstallPlan(current.installPlan.id, { isCurrent }),
+              readInstallRunnerSettings(workspaceId, { isCurrent }),
+            ]);
+          } catch {
+            if (isCurrent()) setError(t("installStore.executionUnavailable"));
+            return;
+          }
+          if (!isCurrent()) return;
+          const decision = installExecutionDecision(profileId, settings);
+          const approved = await currentCustomerRunnerConsent(profileId, settings, { isCurrent });
+          if (!isCurrent() || response() !== current || !clickIsCurrent()) return;
+          if (billingReadOnly()) {
+            setError(t("installStore.runnerReadOnly"));
+            return;
+          }
+          if (fresh.installPlan.id !== current.installPlan.id ||
+            fresh.installPlan.workspaceId !== current.installPlan.workspaceId ||
+            fresh.installPlan.options.runnerProfileId !== profileId ||
+            fresh.installPlan.generation !== current.installPlan.generation ||
+            fresh.userAction.kind !== "provide_inputs" || !fresh.installPlan.customerApprovalRequired ||
+            decision.kind !== "customer" || !decision.approvalRequired || !approved ||
+            !displayedCustomerConsent || JSON.stringify(approved) !== JSON.stringify(displayedCustomerConsent)) {
+            setError(t(decision.kind === "blocked"
+              ? executionReviewProblemKey(decision.reason) : "installStore.executionReviewChanged"));
+            return;
+          }
+          autoSentFor = `${current.installPlan.id}:${editVersion()}`;
+          setArmed(true);
+          setAutoApplyArmed(true);
+          await confirm(true, undefined, approved);
+          return;
+        }
         autoSentFor = `${current.installPlan.id}:${editVersion()}`;
         setArmed(true);
         setAutoApplyArmed(true);
@@ -2187,6 +2587,25 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (!disposed && expected === epoch) setSubmitPending(false);
     }
   };
+
+  // A Store click can finish setup once, while its exact page is still open.
+  // A replay, a pasted link, editing, or needing a choice all end that intent.
+  createEffect(() => {
+    const directId = directInstallId();
+    if (!directId || disposed || submitPending() || mutating() || confirming() || loading()) return;
+    const current = response();
+    if (current?.installPlan.id !== directId || current.invalidated || hasManualEdit ||
+      !armed() || billingReadOnly() || outdated() || locked()) {
+      setDirectInstallId(undefined);
+      return;
+    }
+    if (current.userAction.kind === "wait") return;
+    setDirectInstallId(undefined);
+    if (current.canCreateInBackground !== true || !canHandOffInstall(current, drafts()) ||
+      !planIncludedInInstall(current) || !view().readyToConfirm || editing() ||
+      bindingsToSend() !== undefined || interfaceLinksToSend() !== undefined || nameInvalid()) return;
+    untrack(() => void submitInstall(current));
+  });
 
   const disarmAutoApply = () => {
     setAutoApplyArmed(false);
@@ -2257,6 +2676,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     submittingInstall,
     installDispatched,
     pendingBackgroundId,
+    backgroundReceiptUnconfirmedId,
     backgroundReadFailed,
     backgroundRetrying,
     retryBackgroundRead: () => {
@@ -2267,7 +2687,16 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     rememberSubmission,
     isFreshSession,
     submitInstall,
+    preparedCreateHandoffEligible: () => !editing() && !outdated() &&
+      nameDraft() === undefined && refDraft() === undefined && bindingsToSend() === undefined &&
+      interfaceLinksToSend() === undefined &&
+      preparedCreateReview(response(), drafts()) !== undefined,
     start,
+    paidReplacementPending,
+    confirmPaidReplacement,
+    customerReplacementPending,
+    confirmCustomerReplacement,
+    retryInspection,
     resume,
     chooseModule,
     chooseConnection,

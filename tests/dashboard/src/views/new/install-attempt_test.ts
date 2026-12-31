@@ -28,10 +28,12 @@ import {
   installAttemptId,
   legacyCapsuleLocator,
   missingConnections,
+  preparedCreateReview,
   interfaceLinksWith,
   missingInterfaces,
   retainedInterfaceLinks,
   withInterfaceOverrides,
+  preparationStatusKey,
   progressSignature,
   replanRequest,
   reviewSummarySheet,
@@ -76,10 +78,38 @@ test("a selected Runner survives restart and replan independently of the destina
   expect(attemptCreateRequest(candidate).options).toBeUndefined();
   const runnerProfileId = "team-runner";
   expect(attemptCreateRequest({ ...candidate, runnerProfileId }).options).toEqual({ runnerProfileId });
+  const executionReview = { runnerProfileId, runnerPreferenceRevision: 3, payer: "operator" as const,
+    priceReviewId: "price-3", acknowledged: true as const };
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId, executionReview }).executionReview).toEqual(executionReview);
+  const backgroundReview = { ...executionReview, totalInstallMaximumMicros: 200_000 as const,
+    createWhenReady: true as const, completeInBackground: true as const };
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId, executionReview: backgroundReview }).executionReview)
+    .toEqual(backgroundReview);
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId,
+    executionReview: { ...backgroundReview, allowInstallerMcp: true } }).executionReview)
+    .toEqual({ ...backgroundReview, allowInstallerMcp: true });
+  expect(restartRequest(plan({ options: { runnerProfileId } })).executionReview).toBeUndefined();
+  const customerExecutionConsent = { runnerProfileId, runnerPreferenceRevision: 4,
+    registrationId: "reg", registrationRevision: 2, connectionId: "conn",
+    connectionRevision: `sha256:${"a".repeat(64)}` as const, acceptedCustomerComputeCost: true as const };
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId, customerExecutionConsent }).customerExecutionConsent)
+    .toEqual(customerExecutionConsent);
   const current = plan({ options: { modulePath: "cloudflare", runnerProfileId } });
   expect(restartRequest(current).options).toEqual({ modulePath: "cloudflare", runnerProfileId });
   expect(replanRequest(current, { name: "office", ref: COMMIT, modulePath: "host", providerBindings: [] }).options)
     .toEqual({ modulePath: "host", runnerProfileId });
+});
+
+test("installer MCP disclosure names the app-local capability and separate external authorization in both languages", () => {
+  const previous = locale();
+  try {
+    setLocale("en");
+    expect(t("installStore.installerMcpConsent")).toMatch(/Only you.*this app.*MCP.*External tools require separate authorization/u);
+    setLocale("ja");
+    expect(t("installStore.installerMcpConsent")).toMatch(/このアプリ.*MCP.*あなたにだけ.*外部ツール.*別途許可/u);
+  } finally {
+    setLocale(previous);
+  }
 });
 
 function respond(
@@ -485,6 +515,12 @@ describe("starting and starting over", () => {
 describe("following the coordinator", () => {
   test("reconcile is sent for wait and for a retry without restart only", () => {
     expect(canAdvance(respond({ kind: "wait", phase: "planning" }))).toBe(true);
+    expect(canAdvance({ ...respond({ kind: "wait", phase: "syncing_source" }),
+      backgroundPreparation: "active" })).toBe(false);
+    expect(canAdvance({ ...respond({ kind: "retry", code: "source_sync_failed", restart: false }),
+      backgroundPreparation: "unknown" })).toBe(false);
+    expect(canAdvance({ ...respond({ kind: "wait", phase: "syncing_source" }),
+      backgroundPreparation: "paused" })).toBe(true);
     expect(canAdvance(respond({ kind: "retry", code: "install_plan_reconcile_retryable", restart: false }))).toBe(true);
     expect(canAdvance(respond({ kind: "retry", code: "source_sync_failed", restart: true }))).toBe(false);
     expect(canAdvance(respond({ kind: "wait", phase: "planning" }, {}, "install_attempt_expired"))).toBe(false);
@@ -534,8 +570,23 @@ describe("words", () => {
     expect(attemptProblemKey("install_attempt_expired")).toBe("installStore.problem.expired");
     expect(attemptProblemKey("install_module_inspection_failed")).toBe("installStore.problem.inspectionFailed");
     expect(attemptProblemKey("repository_install_ux_compatibility_report_unsupported")).toBe("installStore.problem.compatibility");
-    for (const code of ["takoserver_connection_required", "runner_connection_unavailable", "runner_settings_unavailable", "runner_profile_unavailable", "runner_capability_missing"]) {
+    for (const code of ["runner_settings_unavailable", "runner_profile_unavailable", "runner_capability_missing"]) {
       expect(attemptProblemKey(code)).toBe("installStore.runnerProfileUnavailable");
+    }
+    for (const [code, hint] of [
+      ["takoserver_connection_required", "runnerMissing"],
+      ["runner_connection_unavailable", "runnerUnavailable"],
+      ["runner_connection_unverified", "runnerUnverified"],
+      ["runner_connection_expired", "runnerExpired"],
+      ["runner_connection_host_mismatch", "runnerHostMismatch"],
+      ["runner_connection_ambiguous", "runnerAmbiguous"],
+      ["runner_host_unavailable", "runnerHostUnavailable"],
+      ["runner_billing_permission_required", "runnerPermission"],
+      ["runner_payment_method_required", "runnerCard"],
+      ["runner_spending_limit_reached", "runnerLimit"],
+    ]) {
+      expect(attemptProblemKey(code)).toBe(`runError.${hint}`);
+      expect(runFailureHint(code)).toBe(t(attemptProblemKey(code)));
     }
     expect(attemptProblemKey("source_sync_runner_rejected")).toBe("installStore.problem.syncRejected");
     expect(attemptProblemKey("source_sync_runner_unavailable")).toBe("installStore.problem.syncUnavailable");
@@ -631,6 +682,14 @@ describe("words", () => {
 });
 
 describe("the one install screen", () => {
+  test("progress only names a step when the coordinator reports it", () => {
+    expect(preparationStatusKey(undefined)).toBe("installStore.progress.preparingHuman");
+    expect(preparationStatusKey("syncing_source")).toBe("installStore.progress.fetchingApp");
+    expect(preparationStatusKey("compiling_install")).toBe("installStore.progress.checkingSettings");
+    expect(preparationStatusKey("analyzing_compatibility")).toBe("installStore.progress.checkingCompatibility");
+    expect(preparationStatusKey("planning")).toBe("installStore.progress.preparingHuman");
+  });
+
   test("「許可してインストール」 waits with one reason until the Plan is ready", () => {
     const missing = inputs({ connections: [requirement({ candidates: [candidate] })], missing: ["connections"] });
     const secret = inputs({ variables: [{ name: "api_token", type: "string", required: true, sensitive: true }] });
@@ -657,6 +716,40 @@ describe("the one install screen", () => {
     const reopened = deriveInstallView(respond(inputs()));
     expect(reopened).toMatchObject({ readyToConfirm: true, applyBlock: "paused", progress: "paused" });
     expect(deriveInstallView(respond(inputs()), { armed: true })).toMatchObject({ readyToConfirm: true, applyBlock: "checking" });
+  });
+
+  test("a paid preparation resumes with the real approval action, never an inert Continue", () => {
+    const prepared: GitInstallPlanResponse = {
+      ...respond(inputs(), { runnerComputeProvider: "operator", phase: "awaiting_input" }),
+      planExecutionReview: { status: "ready", priceReviewId: "current-price" },
+    };
+    for (const armed of [false, true]) {
+      const pending = deriveInstallView(prepared, { armed });
+      expect(pending).toMatchObject({ stage: "provide_inputs", readyToConfirm: true, applyBlock: "approval" });
+      expect(pending.progress).toBeUndefined();
+    }
+    const checking = deriveInstallView(prepared, { confirming: true });
+    expect(checking.progress).toBe("planning");
+    expect(deriveInstallView(respond(inputs(), { runnerComputeProvider: "operator" })).applyBlock).not.toBe("approval");
+  });
+
+  test("a prepared creation marker is only usable for a value-free, unambiguous paid sheet", () => {
+    const marker = `pcr_${"a".repeat(64)}`;
+    const ready: GitInstallPlanResponse = {
+      ...respond(inputs(), { runnerComputeProvider: "operator", phase: "awaiting_input" }),
+      planExecutionReview: { status: "ready", priceReviewId: "current-price" },
+      canInstallInBackground: true, preparedCreateReviewId: marker,
+    };
+    expect(preparedCreateReview(ready, {})).toBe(marker);
+    expect(preparedCreateReview({ ...ready, preparedCreateReviewId: "pcr_bad" }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, totalInstallMaximumMicros: 200_000 }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, canInstallInBackground: false }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, planExecutionPreapproved: true }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, invalidated: "install_attempt_expired" }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, userAction: inputs({ interfaces: [interfaceRequirement] }) }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, userAction: inputs({ variables: [
+      { name: "domain", type: "string", required: true, sensitive: false },
+    ] }) }, { domain: { value: "example.test", touched: true } })).toBeUndefined();
   });
 
   test("only a complete sheet is ready to confirm", () => {

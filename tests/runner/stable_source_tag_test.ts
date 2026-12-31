@@ -24,6 +24,28 @@ test("stable tag resolver chooses the highest release and peels annotated tags",
   });
 });
 
+test("stable tag resolver compares the installed commit against peeled and lightweight releases", () => {
+  const refs = `
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/v1.2.0
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/v1.2.0^{}
+cccccccccccccccccccccccccccccccccccccccc refs/tags/v1.3.0
+dddddddddddddddddddddddddddddddddddddddd refs/tags/v1.4.0
+`;
+  expect(resolveHighestStableSemverTag(refs, "b".repeat(40))).toEqual({
+    tag: "v1.4.0", commit: "d".repeat(40), currentTag: "v1.2.0", newerThanCurrent: true,
+  });
+  expect(resolveHighestStableSemverTag(refs, "c".repeat(40))).toEqual({
+    tag: "v1.4.0", commit: "d".repeat(40), currentTag: "v1.3.0", newerThanCurrent: true,
+  });
+  expect(resolveHighestStableSemverTag(refs, "d".repeat(40))).toEqual({
+    tag: "v1.4.0", commit: "d".repeat(40), currentTag: "v1.4.0", newerThanCurrent: false,
+  });
+  expect(resolveHighestStableSemverTag(refs, "e".repeat(40))).toEqual({
+    tag: "v1.4.0", commit: "d".repeat(40),
+  });
+  expect(() => resolveHighestStableSemverTag(refs, "HEAD")).toThrow(/immutable Git commit/u);
+});
+
 test("stable tag resolver fails when a normalized version is ambiguous", () => {
   expect(() =>
     resolveHighestStableSemverTag(

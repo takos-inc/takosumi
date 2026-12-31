@@ -77,6 +77,17 @@ export const CONTROL_D1_PRODUCTION_V75_V79_TARGET = 79 as const;
 const CONTROL_D1_PRODUCTION_V75_V79_BASELINE = 75 as const;
 const CONTROL_D1_PRODUCTION_V75_V79_TAIL = [76, 77, 78, 79] as const;
 
+/**
+ * Separate fixed owner transition for the TASK-0150 launch (v79 -> v85). It
+ * starts only from the canonical v79 ledger that the v75 -> v79 lane leaves,
+ * after every Worker with a public path or cron accepts v79 through v85.
+ */
+export const CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD = Symbol(
+  "takosumi-control-d1-schema-production-v79-v85",
+);
+export const CONTROL_D1_PRODUCTION_V79_V85_TARGET = 85 as const;
+const CONTROL_D1_PRODUCTION_V79_V85_BASELINE = 79 as const;
+const CONTROL_D1_PRODUCTION_V79_V85_TAIL = [80, 81, 82, 83, 84, 85] as const;
 
 /**
  * Tables deliberately retired by the current OSS control-ledger migration
@@ -360,7 +371,8 @@ export interface ControlD1SchemaApplyOptions {
   /** @internal owner-surface selector; never supplied by public argv. */
   readonly internalGuard?: typeof CONTROL_D1_PRODUCTION_V66_V69_INTERNAL_GUARD |
     typeof CONTROL_D1_PRODUCTION_V66_V75_INTERNAL_GUARD |
-    typeof CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD;
+    typeof CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD |
+    typeof CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD;
 }
 
 export interface ControlD1SchemaFenceResult {
@@ -467,6 +479,9 @@ export async function applyControlD1Schema(
   if (options.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD) {
     await assertControlD1ProductionV75V79ApplyPreflight(database, plan, options);
   }
+  if (options.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD) {
+    await assertControlD1ProductionV79V85ApplyPreflight(database, plan, options);
+  }
   const successorIdentity = {
     sourceCommit: options.sourceCommit,
     manifestDigest: plan.manifestDigest,
@@ -494,7 +509,8 @@ export async function applyControlD1Schema(
       successorIdentity,
       options.activatedAt,
       options.internalGuard === CONTROL_D1_PRODUCTION_V66_V75_INTERNAL_GUARD ||
-        options.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD
+        options.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD ||
+        options.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD
         ? { requireQuiescentRuns: true } : undefined,
     );
   }
@@ -637,6 +653,36 @@ export async function assertControlD1ProductionV75V79ApplyPreflight(
     baseline: CONTROL_D1_PRODUCTION_V75_V79_BASELINE,
     target: CONTROL_D1_PRODUCTION_V75_V79_TARGET, tail: CONTROL_D1_PRODUCTION_V75_V79_TAIL,
     failurePrefix: "production_v75_v79",
+  });
+  await assertControlD1NoActiveRuns(database);
+  return result;
+}
+
+/**
+ * Read-only admission for the fixed production v79 -> v85 owner lane: a fresh
+ * run starts only on the exact canonical v79 ledger with no active fence; a
+ * retry resumes only the same exact active fence at canonical v79 through v85.
+ * Queued/running Runs and retained leases refuse before any fence batch.
+ */
+export async function assertControlD1ProductionV79V85ApplyPreflight(
+  database: D1Database, plan: ControlD1SchemaPlan, options: {
+    readonly sourceCommit: string;
+    readonly environment: string;
+    readonly databaseId?: string;
+    readonly databaseRole?: ControlD1MaintenanceDatabaseRole;
+    readonly releasePolicy?: ControlD1MaintenanceReleasePolicy;
+    readonly sourceExportSha256?: string;
+    readonly retainMaintenanceFence?: boolean;
+    readonly activePredecessorFence?: {
+      readonly sourceCommit: string;
+      readonly manifestDigest: string;
+    };
+  },
+): Promise<{ readonly mode: "new" | "resume"; readonly actualHead: number; readonly pendingMigrationVersions: readonly number[] }> {
+  const result = await assertControlD1ProductionTransitionApplyPreflight(database, plan, options, {
+    baseline: CONTROL_D1_PRODUCTION_V79_V85_BASELINE,
+    target: CONTROL_D1_PRODUCTION_V79_V85_TARGET, tail: CONTROL_D1_PRODUCTION_V79_V85_TAIL,
+    failurePrefix: "production_v79_v85",
   });
   await assertControlD1NoActiveRuns(database);
   return result;
@@ -901,13 +947,15 @@ export async function verifyControlD1Schema(
   }
   const existingTables = await listUserTableNames(database);
   const actualTables: ControlD1TableDescriptor[] = [];
+  const inspectedTables = await inspectPlannedTables(database, plan.tables);
 
   for (const expected of plan.tables) {
     if (!existingTables.has(expected.name)) {
       issues.push(`schema_table_missing:${expected.name}`);
       continue;
     }
-    const actual = await inspectTable(database, expected.name);
+    const actual = inspectedTables.get(expected.name);
+    if (!actual) throw new ControlD1SchemaError("schema_inventory_invalid");
     actualTables.push(actual);
     if (stableJson(actual) !== stableJson(expected)) {
       issues.push(`schema_table_mismatch:${expected.name}`);
@@ -1841,6 +1889,141 @@ async function inspectTable(
     indexes,
     foreignKeys,
   };
+}
+
+/** One read-only D1 REST query for the exact OSS table subset under review. */
+async function inspectPlannedTables(
+  database: D1Database,
+  expected: readonly ControlD1TableDescriptor[],
+): Promise<ReadonlyMap<string, ControlD1TableDescriptor>> {
+  const result = await database.prepare(`
+    with index_definitions as materialized (
+      select name, sql from sqlite_master where type='index'
+    )
+    select json_group_array(json_object(
+      'name', tables.name, 'sql', tables.sql,
+      'columns', (select json_group_array(json_object(
+        'cid', columns.cid, 'name', columns.name, 'type', columns.type,
+        'notnull', columns."notnull", 'dflt_value', columns.dflt_value,
+        'pk', columns.pk, 'hidden', columns.hidden
+      )) from pragma_table_xinfo(tables.name) columns),
+      'indexes', (select json_group_array(json_object(
+        'name', indexes.name, 'unique', indexes."unique",
+        'partial', indexes.partial, 'origin', indexes.origin,
+        'columns', (select json_group_array(json_object(
+          'seqno', entries.seqno, 'cid', entries.cid, 'name', entries.name,
+          'desc', entries."desc", 'coll', entries.coll, 'key', entries."key"
+        )) from pragma_index_xinfo(indexes.name) entries),
+        'sql', definitions.sql
+      )) from pragma_index_list(tables.name) indexes
+        left join index_definitions definitions on definitions.name=indexes.name),
+      'foreignKeys', (select json_group_array(json_object(
+        'id', keys.id, 'seq', keys.seq, 'table', keys."table",
+        'from', keys."from", 'to', keys."to", 'on_update', keys.on_update,
+        'on_delete', keys.on_delete, 'match', keys."match"
+      )) from pragma_foreign_key_list(tables.name) keys)
+    )) as tables_json
+    from sqlite_master tables
+    where tables.type='table' and tables.name in (select value from json_each(?))
+  `).bind(JSON.stringify(expected.map((table) => table.name))).all<{ readonly tables_json: unknown }>();
+  const rows = result.results ?? [];
+  if (rows.length !== 1 || typeof rows[0]?.tables_json !== "string") {
+    throw new ControlD1SchemaError("schema_inventory_invalid");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rows[0].tables_json);
+  } catch {
+    throw new ControlD1SchemaError("schema_inventory_invalid");
+  }
+  if (!Array.isArray(parsed)) throw new ControlD1SchemaError("schema_inventory_invalid");
+  const tables = new Map<string, ControlD1TableDescriptor>();
+  const expectedNames = new Set(expected.map((table) => table.name));
+  for (const value of parsed) {
+    if (!isRecord(value) || typeof value.name !== "string" || typeof value.sql !== "string" ||
+      !Array.isArray(value.columns) || !Array.isArray(value.indexes) ||
+      !Array.isArray(value.foreignKeys) || !expectedNames.has(value.name) || tables.has(value.name)) {
+      throw new ControlD1SchemaError("schema_inventory_invalid");
+    }
+    const columns = value.columns.map((raw): ControlD1ColumnDescriptor => {
+      if (!isRecord(raw) || typeof raw.name !== "string" || typeof raw.type !== "string" ||
+        (raw.dflt_value !== null && typeof raw.dflt_value !== "string")) {
+        throw new ControlD1SchemaError("schema_inventory_invalid");
+      }
+      return {
+        columnId: schemaInventoryInteger(raw.cid), name: raw.name,
+        type: raw.type.trim().toLowerCase(),
+        notNull: schemaInventoryFlag(raw.notnull),
+        defaultValue: normalizedDefault(raw.dflt_value),
+        primaryKeyPosition: schemaInventoryInteger(raw.pk), hidden: schemaInventoryInteger(raw.hidden),
+      };
+    }).sort((left, right) => left.columnId - right.columnId);
+    const indexes = value.indexes.map((raw): ControlD1IndexDescriptor => {
+      if (!isRecord(raw) || typeof raw.name !== "string" || !Array.isArray(raw.columns) ||
+        typeof raw.origin !== "string" || (raw.sql !== null && typeof raw.sql !== "string")) {
+        throw new ControlD1SchemaError("schema_inventory_invalid");
+      }
+      const sql = raw.sql;
+      return {
+        name: raw.name, unique: schemaInventoryFlag(raw.unique),
+        partial: schemaInventoryFlag(raw.partial),
+        origin: raw.origin.toLowerCase(),
+        columns: raw.columns.map((entry): ControlD1IndexColumnDescriptor => {
+          if (!isRecord(entry) || (entry.name !== null && typeof entry.name !== "string") ||
+            (entry.coll !== null && typeof entry.coll !== "string")) {
+            throw new ControlD1SchemaError("schema_inventory_invalid");
+          }
+          return {
+            sequence: schemaInventoryInteger(entry.seqno), columnId: schemaInventoryInteger(entry.cid),
+            name: entry.name, descending: schemaInventoryFlag(entry.desc),
+            collation: entry.coll, key: schemaInventoryFlag(entry.key),
+          };
+        }).sort((left, right) => left.sequence - right.sequence),
+        sql: sql ? canonicalSql(sql) : null,
+        where: normalizedWhere(sql),
+      };
+    }).sort((left, right) => left.name.localeCompare(right.name));
+    const foreignKeys = value.foreignKeys.map((raw): ControlD1ForeignKeyDescriptor => {
+      if (!isRecord(raw) || typeof raw.table !== "string" || typeof raw.from !== "string" ||
+        (raw.to !== null && typeof raw.to !== "string") ||
+        typeof raw.on_update !== "string" || typeof raw.on_delete !== "string" ||
+        typeof raw.match !== "string") {
+        throw new ControlD1SchemaError("schema_inventory_invalid");
+      }
+      return {
+        id: schemaInventoryInteger(raw.id), sequence: schemaInventoryInteger(raw.seq), table: raw.table,
+        from: raw.from, to: raw.to,
+        onUpdate: raw.on_update.toLowerCase(),
+        onDelete: raw.on_delete.toLowerCase(),
+        match: raw.match.toLowerCase(),
+      };
+    }).sort((left, right) => left.id - right.id || left.sequence - right.sequence);
+    tables.set(value.name, {
+      name: value.name, sql: canonicalTableDefinition(value.sql),
+      columns, indexes, foreignKeys,
+    });
+  }
+  return tables;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function schemaInventoryInteger(value: unknown): number {
+  if (typeof value !== "number" &&
+    (typeof value !== "string" || !/^-?\d+$/u.test(value))) {
+    throw new ControlD1SchemaError("schema_inventory_invalid");
+  }
+  const number = Number(value);
+  if (!Number.isSafeInteger(number)) throw new ControlD1SchemaError("schema_inventory_invalid");
+  return number;
+}
+
+function schemaInventoryFlag(value: unknown): boolean {
+  const number = schemaInventoryInteger(value);
+  if (number !== 0 && number !== 1) throw new ControlD1SchemaError("schema_inventory_invalid");
+  return number === 1;
 }
 
 async function inspectAttachedSchemaObjects(

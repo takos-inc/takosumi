@@ -1,4 +1,4 @@
-import type { Run } from "../../lib/control-api-core.ts";
+import type { Capsule, Run } from "../../lib/control-api-core.ts";
 
 type UninstallFlowRunSnapshot = Pick<
   Run,
@@ -72,4 +72,19 @@ export function canCompleteUninstall(state: {
     !state.disposed &&
     state.isAppCurrent
   );
+}
+
+/** A removal response only completes this page when it identifies the exact
+ * capsule and workspace that the user confirmed, and the capsule is destroyed.
+ * A reservation or an unscoped `abandoned` flag is not proof of completion. */
+export function confirmsCapsuleRemoval(
+  result: {
+    readonly capsule?: Pick<Capsule, "id" | "workspaceId" | "status">;
+    readonly abandoned?: boolean;
+  },
+  expected: Pick<Capsule, "id" | "workspaceId">,
+): boolean {
+  return result.capsule?.id === expected.id &&
+    result.capsule.workspaceId === expected.workspaceId &&
+    result.capsule.status === "destroyed";
 }

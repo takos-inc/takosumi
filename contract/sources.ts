@@ -725,9 +725,15 @@ export interface SourceSyncRun {
   readonly kind: "source_sync";
   readonly workspaceId: string;
   readonly sourceId: string;
+  /** Server-pinned revision coordinator only; never accepted from public Source JSON. */
+  readonly coordinatorPlanId?: string;
+  /** Server-pinned execution profile for this sync; absent on older Run records. */
+  readonly runnerProfileId?: string;
   /** Trusted actor pinned at admission for an app-owned private Source. */
   readonly actorAccountId?: string;
   readonly ownershipEpoch?: number;
+  /** App management fence captured at admission; absent on pre-app/legacy runs. */
+  readonly appManagementEpoch?: number;
   /** The {@link GitAddress} this run resolved (path included). */
   readonly url: string;
   readonly ref: string;
@@ -794,6 +800,10 @@ export interface CreateSourceSyncRequest {
     /** Deterministic identities used to recover a committed lost acknowledgement. */
     readonly runId: string;
     readonly snapshotId: string;
+    /** Revision coordinator ID verified against the exact deterministic Run identity. */
+    readonly coordinatorPlanId?: string;
+    /** Server-owned execution selection; public Source routes reject this key. */
+    readonly runnerProfileId?: string;
   };
 }
 
@@ -947,11 +957,16 @@ export interface SourceResponse {
 
 export interface StableSourceTagResolutionRequest {
   readonly url: string;
+  /** Optional adopted immutable commit for update comparison. */
+  readonly currentCommit?: string;
 }
 
 export interface StableSourceTagResolutionResponse {
   readonly tag: string;
   readonly commit: string;
+  /** Only present if a stable tag resolves to currentCommit. */
+  readonly currentTag?: string;
+  readonly newerThanCurrent?: boolean;
 }
 
 export interface ListSourcesResponse {

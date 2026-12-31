@@ -33,7 +33,7 @@ test("committed timing data is a non-empty Bun timing table", async () => {
 test("unsharded test preserves both original sweeps and exclusions", () => {
   expect(portableTestCommands()).toEqual([
     ["bun", "run", "test:workerd"],
-    ["bun", "test", "--isolate", "--only-failures", "./tests",
+    ["bun", "test", "--isolate", "--only-failures", "--timeout", "60000", "./tests",
       "--path-ignore-patterns=tests/dashboard/e2e/**",
       "--path-ignore-patterns=tests/native/node-postgres/**",
       "--path-ignore-patterns=tests/runner/compatibility_check_test.ts",

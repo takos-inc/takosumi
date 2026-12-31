@@ -44,6 +44,42 @@ registrations while retaining the table and claims for reconciliation.
 The isolated Runner rehearsal owns a separate v81 ledger and never upgrades
 the shared database.
 
+For v84, `customer_runner_registrations.scope_kind` defaults every v83 row to
+`workspace`. It does not promote an existing registration to personal account
+scope. The current v83 platform and issuer schema verifiers reject a v84 head,
+so stage compatible readers before the staging schema apply. At v83 the new
+Runner ports retain Workspace registration, listing and approval against the
+verified v83 table; account registration and launch remain unavailable until
+v84. At v84 every enrollment is checked against its stored scope.
+Use the staging owner surface above: `plan`, then `apply` with its reviewed
+manifest while the maintenance fence is retained, read back the compatible
+platform and issuer Versions, and only then `release` and `verify`. The schema
+change is additive, but rolling back to a v83-only Worker after v84 is not a
+valid reversal. Recover by deploying a v84-compatible reader with customer
+registration disabled until exact Control readback succeeds. There is no
+production v84 owner surface in this runbook; the
+[fixed v79 to v85 transition](#fixed-production-v79-to-v85-transition) includes it.
+
+For v85, add the nonunique `capsules_owner_inventory_idx` index on
+`(owner_account_id, id)`. The app list can read v84 or v85. Enrollment,
+launch, and billing ownership use the same fields and checks on both
+versions. An older verifier capped at v84 rejects v85 even though existing
+rows are unchanged.
+
+1. Keep the v84-compatible code available. Stage a reader that accepts both
+   v84 and v85 on the platform, issuer and customer authorization Worker.
+   Verify the account inventory, login and registration at v84 before taking
+   a recovery bookmark and applying the reviewed v85 manifest.
+2. While fenced, check the installed index name, key order, uniqueness and
+   predicate, the migration ledger and the three reader versions. If a check
+   fails, leave the fence in place until a compatible reader or schema
+   repair is verified.
+3. Release and verify through the staging surface. Recheck the issuer, Store
+   redirect, app list and saved execution destination. A code rollback after
+   v85 must keep the v85-capable readers. The prior inventory query works
+   with the new index. Do not restore an older database or delete its
+   migration entry as part of a code rollback.
+
 Selecting this surface fixes the staging environment; caller-supplied
 `--environment` arguments are refused. There is no official production in-place
 schema surface in the generic lane. A temporary, explicit production owner lane
@@ -189,6 +225,58 @@ Travel bookmark and export taken in the window. Apply retains the fence through
 every partial head; read back the v79-compatible runtime before `release`, then
 `verify` and run authenticated Control read/write smoke. After 76 commits, only
 forward repair from the same source and manifest is valid.
+
+### Fixed production v79 to v85 transition
+
+`takosumi-control-d1-schema-production-v79-v85` has the same four commands and
+the same refusals as the v75-to-v79 lane. It starts only at the exact canonical
+head 79, always retains the in-place fence, and stays pinned to the v85 manifest.
+
+```bash
+bun run deploy -- takosumi-control-d1-schema-production-v79-v85 plan
+bun run deploy -- takosumi-control-d1-schema-production-v79-v85 apply \
+  --confirm-manifest sha256:<reviewed-v85-manifest>
+bun run deploy -- takosumi-control-d1-schema-production-v79-v85 release \
+  --confirm-manifest sha256:<reviewed-v85-manifest>
+bun run deploy -- takosumi-control-d1-schema-production-v79-v85 verify
+```
+
+`plan` is local. The other commands need the clean checkout named by
+`TAKOSUMI_CONTROL_D1_SOURCE_COMMIT` and
+`TAKOSUMI_CONTROL_D1_PRODUCTION_CLOUDFLARE_ACCOUNT_ID`,
+`TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID` and
+`TAKOSUMI_CONTROL_D1_PRODUCTION_CLOUDFLARE_API_TOKEN`.
+
+A Worker fails every request closed on a head it does not know. Every Worker on
+this database that has a public path or a cron must read v85 before `apply`. An
+older Worker may stay only while it is behind maintenance with its cron off, and
+it must be replaced before its path opens.
+
+| Platform and auth source | v79 | v80 to v82 | v83 to v85 |
+| --- | --- | --- | --- |
+| Production since 2026-12-25 (`910bf7fe3`) | runs | runs | refuses |
+| This release (`ca821db3b` and later) | runs | runs | runs |
+
+After v83 commits, the older Workers are no longer restore targets, even though
+every step is additive. New features check their own table, so a feature stays
+unavailable below its version instead of failing: v80 Runner preferences, v81
+Resource observation, v82 deployment records, v83 customer Runners, v84 Runner
+scope. v85 only adds an index.
+
+1. Restore point: record a Time Travel bookmark and take an export in the same
+   window, before `apply`. The command does neither. Production Time Travel keeps
+   30 days on the paid plan.
+2. `apply` refuses a head other than 79, any queued or running Run, any retained
+   lease and any tampered or future ledger row, before it writes the fence.
+3. An interruption leaves the fence and a partial head from 80 to 85. Run the
+   same `apply` from the same commit and manifest; it continues with the
+   remaining versions. Another commit, manifest or database refuses.
+4. While the fence is retained, Control requests fail closed.
+5. Read back the Workers that will use the database, then `release` and `verify`.
+   Finish with an authenticated Control read and write once a path is open.
+
+There is no down-migration. Restoring the bookmark discards every later write in
+the database, so it is only for a failed window with the fence still retained.
 
 ### Compatibility-report declarations: v67 to v68
 

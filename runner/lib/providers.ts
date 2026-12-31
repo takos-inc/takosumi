@@ -1,6 +1,6 @@
 // runner/lib/providers.ts
 //
-// Provider discovery, runner-policy-before-init, and strict provider-mirror init.
+// Provider discovery, policy checks, and OpenTofu native installation.
 //
 // Pure code-motion out of runner/entrypoint.ts (P3 god-file split), plus the
 // owner-observed installation digest used by mutation evidence; see
@@ -22,7 +22,7 @@ import type {
   PreparedProviderCredentialFiles,
   RunnerPolicyBeforeInitOptions,
   StrictProviderMirrorAttestation,
-  ProviderMirrorInit,
+  ProviderInit,
   TerraformTreeProviderScan,
 } from "./types.ts";
 import type { RunnerPhaseTimer } from "./timing.ts";
@@ -69,6 +69,7 @@ import {
   parseOpenTofuProviderLockObservation,
   type OpenTofuModuleDirectory,
 } from "../../lib/opentofu-configuration/src/mod.ts";
+import { verifyMaterializedRemoteModules } from "./remote_modules.ts";
 
 const providerCacheInitLocks = new Map<string, Promise<void>>();
 
@@ -160,7 +161,13 @@ export async function requiredProviderSourcesFromTerraformTree(
   } catch {
     return incompleteProviderScan(rootDir, "OpenTofu root is unreadable.");
   }
+  // The lock is verified before the graph can treat remote package bytes as
+  // reachable configuration. A missing/changed package never becomes policy.
+  const remoteModules = await verifyMaterializedRemoteModules(physicalRoot);
   const graph = await compileOpenTofuConfigurationGraphFromLoader({
+    ...(remoteModules?.remoteModuleDirectories
+      ? { remoteModuleDirectories: remoteModules.remoteModuleDirectories }
+      : {}),
     loadModuleDirectory: async (directory) =>
       await loadOpenTofuModuleDirectory(physicalRoot, directory),
   });
@@ -170,6 +177,8 @@ export async function requiredProviderSourcesFromTerraformTree(
     ),
     requirements: graph.rootProviderRequirements,
     versionConstraints: graph.versionConstraints,
+    requiredVersions: graph.requiredVersions,
+    remoteModulesLocked: remoteModules !== null,
     files: graph.files,
     diagnostics: graph.diagnostics,
     complete: graph.complete,
@@ -206,6 +215,10 @@ export function assertProviderSetStableAfterInit(
     throw new Error(
       "OpenTofu provider package set changed after init and before provider execution",
     );
+  }
+  if (before.remoteModulesLocked !== after.remoteModulesLocked ||
+      JSON.stringify(before.files) !== JSON.stringify(after.files)) {
+    throw new Error("Reachable OpenTofu module configuration changed during init");
   }
   // OpenTofu owns the built-in provider namespace and does not write those
   // providers to `.terraform.lock.hcl`. Normalize legacy scan projections to
@@ -273,6 +286,8 @@ function incompleteProviderScan(
     providers: [],
     requirements: [],
     versionConstraints: [],
+    requiredVersions: [],
+    remoteModulesLocked: false,
     files: [],
     diagnostics: [
       {
@@ -565,9 +580,11 @@ export async function providerInstallationEvidence(
         "providers",
         ...canonical.split("/"),
       );
-      const mirrored = await pathExists(mirrorPath);
+      // A directory left by an offline deployment says nothing about a
+      // direct install. Only the forced per-Run CLI policy proves the source.
+      const mirrored = attestedProviders.has(canonical) && await pathExists(mirrorPath);
       const installedDigest = await digestPathIfExists(installedPath);
-      const mirrorAttested = mirrored && attestedProviders.has(canonical);
+      const mirrorAttested = mirrored;
       // A direct installation has no mirror attestation to inherit. Its
       // truthful owner observation is the exact digest of the installed
       // provider tree, so mutation evidence can bind the provider source to
@@ -577,7 +594,7 @@ export async function providerInstallationEvidence(
         provider: canonical,
         mirrored,
         installationMethod: mirrored ? "filesystem_mirror" : "direct",
-        mirrorPath,
+        ...(mirrored ? { mirrorPath } : {}),
         ...(installedDigest ? { installedDigest } : {}),
         ...(attested
           ? {
@@ -599,12 +616,12 @@ export async function providerInstallationEvidence(
   );
 }
 
-export async function prepareStrictProviderMirrorInit(
+export async function prepareProviderInit(
   workspace: RunWorkspace,
   context: CommandContext,
   providers: readonly string[],
   policy: { readonly requireMirror: boolean } | undefined,
-): Promise<ProviderMirrorInit | undefined> {
+): Promise<ProviderInit | undefined> {
   const canonicalProviders = normalizedProviderList(providers);
   const strict = policy?.requireMirror === true;
   const mirrorRoot =
@@ -618,7 +635,7 @@ export async function prepareStrictProviderMirrorInit(
     ? undefined
     : providerPluginCacheForWorkspace(workspace);
   const content = providerCache
-    ? defaultProviderMirrorCliConfig(mirrorRoot, providerCache.path)
+    ? directProviderCliConfig(providerCache.path)
     : strictProviderMirrorCliConfig(canonicalProviders, mirrorRoot);
   const cliConfigPath = join(workspace.root, "takosumi.tofu.rc");
   await mkdir(workspace.root, { recursive: true });
@@ -659,7 +676,7 @@ export function providerPluginCacheForWorkspace(workspace: RunWorkspace): {
 }
 
 export async function withProviderPluginCacheInitLock<T>(
-  init: ProviderMirrorInit | undefined,
+  init: ProviderInit | undefined,
   run: () => Promise<T>,
   providerScan: TerraformTreeProviderScan | undefined,
   priorStatePresent: boolean | undefined,
@@ -717,17 +734,13 @@ ${providerLines}
 `;
 }
 
-export function defaultProviderMirrorCliConfig(
-  mirrorRoot: string,
-  providerCache: string,
-): string {
+/** Native resolution honors required_providers and .terraform.lock.hcl.
+ * The cache is never an installation source. OpenTofu decides whether an
+ * OS/architecture package matches one of the checksums for this exact lock. */
+function directProviderCliConfig(providerCache: string): string {
   return `plugin_cache_dir = ${JSON.stringify(providerCache)}
 
 provider_installation {
-  filesystem_mirror {
-    path = ${JSON.stringify(mirrorRoot)}
-  }
-
   direct {}
 }
 `;

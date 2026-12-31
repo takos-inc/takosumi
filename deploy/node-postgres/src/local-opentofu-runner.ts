@@ -64,7 +64,7 @@ import {
   OpenTofuRunnerInfrastructureError,
 } from "../../../core/domains/deploy-control/errors.ts";
 import type { SecretBoundaryCrypto } from "../../../core/adapters/secret-store/memory.ts";
-import { normalizePlanResourceScope } from "takosumi-contract";
+import { readRunnerPlanChanges } from "../../../core/shared/runner_plan_changes.ts";
 import {
   parseRepositoryManifestSnapshot,
   parseRepositoryModulesSnapshot,
@@ -75,7 +75,6 @@ import type {
   OpenTofuOutputEnvelope,
   DispatchStateAdoption,
   OpenTofuPlanArtifact,
-  PlanResourceChange,
   RunnerProfile,
   RunDiagnostic,
   RunExecutionAuthority,
@@ -987,6 +986,7 @@ class LocalOpenTofuRunner implements OpenTofuRunner {
       job.planRun.id,
       providerLockDigest,
     );
+    const planResourceChanges = readRunnerPlanChanges(result.planResourceChanges);
     const durableProviderLockArtifact = await this.persistProviderLockArtifact(
       job.planRun.id,
       providerLockArtifact,
@@ -1016,9 +1016,7 @@ class LocalOpenTofuRunner implements OpenTofuRunner {
             ) as OpenTofuPlanResult["summary"],
           }
         : {}),
-      ...(planResourceChanges(result)
-        ? { planResourceChanges: planResourceChanges(result) }
-        : {}),
+      ...(planResourceChanges ? { planResourceChanges } : {}),
       diagnostics: diagnostics(result),
     };
     } finally {
@@ -1826,11 +1824,15 @@ class LocalOpenTofuRunner implements OpenTofuRunner {
       this.transport,
       "stable_semver_tag",
       job.runId,
-      { action: "stable_semver_tag", url: job.url },
+      { action: "stable_semver_tag", url: job.url,
+        ...(job.currentCommit ? { currentCommit: job.currentCommit } : {}) },
     );
     return {
       tag: requiredString(result, "tag"),
       commit: requiredString(result, "commit"),
+      ...(stringValue(result, "currentTag") ? { currentTag: requiredString(result, "currentTag") } : {}),
+      ...(typeof result.newerThanCurrent === "boolean"
+        ? { newerThanCurrent: result.newerThanCurrent } : {}),
     };
   }
 
@@ -3019,10 +3021,25 @@ function parsePlanArtifact(
       `OpenTofu runner plan ${runId} returned a planArtifact digest that does not match planDigest`,
     );
   }
+  const tofuVersion = artifact.tofuVersion;
+  const tofuSha256 = artifact.tofuSha256;
+  if (
+    (tofuVersion === undefined) !== (tofuSha256 === undefined) ||
+    (tofuVersion !== undefined &&
+      (typeof tofuVersion !== "string" ||
+        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(tofuVersion))) ||
+    (tofuSha256 !== undefined &&
+      (typeof tofuSha256 !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(tofuSha256)))
+  ) {
+    throw new Error(`OpenTofu runner plan ${runId} returned an invalid executable identity`);
+  }
   return {
     kind,
     ref,
     digest,
+    ...(typeof tofuVersion === "string" && typeof tofuSha256 === "string"
+      ? { tofuVersion, tofuSha256: tofuSha256 as `sha256:${string}` }
+      : {}),
     ...(stringValue(artifact, "contentType")
       ? { contentType: stringValue(artifact, "contentType") }
       : {}),
@@ -3141,34 +3158,6 @@ function providerInstallation(
     ];
   });
   return rows.length > 0 ? rows : undefined;
-}
-
-function planResourceChanges(
-  result: Record<string, unknown>,
-): readonly PlanResourceChange[] | undefined {
-  const value = result.planResourceChanges;
-  if (!Array.isArray(value)) return undefined;
-  const rows = value.flatMap((entry): PlanResourceChange[] => {
-    if (!isRecord(entry)) return [];
-    const address = stringValue(entry, "address");
-    const type = stringValue(entry, "type");
-    const actions = stringArray(entry, "actions");
-    if (!address || !type || !actions) return [];
-    const scope = recordValue(entry, "scope");
-    const projectedScope = normalizePlanResourceScope(scope);
-    return [
-      {
-        address,
-        type,
-        actions,
-        ...(entry.importing === true ? { importing: true as const } : {}),
-        ...(projectedScope ? { scope: projectedScope } : {}),
-      },
-    ];
-  });
-  // Keep an explicit empty list (known-empty); only unreadable rows make the
-  // change set unknown.
-  return rows.length === value.length ? rows : undefined;
 }
 
 function diagnostics(

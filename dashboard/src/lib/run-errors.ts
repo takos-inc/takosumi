@@ -8,10 +8,14 @@
  *
  * Provider-access issues (`provider_connection_*`,
  * `credential_service_unavailable`) are classified earlier by RunView's
- * dedicated access-issue layer. Host extensions must contribute their own UI;
+ * dedicated access-issue layer. App and install cards share its hints.
+ * Host extensions must contribute their own UI;
  * this shared client never infers behavior from an extension error-code prefix.
  */
+import { runFailureMayAffectRuntime } from "takosumi-contract";
+export { runApplyRequiresRecovery, runRequiresStateCheck } from "takosumi-contract";
 import { t } from "../i18n/index.ts";
+import { standaloneBillingUrl } from "./billing-return-url.ts";
 import type { MessageKey } from "../i18n/index.ts";
 
 const PLAN_BILLING_DENIAL_HINTS = {
@@ -28,6 +32,27 @@ export function isPlanBillingDenial(code: string | undefined): boolean {
   return code !== undefined && Object.hasOwn(PLAN_BILLING_DENIAL_HINTS, code);
 }
 
+const EXECUTION_PROBLEMS = {
+  takoserver_connection_required: ["runError.runnerMissing", "connections"],
+  runner_connection_missing: ["runError.runnerMissing", "connections"],
+  runner_connection_unavailable: ["runError.runnerUnavailable", "connections"],
+  runner_connection_expired: ["runError.runnerExpired", "connections"],
+  runner_connection_invalid: ["runError.runnerUnverified", "connections"],
+  runner_connection_unverified: ["runError.runnerUnverified", "connections"],
+  runner_connection_ambiguous: ["runError.runnerAmbiguous", "connections"],
+  runner_connection_host_mismatch: ["runError.runnerHostMismatch", "connections"],
+  runner_host_unavailable: ["runError.runnerHostUnavailable", "settings"],
+  runner_payment_method_required: ["runError.runnerCard", "payment-method"],
+  runner_spending_limit_reached: ["runError.runnerLimit", "account"],
+  runner_billing_permission_required: ["runError.runnerPermission", "owner"],
+} as const satisfies Record<string, readonly [MessageKey, "connections" | "settings" | "payment-method" | "account" | "owner"]>;
+
+export function executionProblem(code: string | undefined) {
+  if (!code || !Object.hasOwn(EXECUTION_PROBLEMS, code)) return undefined;
+  const [key, action] = EXECUTION_PROBLEMS[code as keyof typeof EXECUTION_PROBLEMS];
+  return { key, action };
+}
+
 const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   ...PLAN_BILLING_DENIAL_HINTS,
   source_sync_failed: "runError.sourceSyncFailed",
@@ -35,10 +60,26 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   state_generation_mismatch: "runError.stateGenerationMismatch",
   state_version_mismatch: "runError.stateGenerationMismatch",
   provider_credential_env_conflict: "runError.providerCredentialEnvConflict",
+  runner_mutation_not_dispatched: "runError.notDispatched",
+  runner_rejected: "runError.runnerRejected",
   runner_mutation_indeterminate: "runError.mutationIndeterminate",
+  removal_unconfirmed: "runError.removalUnconfirmed",
   apply_output_projection_failed: "runError.outputProjectionFailed",
   opentofu_resource_precondition_failed: "runError.resourcePreconditionFailed",
   required_output_not_declared: "installStore.problem.requiredOutput",
+  provider_connection_not_ready: "run.summary.connectionVerificationHint",
+  provider_connection_setup_required: "run.summary.connectionSetupHint",
+  provider_connection_changed: "run.summary.connectionChangedHint",
+  credential_service_unavailable: "run.summary.credentialServiceHint",
+  runtime_safety_mismatch: "runError.runtimeSafetyMismatch",
+  uninstall_state_mismatch: "runError.uninstallStateMismatch",
+  provider_checksum_mismatch: "runError.providerChecksumMismatch",
+  provider_package_unavailable: "runError.providerUnavailable",
+  provider_platform_binary_unavailable: "runError.providerIncompatible",
+  provider_protocol_mismatch: "runError.providerIncompatible",
+  opentofu_init_failed: "runError.initFailed",
+  source_build_failed: "runError.sourceBuildFailed",
+  opentofu_plan_failed: "runError.planFailed",
   plan_failed: "runError.planFailed",
   apply_failed: "runError.applyFailed",
   run_failed: "runError.runFailed",
@@ -56,26 +97,6 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   run_quota_monthly_exceeded: "controlError.runQuotaMonthly",
   free_quota_capsules_exceeded: "controlError.freeQuotaCapsules",
 };
-
-export function runMutationOutcomeUnknown(
-  run: { readonly errorCode?: string } | undefined,
-): boolean {
-  return run?.errorCode === "runner_mutation_indeterminate";
-}
-
-/** Neither an unconfirmed mutation nor a failed projection may retry Apply. */
-export function runApplyRequiresRecovery(
-  run: { readonly errorCode?: string } | undefined,
-): run is { readonly errorCode: "runner_mutation_indeterminate" | "apply_output_projection_failed" } {
-  return run?.errorCode === "runner_mutation_indeterminate" ||
-    run?.errorCode === "apply_output_projection_failed";
-}
-
-const NON_DISMISSIBLE_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
-  "runner_mutation_indeterminate",
-  "apply_output_projection_failed",
-  "capsule_lifecycle_action_failed",
-]);
 
 /**
  * True ONLY when a failed run was strictly read-only (`plan`, `destroy_plan`,
@@ -96,7 +117,7 @@ export function runFailureShowsHealthyStillRunning(
   if (run.type !== "plan" && run.type !== "destroy_plan" && run.type !== "drift_check") {
     return false;
   }
-  if (run.errorCode && NON_DISMISSIBLE_RUN_ERROR_CODES.has(run.errorCode)) {
+  if (runFailureMayAffectRuntime(run)) {
     return false;
   }
   if (!capsule) return false;
@@ -124,13 +145,12 @@ export function runFailureShowsHealthyStillRunning(
 const ALLOWANCE_DIAGNOSTIC_PATTERN =
   /\b(?:402\s+payment\s+required|payment[_ -]required|payment[_ -]failed|payment\s+method\s+(?:is\s+)?required|requires\s+an\s+allowance|settlement_allowance_id|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
 
-const DIAGNOSTIC_HTTPS_URL_PATTERN =
-  /https:\/\/[a-z0-9.-]+(?::\d+)?\/account\/payment-method\b/iu;
-
 export function isBillingOrPaymentFailure(
   errorCode: string | undefined,
   diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
 ): boolean {
+  const action = executionProblem(errorCode)?.action;
+  if (action) return action === "payment-method" || action === "account" || action === "owner";
   if (errorCode && isPlanBillingDenial(errorCode)) return true;
   if (errorCode && KNOWN_RUN_ERROR_HINTS[errorCode] === "runError.allowanceExhausted") return true;
   if (diagnostics?.length) {
@@ -145,35 +165,22 @@ export function isBillingOrPaymentFailure(
   return false;
 }
 
-/**
- * Returns a validated HTTPS payment-method setup URL when a run failed because
- * of billing / payment / allowance limits. Prefers a matching standalone account
- * origin when configured, and never follows arbitrary URLs from diagnostics.
- */
+/** Only a trusted reason and the configured billing origin can select an action. */
 export function billingSetupUrlForRunFailure(
   errorCode: string | undefined,
-  diagnostics: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[] | undefined,
   standaloneAccountOrigin: string | undefined,
+  context: { readonly readOnly: boolean; readonly compute?: "operator" | "customer" },
 ): string | undefined {
-  if (!isBillingOrPaymentFailure(errorCode, diagnostics)) return undefined;
-  const normalizedOrigin = standaloneAccountOrigin?.trim().replace(/\/$/u, "");
-  if (diagnostics?.length && normalizedOrigin) {
-    for (const diag of diagnostics) {
-      const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
-      const match = DIAGNOSTIC_HTTPS_URL_PATTERN.exec(text);
-      if (match) {
-        try {
-          const parsed = new URL(match[0]);
-          if (parsed.protocol === "https:" && parsed.origin === normalizedOrigin) {
-            return `${parsed.origin}/account/payment-method`;
-          }
-        } catch {
-          /* fall back to configured origin */
-        }
-      }
-    }
-  }
-  return normalizedOrigin ? `${normalizedOrigin}/account` : undefined;
+  if (context.readOnly || context.compute === "customer" ||
+    errorCode === "plan_billing_sales_paused" || errorCode === "plan_billing_billing_permission_required") return undefined;
+  // A provider error, an arbitrary repository message, or an HTTP status alone
+  // never establishes that this account is responsible for the cost.
+  const action = executionProblem(errorCode)?.action;
+  const computeBilling = action === "account" || action === "payment-method" || errorCode === "payment_required";
+  if (!isPlanBillingDenial(errorCode) && (context.compute !== "operator" || !computeBilling)) return undefined;
+  return standaloneBillingUrl(standaloneAccountOrigin,
+    errorCode === "plan_billing_payment_method_required" || action === "payment-method"
+      ? "payment-method" : "account");
 }
 
 /** Translate a run-error key, falling back to `run.summary.failedHint` if unloaded. */
@@ -187,7 +194,8 @@ export function runFailureHint(
   errorCode: string | undefined,
   diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
 ): string {
-  const key = errorCode ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined;
+  const key = executionProblem(errorCode)?.key ??
+    (errorCode && Object.hasOwn(KNOWN_RUN_ERROR_HINTS, errorCode) ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined);
   if (key && key !== "runError.applyFailed" && key !== "runError.planFailed" && key !== "runError.runFailed") {
     return translateRunHint(key);
   }

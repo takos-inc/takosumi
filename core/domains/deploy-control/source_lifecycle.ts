@@ -27,6 +27,7 @@ import type { AppOwnershipStore } from "../app-ownership/store.ts";
  */
 
 import type { RunStatus } from "@takosumi/internal/deploy-control-api";
+import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import type {
   MintResponse,
   SourceSnapshot,
@@ -61,6 +62,7 @@ import {
   structuredErrorReason,
 } from "./errors.ts";
 import { errorMessage } from "./projection.ts";
+import { sourceSyncPublicErrorCode, sourceSyncPublicErrorMessage } from "../sources/source_sync_diagnostics.ts";
 
 /**
  * Ports the controller injects into {@link SourceLifecycleService}. `store` /
@@ -80,6 +82,10 @@ export interface SourceLifecycleServiceDependencies {
   readonly runRenewalIntervalMs: number;
   readonly sourcesService?: SourcesService;
   readonly runner?: OpenTofuRunner;
+  readonly resolveRunner?: (profileId: string | undefined) => Promise<{
+    readonly runner?: OpenTofuRunner;
+    readonly profile?: RunnerProfile;
+  }>;
   /** Resolves the wired vault, throwing `not_implemented` when none is configured. */
   readonly requireVault: () => ConnectionVault;
   /** Shared run-heartbeat idempotency predicate (queued, or running-but-stale). */
@@ -115,6 +121,7 @@ export class SourceLifecycleService {
   readonly #runRenewalIntervalMs: number;
   readonly #sourcesService?: SourcesService;
   readonly #runner?: OpenTofuRunner;
+  readonly #resolveRunner?: SourceLifecycleServiceDependencies["resolveRunner"];
   readonly #requireVault: () => ConnectionVault;
   readonly #shouldProcessRun: (
     status: RunStatus,
@@ -132,6 +139,7 @@ export class SourceLifecycleService {
     this.#runRenewalIntervalMs = dependencies.runRenewalIntervalMs;
     this.#sourcesService = dependencies.sourcesService;
     this.#runner = dependencies.runner;
+    this.#resolveRunner = dependencies.resolveRunner;
     this.#requireVault = dependencies.requireVault;
     this.#shouldProcessRun = dependencies.shouldProcessRun;
     this.#onCapsuleStaleForNewSnapshot =
@@ -207,7 +215,16 @@ export class SourceLifecycleService {
     const { running, leaseToken } = claim;
 
     const sources = this.#sourcesService;
-    const sourceSync = this.#runner?.sourceSync;
+    let selected: { readonly runner?: OpenTofuRunner; readonly profile?: RunnerProfile };
+    try {
+      selected = this.#resolveRunner
+        ? await this.#resolveRunner(run.runnerProfileId)
+        : { runner: this.#runner };
+    } catch (error) {
+      await this.#failSourceSyncRun(running, leaseToken, error);
+      return await this.#store.getSourceSyncRun(runId);
+    }
+    const sourceSync = selected.runner?.sourceSync;
     if (!sources || !sourceSync) {
       await this.#failSourceSyncRun(
         running,
@@ -274,11 +291,17 @@ export class SourceLifecycleService {
             isTransientSourceSyncDispatchError,
             () =>
               sourceSync.call(
-                this.#runner,
+                selected.runner,
                 {
                   runId: run.id,
                   workspaceId: run.workspaceId,
                   sourceId: run.sourceId,
+                  ...(run.runnerProfileId ? { runnerProfileId: run.runnerProfileId } : {}),
+                  ...(run.actorAccountId ? { actorAccountId: run.actorAccountId } : {}),
+                  ...(stored.ownerCapsuleId ? { ownerCapsuleId: stored.ownerCapsuleId } : {}),
+                  ...(run.ownershipEpoch !== undefined ? { ownershipEpoch: run.ownershipEpoch } : {}),
+                  ...(run.appManagementEpoch !== undefined ? { appManagementEpoch: run.appManagementEpoch } : {}),
+                  ...(selected.profile ? { runnerProfile: selected.profile } : {}),
                   source: { url: run.url, ref: run.ref, path: run.path },
                   archiveRef: run.archiveRef,
                   ...(reuseSnapshot
@@ -289,6 +312,11 @@ export class SourceLifecycleService {
                           archiveRef: reuseSnapshot.archiveRef,
                           archiveDigest: reuseSnapshot.archiveDigest,
                           archiveSizeBytes: reuseSnapshot.archiveSizeBytes,
+                          // This advisory observation belongs to the same
+                          // already sealed archive, not a new registry read.
+                          ...(reuseSnapshot.repositoryModules
+                            ? { repositoryModules: reuseSnapshot.repositoryModules }
+                            : {}),
                         },
                       }
                     : {}),
@@ -396,7 +424,10 @@ export class SourceLifecycleService {
       (reuseSnapshot && archiveRef === reuseSnapshot.archiveRef
         ? reuseSnapshot.repositoryManifest
         : undefined);
-    const repositoryModules = result.repositoryModules;
+    const repositoryModules = result.repositoryModules ??
+      (reuseSnapshot && archiveRef === reuseSnapshot.archiveRef
+        ? reuseSnapshot.repositoryModules
+        : undefined);
     if (!repositoryInstallMetadata) {
       throw new OpenTofuControllerError(
         "failed_precondition",
@@ -599,14 +630,15 @@ export class SourceLifecycleService {
   ): Promise<void> {
     const finishedAtMs = this.#now();
     const finishedAtIso = new Date(finishedAtMs).toISOString();
+    const publicCode = sourceSyncPublicErrorCode(error);
     const failed: SourceSyncRun = {
       ...running,
       status: "failed",
       heartbeatAt: finishedAtMs,
       finishedAt: finishedAtIso,
       updatedAt: finishedAtIso,
-      error: errorMessage(error),
-      errorCode: sourceSyncErrorCode(error),
+      error: sourceSyncPublicErrorMessage(publicCode),
+      errorCode: publicCode,
     };
     await this.#persistTerminalSourceSyncRun(failed, leaseToken);
   }
@@ -718,6 +750,10 @@ export class SourceLifecycleService {
       try {
         return await work();
       } catch (error) {
+        // A Host may refuse to run the same paid task twice. That refusal says
+        // nothing about why the first try failed, so keep the first reason.
+        if (lastError !== undefined && error instanceof OpenTofuControllerError &&
+          structuredErrorReason(error) === "runner_host_unavailable") throw lastError;
         lastError = error;
         if (
           attempt >= SOURCE_SYNC_MAX_TRANSIENT_RETRIES ||
@@ -784,7 +820,7 @@ function isTransientSourceSyncDispatchError(error: unknown): boolean {
     return false;
   }
   if (
-    /\b(?:401|403|404)\b|authentication failed|repository not found|permission denied|source_ref_not_found/iu.test(
+    /\b(?:401|403|404)\b|authentication failed|repository not found|repository '[^']*' not found|permission denied|source_ref_not_found/iu.test(
       error.message,
     )
   ) {
@@ -793,14 +829,6 @@ function isTransientSourceSyncDispatchError(error: unknown): boolean {
   return /capacity[_\s-]?exhausted|container[_\s-]?unavailable|temporarily unavailable|service unavailable|bad gateway|gateway timeout|too many requests|rate limit|\b(?:429|500|502|503|504)\b|econnreset|econnrefused|etimedout|eai_again|socket hang up|fetch failed/iu.test(
     error.message,
   );
-}
-
-function sourceSyncErrorCode(error: unknown): string {
-  const reason = structuredErrorReason(error);
-  if (reason && /^[a-z][a-z0-9_]{2,63}$/u.test(reason)) {
-    return reason;
-  }
-  return "source_sync_failed";
 }
 
 function sourceSnapshotMatchesRun(

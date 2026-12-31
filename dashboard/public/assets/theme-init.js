@@ -4,7 +4,7 @@
     const preference =
       stored === "light" || stored === "dark" || stored === "system"
         ? stored
-        : "system";
+        : "dark";
     const resolved =
       preference === "dark" ||
       (preference === "system" &&
@@ -22,8 +22,9 @@
       );
     }
   } catch {
-    document.documentElement.dataset.theme = "light";
-    document.documentElement.dataset.themePreference = "system";
+    document.documentElement.dataset.theme = "dark";
+    document.documentElement.dataset.themePreference = "dark";
+    document.documentElement.style.colorScheme = "dark";
   }
 })();
 

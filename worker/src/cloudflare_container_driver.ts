@@ -33,6 +33,7 @@ import { executionEvidenceAuthorityFromEnv } from "./deploy_control_seam.ts";
 import type { ContainerHostContext } from "./connection_run_relay.ts";
 import { runOwnerReceiptContext } from "./run_owner_receipts.ts";
 import { readBoundedResponseBytes } from "./runner_artifact_reads.ts";
+import { RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER } from "../../deploy/shared/runner-task-protocol.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 import { STORED_RUN_LEASE_HEADER } from "./stored-service-owner-context.ts";
 
@@ -225,16 +226,25 @@ function allowedRelayPath(
   const match = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\/.*)?$/.exec(path);
   if (!match) return false;
   const targetId = match[1]!;
-  if (invocation.phase === "plan") {
+  if (invocation.phase === "plan" || invocation.phase === "source_sync" ||
+      invocation.phase === "compatibility_check") {
     if (targetId !== invocation.runId || invocation.planRunId !== invocation.runId) return false;
   } else if (targetId !== invocation.runId && targetId !== invocation.planRunId) {
     return false;
   }
   const suffix = match[2] ?? "";
   if (method === "POST" && suffix === "") return true;
+  if (invocation.phase === "source_sync") {
+    return method === "GET" && suffix === "/artifacts/source-archive";
+  }
+  if (invocation.phase === "compatibility_check") {
+    return method === "PUT" && suffix === "/source-archive/restore";
+  }
   if (method === "GET" && /^\/artifacts\/(tfplan|tfplan-json|tf-lockfile|tfstate)$/.test(suffix)) {
     return true;
   }
+  if ((invocation.phase === "apply" || invocation.phase === "destroy") && method === "PUT" &&
+      suffix === "/provider-lockfile/restore") return true;
   if (method === "PUT" && ["/source-archive/restore", "/artifacts/tfplan", "/artifacts/tfstate"].includes(suffix)) {
     return true;
   }
@@ -557,7 +567,8 @@ export function createCloudflareContainerDriver(
         invocation.imageDigest !== options.imageDigest ||
         !INSTANCE_ID_PATTERN.test(invocation.runId) ||
         !INSTANCE_ID_PATTERN.test(invocation.planRunId) ||
-        (invocation.phase === "plan") !== (invocation.planRunId === invocation.runId) ||
+        (["plan", "source_sync", "compatibility_check"].includes(invocation.phase)) !==
+          (invocation.planRunId === invocation.runId) ||
         !control.runLease?.leaseToken ||
         control.runLease.runId !== invocation.runId
       ) {
@@ -787,6 +798,7 @@ export function createCloudflareContainerDriver(
       // 6. Relay single-run OpenTofu traffic to the customer's Container instance.
       let submitted = false;
       let completed = false;
+      let providerLockRestoreAttempted = false;
       try {
         await control.checkClaim();
         const receipt: ContainerReceipt = Object.freeze({
@@ -814,10 +826,25 @@ export function createCloudflareContainerDriver(
             if (isRunSubmit && submitted) {
               throw new CloudflareContainerDriverError("relay_unavailable", "Duplicate run submission refused");
             }
+            if (request.method === "PUT" && path.endsWith("/provider-lockfile/restore") &&
+              ((invocation.phase !== "apply" && invocation.phase !== "destroy") || submitted || providerLockRestoreAttempted ||
+                request.headers.has(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER))) {
+              throw new CloudflareContainerDriverError("relay_unavailable", "Provider lock restore is not an admitted preparation");
+            }
             const headers = new Headers();
             for (const name of SAFE_RELAY_HEADERS) {
               const value = request.headers.get(name);
               if (value !== null) headers.set(name, value);
+            }
+            headers.delete(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER);
+            const lockDigest = isRunSubmit &&
+              (invocation.phase === "apply" || invocation.phase === "destroy")
+              ? request.headers.get(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER) : null;
+            if (lockDigest !== null) {
+              if (!/^sha256:[a-f0-9]{64}$/u.test(lockDigest)) {
+                throw new CloudflareContainerDriverError("relay_unavailable", "Provider lock restore marker is invalid");
+              }
+              headers.set(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER, lockDigest);
             }
             // Only the per-instance relay token crosses to the customer relay;
             // the customer's Cloudflare account API token never leaves the host.
@@ -839,6 +866,9 @@ export function createCloudflareContainerDriver(
             if (isRunSubmit) {
               submitted = true;
             }
+            if (request.method === "PUT" && path.endsWith("/provider-lockfile/restore")) {
+              providerLockRestoreAttempted = true;
+            }
             let response: Response;
             try {
               response = await relayClient.fetch(outgoing);
@@ -858,9 +888,11 @@ export function createCloudflareContainerDriver(
         completed = true;
         return result;
       } finally {
-        // Force-reclaim on plan, completion, pre-dispatch error/abort, or cancellation.
-        // Indeterminate apply/destroy retains the instance for settlement reconciliation.
-        if (!submitted || completed || invocation.phase === "plan") {
+        // Source reads do not mutate deployment state. Their one-time launch
+        // claim prevents replay after an unknown result, so reclaim the task.
+        // Indeterminate Apply/Destroy retains its instance for reconciliation.
+        if (!submitted || completed ||
+            ["plan", "source_sync", "compatibility_check"].includes(invocation.phase)) {
           const retired = await retireInstance({
             token: credentials.token,
             instanceId,

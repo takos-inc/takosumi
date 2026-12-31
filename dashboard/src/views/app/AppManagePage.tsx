@@ -32,6 +32,7 @@ import {
   ChevronLeft, Clock3, FolderOpen, Link2, Plug, RefreshCw, Settings2, Smartphone, Trash2, Users,
 } from "lucide-solid";
 import AppFace from "../../components/AppFace.tsx";
+import { managedAppIcon } from "../../lib/app-face.ts";
 import LazySectionError from "../../components/LazySectionError.tsx";
 import { Badge, Button, EmptyState, Skeleton, Toast, type Tone } from "../../components/ui/index.ts";
 import {
@@ -48,9 +49,11 @@ import type { AppManagementReads } from "./app-management-reads.ts";
 import type { PaneLoaders } from "./app-pane-loading.tsx";
 import { removalPending } from "../../lib/app-screens.ts";
 import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
+import { readableAppTitle } from "../../lib/workspace-labels.ts";
 import {
   appInstalledRef,
   appPrimaryActionLabel,
+  appOperationFailed,
   appStateSentence,
   appVersionChangeBusy,
   appViewIncomplete,
@@ -66,7 +69,7 @@ import { ensurePageMessages, locale, setDocumentTitle, t, type Locale, type Mess
 import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton } from "./app-ui.tsx";
 import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice-state.ts";
 import { phoneClient } from "../../lib/open-routing.ts";
-import { appPrimaryAllowed, resolveAppRole } from "../../lib/app-access.ts";
+import { appPrimaryAllowed, appRemovalStateIssue, resolveAppRole } from "../../lib/app-access.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
 import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
@@ -207,7 +210,7 @@ export function needsWorkspaceForView(
   ) {
     return true;
   }
-  if (view.latestRun?.errorCode === "runner_mutation_indeterminate") return true;
+  if (appRemovalStateIssue(view)) return true;
   const action = view.primaryAction;
   if (
     action !== "open" &&
@@ -549,10 +552,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
         view.state !== "uninstall_scheduled",
     );
   const installConfigValue = () => workspace()?.installConfigValue();
-  const displayName = () =>
-    app()?.displayName?.[locale()] ??
-    capsuleDisplayName(installConfigValue(), locale()) ??
-    capsule()?.name ?? "";
+  const displayName = () => {
+    const view = app();
+    return view?.displayName?.[locale()] ??
+      // A complete view without a title means the app goes by its own name.
+      (view && !appViewIncomplete(view, "display") ? view.name : undefined) ??
+      capsuleDisplayName(installConfigValue(), locale()) ??
+      capsule()?.name ?? "";
+  };
 
   createEffect(() => {
     const inst = capsule();
@@ -895,7 +902,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const reinstallLink = (view: CapsuleAppView) => {
     const source = view.version.reinstall;
     if (!source) return "/new";
-    const name = view.displayName?.[locale()];
+    const name = view.displayName?.[locale()] ?? readableAppTitle(view.name, view.capsuleId);
     return reinstallHref({
       repositoryUrl: source.url,
       ref: source.commit,
@@ -904,14 +911,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
       ...(name ? { name } : {}),
     });
   };
-  const iconUrl = () => {
-    const icon = app()?.screens[0]?.icon;
-    return icon?.kind === "image" ? icon.url : app()?.iconUrl ?? installConfigValue()?.store?.iconUrl;
-  };
-  const iconEmoji = () => {
-    const icon = app()?.screens[0]?.icon;
-    return icon?.kind === "glyph" ? icon.glyph : undefined;
-  };
+  const face = createMemo(() =>
+    managedAppIcon(screens(), app()?.iconUrl ?? installConfigValue()?.store?.iconUrl));
   /** Open as a secondary action: screens listed, primary is something else. */
   const secondaryScreens = (view: CapsuleAppView) =>
     view.primaryAction !== "open" && screens().length > 0 &&
@@ -970,7 +971,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const ws = workspace();
     if (ws) return ws.overviewUninstallBlocked(view);
     return (!workspaceLoadFailed() && pendingAction() !== undefined && pendingAction()?.kind !== "confirm_uninstall") ||
-      (view.uninstall.mode !== "discard" && view.latestRun?.errorCode === "runner_mutation_indeterminate");
+      Boolean(appRemovalStateIssue(view));
   };
 
   const runPrimary = (view: CapsuleAppView, triggerEl?: HTMLElement) => {
@@ -1038,12 +1039,22 @@ function AppManageContent({ page: props, reads, homeLink }: {
     />
   );
 
+  const installedWithoutScreens = (view: CapsuleAppView) =>
+    view.state === "installed" && managed() && appRole() === "owner" &&
+    !appViewIncomplete(view, "screens") && view.primaryAction === "view_resources" && view.screens.length === 0;
+
   const appStatusPill = (view: CapsuleAppView): { readonly label: MessageKey; readonly tone: Tone } | undefined => {
+    // The app may be installed while its newest change is not. Name that change
+    // first, so the header never reads as if the operation had succeeded.
+    if ((view.state === "installed" || view.state === "uninstalling") && view.progress.review && !view.progress.run) {
+      return { label: "app.status.reviewWaiting", tone: "warn" };
+    }
     switch (view.state) {
       case "installed":
+        if (appOperationFailed(view)) return { label: "apps.state.needsAttention", tone: "warn" };
         return updateAvailable(view)
           ? { label: "apps.state.updateAvailable", tone: "info" }
-          : { label: "app.status.ready", tone: "ok" };
+          : { label: "app.status.ready", tone: installedWithoutScreens(view) ? "muted" : "ok" };
       case "needs_attention":
         return { label: "apps.state.needsAttention", tone: "danger" };
       case "installing":
@@ -1072,6 +1083,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
       {(loaded) => {
         const view = () => loaded().view;
         const statusPill = () => appStatusPill(view());
+        const sourceModulePath = () => {
+          if (!isOwner() || !installedWithoutScreens(view()) || appViewIncomplete(view(), "version") || updateAvailable(view())) return;
+          const path = view().configuredModulePath;
+          return typeof path === "string" && path !== "." && isCanonicalRepoDirPath(path) ? path : undefined;
+        };
         const showAppSettingsGroup = () =>
           managed() ||
           (!destroyed() && appRole() !== undefined && sharingAvailable() !== false) ||
@@ -1133,8 +1149,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
               <header class="ap-header" data-testid="app-header">
                 <AppFace
                   name={displayName()}
-                  iconUrl={iconUrl()}
-                  emoji={iconEmoji()}
+                  iconUrl={face().imageSrc}
+                  emoji={face().emoji}
                   class="ap-icon"
                 />
                 <div class="ap-title">
@@ -1145,7 +1161,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                     <div class="ap-header-badges">
                       <Show when={statusPill()}>
                         {(pill) => (
-                          <span data-testid="app-status-pill">
+                          <span class="ap-header-status" data-testid="app-status-pill">
                             <Badge tone={pill().tone}>
                               {t(pill().label)}
                             </Badge>
@@ -1161,12 +1177,20 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       </Show>
                     </div>
                   </Show>
+                  <Show when={sourceModulePath()}>
+                    {(path) => <p class="ap-muted ap-source-path" data-testid="app-source-module">{t("app.source.modulePath", { path: path() })}</p>}
+                  </Show>
                   <Show when={(view().state !== "installed" || view().primaryAction !== "open") &&
+                    statusPill()?.label !== "apps.state.needsAttention" &&
+                    !(view().state === "installed" && view().progress.review) &&
                     appStateSentence(view()) !== "app.state.sentence.ready"}>
                     <p class="ap-state" data-testid="app-state-sentence">{t(appStateSentence(view()))}</p>
                   </Show>
                   <Show when={appViewIncomplete(view(), "screens")}>
                     <p class="ap-muted" role="alert" data-incomplete="screens">{t("app.incomplete.screens")}</p>
+                  </Show>
+                  <Show when={appViewIncomplete(view(), "identity")}>
+                    <p class="ap-muted" role="status" data-incomplete="identity">{t("app.incomplete.identity")}</p>
                   </Show>
                   <Show when={appViewIncomplete(view(), "display") && !installConfigValue()}>
                     <p class="ap-muted" role="status" data-incomplete="display">{t("app.incomplete.display")}</p>

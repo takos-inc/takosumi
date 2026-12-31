@@ -319,14 +319,15 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(shellCss).toContain("transform: translateY(0);");
     expect(tokensCss).toContain("--tg-mobile-tab-h: max(60px, 3.75rem);");
     expect(signInCss).toMatch(/\.auth-theme-btn\s*\{[^}]*width:\s*40px;\s*height:\s*40px;/u);
-    expect(appViewsCss).toContain("--home-column-min: 10rem;");
-    expect(appViewsCss).toMatch(/\.av-tile\s*\{[^}]*max-width:\s*12\.5rem;/u);
+    expect(appViewsCss).toContain("--home-column-min: 18.5rem;");
+    expect(appViewsCss).toContain("--home-column-min: 100%;");
+    expect(appViewsCss).toMatch(/\.av-tile-wrap\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 44px;/u);
+    expect(appViewsCss).toMatch(/\.av-tile-menu-btn\s*\{[^}]*grid-column:\s*2;[^}]*width:\s*44px;[^}]*height:\s*44px;/u);
     expect(appViewsCss).toMatch(
-      /\.av-tile-state\s*\{[^}]*display:\s*-webkit-box;[^}]*-webkit-line-clamp:\s*2;[^}]*-webkit-box-orient:\s*vertical;[^}]*white-space:\s*normal;[^}]*text-wrap:\s*balance;[^}]*overflow:\s*hidden;/u,
+      /\.av-tile-state\s*\{[^}]*display:\s*-webkit-box;[^}]*-webkit-line-clamp:\s*2;[^}]*-webkit-box-orient:\s*vertical;[^}]*white-space:\s*normal;[^}]*text-wrap:\s*pretty;[^}]*overflow:\s*hidden;/u,
     );
-    expect(appViewsCss).toContain("--home-row-height: 11.5rem;");
-    expect(appViewsCss).toContain("--home-row-height: 10.75rem;");
-    expect(appViewsCss).toContain("--home-row-height: min(11rem, calc(80px + 5.5rem + 32px));");
+    expect(appViewsCss).toContain("--home-row-height: 5rem;");
+    expect(appViewsCss).toContain("--home-row-height: 6rem;");
     expect(homeGridSource).toContain('columnSize.endsWith("rem")');
 
     // Targeted a11y/focus/Suspense fixes.

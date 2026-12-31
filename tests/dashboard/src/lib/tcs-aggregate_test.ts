@@ -13,6 +13,7 @@ import {
   prefetchDefaultTcsPage,
   sortTcsItems,
   tcsListingForStore,
+  tcsCatalogHealth,
   type AggregatedTcsListing,
 } from "../../../../dashboard/src/lib/tcs-aggregate.ts";
 import type { TcsListing } from "../../../../dashboard/src/lib/tcs-client.ts";
@@ -612,4 +613,37 @@ describe("tcs aggregate", () => {
       "new",
     ]);
   });
+});
+
+test("an offline extra store leaves the selected default complete and retries only the selected source", async () => {
+  const third = { base: "https://c.test", isDefault: false };
+  const seen: string[] = [];
+  stub(url => {
+    seen.push(url.origin);
+    return url.origin === "https://a.test" ? json({ items: [W("available")] }) : json({}, 503);
+  });
+  const first = await loadMoreTcs(initTcsState([...SERVERS, third], { sort: "created", locale: "ja" }));
+  expect(tcsCatalogHealth(first)).toMatchObject({ partial: true, availableDefault: "https://a.test" });
+  expect(tcsCatalogHealth(first, "https://a.test")).toMatchObject({
+    failed: [], partial: false, unavailable: false, complete: true,
+  });
+  expect(tcsCatalogHealth(first, third.base)).toMatchObject({ partial: false, unavailable: true });
+  seen.length = 0;
+  const next = await retryFailedTcs(first, 1000, undefined, third.base);
+  expect(seen).toEqual([third.base]);
+  expect(next.items.map(item => item.id)).toEqual(["available"]);
+  expect(tcsCatalogHealth(next).failed.map(item => item.base)).toEqual(["https://b.test", third.base]);
+});
+
+test("an additional store's failed continuation remains retryable outside a healthy filter", async () => {
+  stub(url => url.searchParams.has("cursor")
+    ? json({}, 503)
+    : json({ items: [W("page")], ...(url.origin === "https://b.test" ? { nextCursor: "page2" } : {}) }));
+  const page = await loadMoreTcs(initTcsState(SERVERS, { sort: "updated", locale: "en" }));
+  expect(tcsCatalogHealth(page, "https://a.test").complete).toBe(true);
+  expect(tcsCatalogHealth(page, "https://b.test").complete).toBe(false);
+  const more = await loadMoreTcs(page);
+  expect(tcsCatalogHealth(more).failedPage).toBe(true);
+  expect(tcsCatalogHealth(more, "https://a.test").failedPage).toBe(false);
+  expect(tcsCatalogHealth(more, "https://b.test").failedPage).toBe(true);
 });

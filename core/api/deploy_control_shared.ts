@@ -207,7 +207,7 @@ export const ALLOWED_KEYS: Record<
     "installConfigId",
   ]),
   sourceSync: new Set(["intent", "expectedRef"]),
-  stableSourceTagResolution: new Set(["url"]),
+  stableSourceTagResolution: new Set(["url", "currentCommit"]),
   workspaceCreate: new Set(["handle", "displayName", "type", "ownerUserId"]),
   workspacePatch: new Set(["displayName", "policy", "archived"]),
   projectCreate: new Set(["name", "slug", "projectJson"]),

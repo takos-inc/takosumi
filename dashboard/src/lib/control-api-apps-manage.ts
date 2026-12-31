@@ -18,6 +18,7 @@ import {
 } from "takosumi-contract";
 import { normalizeProviderSourceAddress } from "takosumi-contract/provider-env-rules";
 import { randomUuid } from "./random-uuid.ts";
+import { parseExecutionReview, type ExecutionReview } from "./execution-review-data.ts";
 import {
   controlFetch,
   throwIfReadRetired,
@@ -114,11 +115,11 @@ export async function createCapsuleConfigurationPlan(
   capsuleId: string,
   request: CapsuleConfigurationPlanRequest,
   idempotencyKey: string = randomUuid(),
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "headers"> = {},
 ): Promise<CapsuleConfigurationPlanResponse> {
   return await submitCapsuleConfigurationPlan(capsuleId, request, {
-    headers: { "idempotency-key": idempotencyKey },
     ...options,
+    headers: { ...options.headers, "idempotency-key": idempotencyKey },
   });
 }
 
@@ -126,7 +127,7 @@ export async function createCapsuleConfigurationPlan(
 export async function resumeCapsuleConfigurationPlan(
   capsuleId: string,
   resume: { readonly installConfigId: string; readonly authorityGuard: string },
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "headers"> = {},
 ): Promise<CapsuleConfigurationPlanResponse> {
   return await submitCapsuleConfigurationPlan(capsuleId, { resume }, options);
 }
@@ -175,7 +176,7 @@ export async function createCapsuleInstallConfigReAdoption(
   capsuleId: string,
   request: CreateCapsuleInstallConfigReAdoptionRequest,
   idempotencyKey: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "carriesExecutionApproval"> = {},
 ): Promise<CapsuleInstallConfigReAdoptionResponse> {
   return await submitBoundedControlWrite<CapsuleInstallConfigReAdoptionResponse>(
     "Install configuration re-adoption",
@@ -192,16 +193,26 @@ export async function createCapsuleInstallConfigReAdoption(
 /** Read-only, target-bound presentation; never fetches repository text. */
 export async function getCapsuleInstallConfigReAdoptionContext(
   capsuleId: string,
-  revisionPlanId: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  revisionPlanId: string | undefined,
+  options: Pick<RequestOpts, "isCurrent"> & { readonly target?: "current" } = {},
 ): Promise<CapsuleInstallConfigReAdoptionInputContext> {
-  const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/install-config-re-adoption-context${query({ revisionPlanId })}`;
+  if (Boolean(revisionPlanId) === (options.target === "current")) {
+    throw new TypeError("Choose either a revision target or the current protected configuration");
+  }
+  const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/install-config-re-adoption-context${query(
+    revisionPlanId ? { revisionPlanId } : { target: "current" },
+  )}`;
   const body = await withControlDeadline("Target inputs read", options, (scope) =>
     controlFetch<CapsuleInstallConfigReAdoptionInputContextResponse>(path, scope));
   const value = body?.installConfigReAdoptionContext;
   const nonempty = (field: unknown): field is string => typeof field === "string" && field.length > 0;
   const names = new Set<string>();
-  if (!isRecord(value) || value.capsuleId !== capsuleId || value.revisionPlanId !== revisionPlanId ||
+  const secretNames = new Set<string>();
+  const localized = (text: unknown) => text === undefined || (isRecord(text) &&
+    Object.keys(text).every(key => (key === "ja" || key === "en") && typeof text[key] === "string"));
+  if (!isRecord(value) || value.capsuleId !== capsuleId ||
+    (revisionPlanId ? value.revisionPlanId !== revisionPlanId || value.target !== undefined
+      : value.target !== "current" || value.revisionPlanId !== undefined) ||
     ![value.sourceId, value.sourceSnapshotId, value.targetRef, value.resolvedCommit, value.modulePath,
       value.currentInstallConfigId, value.authorityGuard, value.baseInstallConfigId].every(nonempty) ||
     !Number.isSafeInteger(value.currentStateGeneration) || value.currentStateGeneration < 0 ||
@@ -215,7 +226,15 @@ export async function getCapsuleInstallConfigReAdoptionContext(
       return variable.currentValue.status === "present"
         ? Object.prototype.hasOwnProperty.call(variable.currentValue, "value")
         : variable.currentValue.status === "unset" || variable.currentValue.status === "unavailable";
-    })) {
+    }) ||
+    (value.moduleSecretInputRequired !== undefined && typeof value.moduleSecretInputRequired !== "boolean") ||
+    (value.moduleSecretInputs !== undefined && (!Array.isArray(value.moduleSecretInputs) || !value.moduleSecretInputs.every(field => {
+      if (!isRecord(field) || !nonempty(field.name) || secretNames.has(field.name) ||
+        !localized(field.label) || !localized(field.description)) return false;
+      secretNames.add(field.name);
+      return true;
+    }))) ||
+    (value.moduleSecretInputRequired === true && secretNames.size === 0)) {
     throw new ControlApiError(502, "invalid_re_adoption_context", "The target inputs could not be confirmed.");
   }
   return value;
@@ -293,10 +312,46 @@ export interface DeleteCapsuleResult {
   readonly projectionStatus?: string;
 }
 
+export type RemovalIntent =
+  | { readonly action: "uninstall"; readonly graceDays: number }
+  | { readonly action: "remove-now"; readonly idempotencyKey: string };
+
+/** Query an exact removal without ever probing the DELETE route. Previewing
+ * an already committed operation cannot start or redeliver that operation. */
+export async function readRemovalOffer(
+  capsule: Capsule, intent: RemovalIntent, scope: ControlReadScope,
+): Promise<{ review: ExecutionReview | null } | { existingPlanRunId: string }> {
+  const invalid = () => new ControlApiError(409, "app_execution_review_changed",
+    "The removal terms changed. Reload the app and try again.");
+  if (!capsule.currentStateVersionId || !Number.isSafeInteger(capsule.currentStateGeneration) ||
+    capsule.currentStateGeneration < 1 || (intent.action === "remove-now" ? !intent.idempotencyKey
+      : !Number.isSafeInteger(intent.graceDays) || intent.graceDays < 0)) throw invalid();
+  const reply = await withControlDeadline("Removal review", scope, options => controlFetch<unknown>(
+    `${BASE}/capsules/${encodeURIComponent(capsule.id)}/uninstall-review`, {
+      ...options, method: "POST", cache: "no-store",
+      ...(intent.action === "remove-now" ? { headers: { "idempotency-key": intent.idempotencyKey } } : {}),
+      body: {
+        action: intent.action, expectedStateVersionId: capsule.currentStateVersionId,
+        expectedStateGeneration: capsule.currentStateGeneration,
+        ...(intent.action === "uninstall" ? { graceDays: intent.graceDays } : {}),
+      },
+    },
+  ));
+  throwIfReadRetired(scope);
+  if (!isRecord(reply) || Object.keys(reply).length !== 1) throw invalid();
+  if (intent.action === "remove-now" && typeof reply.existingPlanRunId === "string" &&
+    /^plan_[0-9a-f]{64}$/u.test(reply.existingPlanRunId)) return { existingPlanRunId: reply.existingPlanRunId };
+  if (reply.executionReview === null) return { review: null };
+  const review = parseExecutionReview(reply.executionReview, intent.action, capsule.id);
+  if (!review) throw invalid();
+  return { review };
+}
+
 export interface DeleteCapsuleOptions extends Pick<RequestOpts, "isCurrent"> {
   /** Create the legacy reviewable destroy Plan instead of scheduling deletion. */
   readonly immediate?: boolean;
   readonly idempotencyKey?: string;
+  readonly approvalHeader?: string;
 }
 
 export interface CapsuleAbandonmentExpectation {
@@ -371,11 +426,24 @@ export async function abandonUnappliedCapsule(
 
 export async function forceRemoveCapsule(
   capsuleId: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent"> & {
+    readonly expected?: Capsule;
+    readonly expectedUndispatchedDestroyRunId?: string;
+  } = {},
 ): Promise<DeleteCapsuleResult> {
+  const { expected, isCurrent, expectedUndispatchedDestroyRunId } = options;
+  if ((expected && expected.id !== capsuleId) ||
+    (expectedUndispatchedDestroyRunId !== undefined && (!expected || !expectedUndispatchedDestroyRunId.trim())))
+    throw new ControlApiError(409, "capsule_lifecycle_busy", "The app changed before removal.");
   return await controlFetch<DeleteCapsuleResult>(
     `${BASE}/capsules/${encodeURIComponent(capsuleId)}/force-remove`,
-    { method: "POST", ...options },
+    { method: "POST", isCurrent, ...(expected ? { body: {
+      expectedStateVersionId: expected.currentStateVersionId ?? null,
+      expectedStateGeneration: expected.currentStateGeneration,
+      expectedInstallConfigId: expected.installConfigId,
+      expectedUpdatedAt: expected.updatedAt,
+      ...(expectedUndispatchedDestroyRunId ? { expectedUndispatchedDestroyRunId } : {}),
+    } } : {}) },
   );
 }
 
@@ -391,20 +459,22 @@ export async function deleteCapsule(
     ? ""
     : `?immediate=${options.immediate}`;
   const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}${immediate}`;
-  const request = { method: "DELETE", isCurrent: options.isCurrent };
+  const request = { method: "DELETE", isCurrent: options.isCurrent,
+    headers: {
+      ...(options.idempotencyKey ? { "idempotency-key": options.idempotencyKey } : {}),
+      ...(options.approvalHeader ? { "X-Takosumi-Execution-Approval": options.approvalHeader } : {}),
+    },
+  };
   if (options.immediate !== true) {
     return await submitBoundedControlWrite<DeleteCapsuleResult>("Schedule uninstall", path, request);
   }
-  return await controlFetch<DeleteCapsuleResult>(path, {
-    ...request,
-    ...(options.idempotencyKey ? { headers: { "idempotency-key": options.idempotencyKey } } : {}),
-  });
+  return await controlFetch<DeleteCapsuleResult>(path, request);
 }
 
 export function createCapsuleDestroyRecoveryPlan(
   capsuleId: string,
   replacements: readonly DestroyProviderConnectionReplacement[],
-  options: Pick<RequestOpts, "isCurrent" | "beforeDispatch"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "beforeDispatch" | "headers"> = {},
 ): Promise<unknown> {
   return controlFetch(`${BASE}/capsules/${encodeURIComponent(capsuleId)}/destroy-plan`, {
     method: "POST",
@@ -529,6 +599,7 @@ export async function createStateVersionRollbackPlan(
     readonly idempotencyKey?: string;
     readonly requireCurrentState?: true;
     readonly isCurrent?: () => boolean;
+    readonly approvalHeader?: string;
   } = {},
 ): Promise<unknown> {
   const action = options.requireCurrentState ? "rollback-plan-if-current" : "rollback-plan";
@@ -539,7 +610,10 @@ export async function createStateVersionRollbackPlan(
         ...scope,
         method: "POST",
         onResponseStatus: (status) => { responseStatus = status; },
-        ...(options.idempotencyKey === undefined ? {} : { headers: { "idempotency-key": options.idempotencyKey } }),
+        ...(options.idempotencyKey === undefined && !options.approvalHeader ? {} : { headers: {
+          ...(options.idempotencyKey === undefined ? {} : { "idempotency-key": options.idempotencyKey }),
+          ...(options.approvalHeader ? { "X-Takosumi-Execution-Approval": options.approvalHeader } : {}),
+        } }),
       }),
     );
     if (!extractRunId(result)) {

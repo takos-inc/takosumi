@@ -17,6 +17,7 @@ function exempt(method: string, parts: readonly string[]): boolean {
   )) return true;
   // Signup, Workspace choice, discovery, billing and data recovery remain usable.
   if (method === "GET" && (
+    (root === "install-plans" && parts.length === 2 && id === "runner-preference") ||
     (root === "dashboard" && (["bootstrap", "overview"].includes(id ?? "") ||
       (id === "notifications" && detail === "acknowledge" && parts.length === 3))) ||
     (root === "views" && id === "workspaces.v1") ||
@@ -44,7 +45,7 @@ function exempt(method: string, parts: readonly string[]): boolean {
   if (method === "POST" && root === "capsules" && parts.length === 3 && detail === "uninstall") return true;
   if (method === "POST" && root === "capsules" && parts.length === 3 && ["destroy-plan", "backups", "abandon", "force-remove"].includes(detail ?? "")) return true;
   if (method === "POST" && root === "workspaces" && parts.length === 3 && detail === "backups") return true;
-  if (method === "POST" && root === "state-versions" && parts.length === 3 && ["rollback-plan", "rollback-plan-if-current"].includes(detail ?? "")) return true;
+  if (method === "POST" && root === "state-versions" && parts.length === 3 && ["rollback-plan", "rollback-plan-if-current", "rollback-plan-if-current-review"].includes(detail ?? "")) return true;
   if (method === "DELETE" && root === "capsules" && parts.length === 2) return true;
   if (method === "DELETE" && root === "workspaces" && parts.length === 2) return true;
   return false;

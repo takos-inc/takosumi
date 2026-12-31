@@ -401,6 +401,10 @@ export interface Capsule {
   readonly slug: string;
   readonly sourceId?: string;
   readonly installConfigId: string;
+  /** Read-only admission hint from GET /capsules/:id; grants no execution. */
+  readonly customerApprovalRequired?: true | false | "unavailable";
+  /** Read-only operator execution hint; the revision review still grants no work. */
+  readonly operatorApprovalRequired?: true | false | "unavailable";
   /** Applied SourceSnapshot provenance; absent before the first successful Apply. */
   readonly adoptedSourceRevision?: NonNullable<
     ContractCapsule["adoptedSourceRevision"]
@@ -750,6 +754,10 @@ export interface AccessibleApp {
   readonly applied?: boolean;
   readonly state: CapsuleAppView["state"] | "update_available";
   readonly primaryAction: CapsuleAppView["primaryAction"];
+  /** A verified registration issue. Contains no issuer URL or client ID. */
+  readonly signInIssue?: "issuer_changed";
+  /** A failed removal on an applied app. Never a grant to remove it. */
+  readonly removalIssue?: "incomplete";
   /** Authorized launcher metadata, absent only on older servers. */
   readonly screens?: CapsuleAppView["screens"];
   readonly incomplete?: CapsuleAppView["incomplete"];

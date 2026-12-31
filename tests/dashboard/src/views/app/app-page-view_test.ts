@@ -88,6 +88,9 @@ describe("installed app page", () => {
     expect(page).toContain('data-testid="app-shared-badge"');
     expect(page).toContain('data-testid="app-header-update"');
     expect(page).toContain('data-testid="app-overview-uninstall"');
+    expect(page).toContain('view.primaryAction === "view_resources" && view.screens.length === 0');
+    expect(page).toContain('label: "app.status.ready", tone: installedWithoutScreens(view) ? "muted" : "ok"');
+    expect(page).toContain('!isOwner() || !installedWithoutScreens(view())');
     expect(page).toContain('t("app.jump.appSettings")');
     expect(page).toContain('t("app.jump.detailsHistory")');
     expect(page).toContain('managementRow("history", "app.history.title"');
@@ -264,12 +267,34 @@ describe("installed app page", () => {
 
   test("version changes keep one idempotency key per requested ref", () => {
     expect(workspace).toContain("defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope)");
-    expect(workspace).toContain("versionPlanApi.planRevision(capsuleId(), ref, isCurrent)");
-    expect(workspace).toContain("planRollbackFromHistory(stateVersionId, isCurrent, capsule()?.currentStateVersionId)");
+    expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent, inlineOffer)");
+    expect(workspace).toMatch(/versionPlanApi\.planRevision\(capsuleId\(\), ref, isCurrent,\s*customerExecutionConsent, operatorRevisionReview\)/u);
+    expect(workspace).toContain('reviewExecution("rollback", capsuleId(), isCurrent');
+    expect(workspace).toContain("planRollbackFromHistory(stateVersionId, isCurrent, currentStateId, undefined, approvalHeader)");
     expect(version).toContain('t("app.version.rollback")');
     expect(version).toContain('t("app.version.pinReview")');
     expect(version).toContain("props.version.autoUpdate === true");
     expect(version).toContain("props.version.updateAvailable || props.version.stale");
+  });
+
+  test("pinned refs cannot offer automatic tracking, but an enabled setting can be turned off", () => {
+    expect(version).toContain("[version.current?.ref, version.repository?.defaultRef]");
+    expect(version).toContain("IMMUTABLE_GIT_COMMIT.test(ref)");
+    expect(version).toContain("props.version.autoUpdate !== true &&");
+    expect(version).toContain("pinnedVersionRef() || props.operatorApprovalRequired === true");
+    expect(version).toContain("disabled={autoUpdateBlocked()}");
+    expect(version).toContain("props.onAutoUpdate(enabled)");
+    expect(version).toContain('data-testid="app-pinned-version-manual-updates"');
+    expect(version).not.toContain("IMMUTABLE_GIT_COMMIT.test(version.current?.commit)");
+  });
+
+  test("paid version discovery names the work before it starts and retains the current review", () => {
+    expect(version).toContain('props.operatorApprovalRequired || props.customerRunnerDestination ? t("app.version.check")');
+    expect(version).toContain('t("app.version.operatorCostApproval")');
+    expect(version).toContain('t("app.version.runnerCostApproval")');
+    expect(workspace).toContain("resolvePinnedStableRevisionTarget(version.repository.url, version.current.commit)");
+    expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent, inlineOffer)");
+    expect(workspace).toMatch(/versionPlanApi\.planRevision\(capsuleId\(\), ref, isCurrent,\s*customerExecutionConsent, operatorRevisionReview\)/u);
   });
 
   test("settings send one reviewed configuration with the repository's screens unchanged", () => {
@@ -326,8 +351,11 @@ describe("installed app page", () => {
     expect(attention).toContain("appUninstallBanner(app(), props.displayName)");
   });
 
-  test("uninstall offers 1-confirm seamless immediate removal and a quiet collapsed scheduled option", () => {
-    expect(uninstallActions).toContain("await deleteCapsule(inst.id, { isCurrent: () => ctx.ownsUninstall(operation) });");
+  test("uninstall shows deletion and any execution costs in the same confirmation", () => {
+    expect(uninstallActions).toContain("await readRemovalOffer(capsule, intent");
+    expect(uninstallActions).not.toContain("withAppExecutionReview(");
+    expect(uninstallActions).toContain("await abandonUnappliedCapsule(currentInst");
+    expect(uninstallActions).toContain("deleteCapsule(inst.id, { isCurrent, approvalHeader: termsQuote.approvalHeader }");
     expect(uninstallActions).toContain("await cancelCapsuleUninstall(inst.id, uninstallId, scope);");
     for (const src of [page, workspace, danger, uninstallActions, reviewPanel]) {
       expect(src).not.toContain("dependencyWarning");
@@ -337,8 +365,19 @@ describe("installed app page", () => {
     expect(danger).toContain("appUninstallImpactMessage(");
     expect(danger).toContain('t("app.uninstall.scheduleAfter", { days })');
     expect(uninstallActions).toContain('"app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace"');
-    // Both immediate uninstall and scheduled removal confirm as dangerous actions.
-    expect(uninstallActions.match(/await ctx\.confirm\(/gu)).toHaveLength(2);
+    // Immediate, scheduled and force removal retain their destructive
+    // confirmation. The review is read before the destructive prompt.
+    const scheduleAction = uninstallActions.slice(
+      uninstallActions.indexOf("export async function executeScheduleUninstall("),
+      uninstallActions.indexOf("export async function executeForceRemoveCapsule("),
+    );
+    const forceAction = uninstallActions.slice(
+      uninstallActions.indexOf("export async function executeForceRemoveCapsule("),
+      uninstallActions.indexOf("export async function executeConfirmAndUninstall("),
+    );
+    expect(scheduleAction.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
+    expect(forceAction.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
+    expect(uninstallActions.match(/await ctx\.confirm\(/gu)).toHaveLength(3);
     expect(uninstallActions).toContain("danger: true,");
     expect(danger).toContain('class="ap-uninstall-schedule-disclosure"');
     expect(workspace).toContain("takosumiHomeToast");
@@ -347,8 +386,16 @@ describe("installed app page", () => {
       uninstallActions.indexOf("export async function executeConfirmAndUninstall("),
       uninstallActions.indexOf("export async function executeCheckReservedRemovalReview("),
     );
+    expect(now.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
     expect(now).toContain('"uninstall",');
-    expect(now).toMatch(/deleteCapsule\(currentInst\.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
+    for (const action of [scheduleAction, now]) {
+      expect(action).toContain("await removalTerms(");
+      expect(action.indexOf("await removalTerms(")).toBeLessThan(action.indexOf("await ctx.confirm("));
+      expect(action).toContain("termsQuote.cost");
+      expect(action).toContain("!sameRemoval(ctx, selection, view)");
+    }
+    expect(now).toContain('action: "remove-now", idempotencyKey');
+    expect(now).toContain("immediate: true, idempotencyKey, isCurrent, approvalHeader: termsQuote.approvalHeader,");
     expect(now).toContain("isCurrent,");
     expect(now).toContain("restartable: false");
     // Re-reads fresh state after confirm() and routes non-owner ?action=uninstall cleanly to Overview.
@@ -410,9 +457,8 @@ describe("installed app page", () => {
     expect(continueInstall).toContain("advanced.installPlan.createdBy !== props.principalId");
     expect(continueInstall).toContain('throw new Error(t("app.problem.installNeedsInput"));');
     expect(continueInstall).toContain("if (!attempt) {");
-    expect(continueInstall).toContain(
-      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
-    );
+    expect(continueInstall).toContain('reviewExecution("plan", capsuleId(), isCurrent');
+    expect(continueInstall).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
   });
 
   test("a stalled version change is continued through its own coordinator; updates wait while one is under way", () => {
@@ -432,7 +478,12 @@ describe("installed app page", () => {
     expect(workspace).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view())}");
     // Settings wait too, and say why: a settings change beside a running or
     // pending version change would make that change fail when applied.
-    expect(workspace.split("reviewBusy={reviewBusy() || versionChangeBusy(view())}").length).toBe(3);
+    expect(workspace).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view()) || Boolean(view().progress.revisionPlanId) ||");
+    expect(workspace.split("reviewBusy={reviewBusy() || versionChangeBusy(view())}").length).toBe(2);
+    expect(workspace).toContain("existingChange={Boolean(view().progress.run || view().progress.review || view().progress.revisionPreparing ||");
+    expect(version.split("<Show when={!props.existingChange}>").length - 1).toBe(2);
+    expect(version).toContain('t("app.version.checkProgress")');
+    expect(version).not.toContain('status() === "preparing"');
     expect(workspace).toContain("changeWaits={!reviewBusy() && versionChangeBusy(view())}");
     expect(settings).toContain('t("app.settings.changeWaits")');
     expect(page).toContain('view.state === "installed" && !versionChangeBusy(view);');
@@ -451,16 +502,20 @@ describe("installed app page", () => {
 
   test("try again repeats the failed change the way the run page does, or the installed version as configured", () => {
     expect(workspace).toContain("const fresh = await getCapsule(run.capsuleId, { isCurrent });");
-    expect(workspace).toContain("return await retryPlanForRun(run, fresh, retryApi, isCurrent);");
-    // A version change keeps this page's per-ref idempotency key.
-    expect(workspace).toContain("planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),");
+    expect(workspace).toContain("retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm },");
+    expect(workspace).toContain('shownOffer ? { kind: "revision", ref: shownOffer.ref } : undefined');
+    // A version retry must still compare the refreshed app and ref and
+    // use this page's idempotent path with only the terms actually shown.
+    expect(workspace).toContain("shownOffer.runId !== runId || run.id !== runId || shownOffer.ref !== ref");
+    expect(workspace).toContain("!matchesRetry(shownOffer, fresh)");
+    expect(workspace).toContain("return await createRevisionRun(ref, current, shownOffer?.destination);");
     // A problem that names no run re-plans the installed version (never the
     // Source's default ref); only an unapplied app plans its saved settings.
     expect(workspace).toContain("if (!applied()) {");
-    expect(workspace).toContain(
-      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
-    );
-    expect(workspace).toContain("return extractRunId(await versionPlanApi.planRollback(installed, isCurrent));");
+    expect(workspace).toContain('reviewExecution("plan", capsuleId(), isCurrent');
+    expect(workspace).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
+    expect(workspace).toContain('reviewExecution("rollback", capsuleId(), isCurrent');
+    expect(workspace).toContain("versionPlanApi.planRollback(installed, isCurrent, undefined, undefined, approvalHeader)");
     expect(workspace).toContain('const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";');
     // The installed ref never falls back to the Source's default ref.
     expect(workspace).toContain("const currentRef = () => appInstalledRef(app(), capsule());");

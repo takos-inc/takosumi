@@ -3,6 +3,7 @@ import { enAppManage } from "./app-manage/en.ts";
 import { enAppOverview } from "./app-overview/en.ts";
 import { enAppPhone } from "./app-phone/en.ts";
 import { enCommercialBilling } from "./commercial-billing/en.ts";
+import { enConnectionUsage } from "./connection-usage/en.ts";
 import { enConnections } from "./connections/en.ts";
 import { enErrorCopy } from "./error-copy/en.ts";
 import { enHome } from "./home/en.ts";
@@ -26,6 +27,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...enAccount,
   ...enUsage,
   ...enCommercialBilling,
+  ...enConnectionUsage,
   ...enNotifications,
   ...enConnections,
   ...enRunErrors,

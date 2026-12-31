@@ -12,13 +12,18 @@ function closed(event: RunnerRequestObservation, input: ConnectionRunnerInvocati
 // Capture only the single request made by this dispatch. An unrelated,
 // duplicate or interrupted observation leaves the execution unmeasured.
 export function dockerRequestRecorder(input: ConnectionRunnerInvocation) {
+  // Docker's request clock and historical receipt query are Plan/Apply/Destroy
+  // only. Source and compatibility checks need their own durable scoped claim.
+  if (input.phase === "source_sync" || input.phase === "compatibility_check")
+    throw new Error("Docker source request is not admitted");
+  const action = input.phase;
   let accepting = true;
   let count = 0;
   let event: RunnerRequestObservation | undefined;
   const observe: RunnerRequestObserver = (value) => {
     if (!accepting || count !== 1 || !closed(value, input)) return;
     event = {
-      runId: input.runId, action: input.phase, outcome: "response",
+      runId: input.runId, action, outcome: "response",
       startedAt: value.startedAt, elapsedNs: value.elapsedNs,
     };
   };
@@ -47,6 +52,8 @@ export async function sealDockerRequest(
 // The launch row alone cannot authorize a charge. Require a terminal Run,
 // released lease, matching Plan and unchanged funding before returning time.
 export async function readDockerRequest(client: SqlClient, input: ConnectionRunnerInvocation) {
+  if (input.phase === "source_sync" || input.phase === "compatibility_check") return null;
+  const action = input.phase;
   const digest = await stableJsonDigest(input);
   const result = await client.query<{
     docker_attempt: string;
@@ -83,6 +90,6 @@ export async function readDockerRequest(client: SqlClient, input: ConnectionRunn
   if (expected.seal !== row.docker_request.seal) return null;
   const { startedAt, elapsedNs } = row.docker_request.observation;
   return { attempt: row.docker_attempt, invocationDigest: digest, observation: {
-    runId: input.runId, action: input.phase, outcome: "response" as const, startedAt, elapsedNs,
+    runId: input.runId, action, outcome: "response" as const, startedAt, elapsedNs,
   }};
 }

@@ -168,11 +168,22 @@ export function buildRunnerProofPlanEnvelope(
 
 export function buildRunnerProofApplyEnvelope(
   runId: string,
-  planDigest: string,
+  result: unknown,
   requestedAt = new Date().toISOString(),
+  sourceRunId = runId,
 ) {
-  if (!planDigest) {
-    throw new Error("apply mode requires a planDigest argument");
+  // The metered proof transfers a saved Plan between two different Runs.
+  // Only its local address changes. Keep the executable chosen by the Plan.
+  const plan = result as Record<string, unknown> | null;
+  const saved = plan?.planArtifact as Record<string, unknown> | null;
+  if (plan?.status !== "succeeded" || plan.exitCode !== 0 || plan.action !== "plan" ||
+    plan.runId !== sourceRunId || saved?.kind !== "runner-local" ||
+    saved.ref !== `runner-local://${sourceRunId}/tfplan` ||
+    typeof saved.digest !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(saved.digest) ||
+    plan.planDigest !== saved.digest || typeof saved.tofuVersion !== "string" ||
+    !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(saved.tofuVersion) ||
+    typeof saved.tofuSha256 !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(saved.tofuSha256)) {
+    throw new Error("apply requires the successful Plan and its exact OpenTofu executable");
   }
   return {
     kind: RUNNER_PROOF_ENVELOPE_KIND,
@@ -187,21 +198,23 @@ export function buildRunnerProofApplyEnvelope(
       planArtifact: {
         kind: "runner-local",
         ref: `runner-local://${runId}/tfplan`,
-        digest: planDigest,
+        digest: saved.digest,
+        tofuVersion: saved.tofuVersion,
+        tofuSha256: saved.tofuSha256,
       },
     },
   } as const;
 }
 
-function main(): void {
-  const [mode, runId, planDigest] = process.argv.slice(2);
+async function main(): Promise<void> {
+  const [mode, runId] = process.argv.slice(2);
   if (mode === "source") {
     process.stdout.write(RUNNER_PROOF_MAIN_TF);
     return;
   }
   if (!mode || !runId) {
     console.error(
-      "usage: prove-runner-docker-payload.ts <source|plan|apply> [runId] [planDigest]",
+      "usage: prove-runner-docker-payload.ts <source|plan|apply> [runId] (apply reads the Plan response from stdin)",
     );
     process.exit(2);
   }
@@ -210,13 +223,12 @@ function main(): void {
     return;
   }
   if (mode === "apply") {
-    process.stdout.write(
-      JSON.stringify(buildRunnerProofApplyEnvelope(runId, planDigest ?? "")),
-    );
+    const plan = JSON.parse(await Bun.stdin.text());
+    process.stdout.write(JSON.stringify(buildRunnerProofApplyEnvelope(runId, plan)));
     return;
   }
   console.error(`unknown mode: ${mode}`);
   process.exit(2);
 }
 
-if (import.meta.main) main();
+if (import.meta.main) await main();

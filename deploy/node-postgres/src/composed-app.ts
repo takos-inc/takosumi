@@ -34,6 +34,7 @@ import {
   hasConfiguredOpenTofuRunner,
   type CreatedTakosumiService,
 } from "../../../core/bootstrap.ts";
+import { nodeGitHttpsProbe } from "../../../providers/git/https-probe-node.ts";
 import { decideInterfaceAppAccess } from "../../../core/domains/app-ownership/interface-app-decision.ts";
 import { validateUninstallRequester } from "@takosjp/takosumi-accounts-service";
 import {
@@ -85,6 +86,7 @@ import type {
   AccountsOidcModuleVariableAccountsLedger,
   AccountsOidcModuleVariableControlLedger,
 } from "../../../deploy/platform/accounts_oidc_module_variable_materializer.ts";
+import { createSignInIssuerUpdateHold } from "../../../deploy/platform/sign_in_issuer_update_hold.ts";
 
 export interface ModuleVariableMaterializerFactoryInput {
   readonly control: AccountsOidcModuleVariableControlLedger;
@@ -347,6 +349,7 @@ export async function buildComposedApp(
     sourceCredentialDrivers:
       input.sourceCredentialDrivers ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.sourceCredentialDrivers,
+    gitHttpsProbe: nodeGitHttpsProbe,
     vaultFetch: input.vaultFetch ?? createSsrfSafeVaultFetch(),
     buildConnectionSetupRequest:
       input.buildConnectionSetupRequest ??
@@ -362,6 +365,7 @@ export async function buildComposedApp(
             deferredRuntimeInputOidcClientSource.client,
         }
       : {}),
+    capsuleUpdateHold: createSignInIssuerUpdateHold({ accounts: input.store }),
     ...(deferredModuleVariableMaterializer
       ? { moduleVariableMaterializer: deferredModuleVariableMaterializer.client }
       : {}),

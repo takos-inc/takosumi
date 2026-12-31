@@ -43,7 +43,7 @@ test("creates an offline bounded task without dispatch and retires only by exact
   expect(docker.calls[0]).toEqual(["container", "create", "--pull=never", "--name", name,
     "--label", "takosumi.runner.invocation=" + invocation, "--network", "none", "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges", "--read-only", "--user", "bun",
-    "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--cpus", "1",
+    "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=512m", "--memory", "1g", "--cpus", "1",
     "--pids-limit", "128", "--env", "HOME=/tmp", image]);
   expect(docker.calls.map((args) => args[1])).toEqual(["create", "inspect", "start", "inspect"]);
   expect(docker.calls[2]).toEqual(["container", "start", id]);

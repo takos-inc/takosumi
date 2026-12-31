@@ -1,3 +1,4 @@
+import { INSPECTION_PATH, inspectOnRunOwner, type InspectionStorage } from "../run_owner_compatibility.ts";
 import { runnerBillingWorkspaceAllowed } from "../billing_rpc.ts";
 import type { CloudflareWorkerEnv, OpenTofuRunAction } from "../bindings.ts";
 import { cachedRunOwnerDeployControlService } from "../deploy_control_seam.ts";
@@ -206,6 +207,7 @@ interface RunOwnerRecord {
 }
 
 interface DurableObjectState {
+  readonly id?: unknown;
   readonly storage: DurableObjectStorage;
 }
 
@@ -216,7 +218,7 @@ export interface RunOwnerDispatchControl {
   readonly deadlineAt?: number;
 }
 
-interface DurableObjectStorage {
+interface DurableObjectStorage extends InspectionStorage {
   get<T = unknown>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
   delete(key: string): Promise<boolean>;
@@ -293,6 +295,9 @@ export class OpenTofuRunOwnerObject {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === INSPECTION_PATH) {
+      return inspectOnRunOwner(request, this.env, this.state, () => cachedRunOwnerDeployControlService(this.env));
+    }
     if (url.pathname === "/healthz") {
       return Response.json({ ok: true, role: "opentofu-run-owner" });
     }
@@ -1060,7 +1065,11 @@ export class OpenTofuRunOwnerObject {
   }
 
   async #readRecord(): Promise<RunOwnerRecord | undefined> {
-    return await this.state.storage.get<RunOwnerRecord>(RUN_OWNER_RECORD_KEY);
+    const record = await this.state.storage.get<RunOwnerRecord | { action: "compatibility_check" }>(RUN_OWNER_RECORD_KEY);
+    // An inspection has no scheduled or dispatchable action. A wake, retry
+    // or /drain must never convert its receipt into another Run.
+    if (record?.action === "compatibility_check") throw new Error("Inspection is owned by its source reader");
+    return record;
   }
 
   async #debugState(): Promise<{

@@ -16,10 +16,14 @@ export const DEFAULT_OPENTOFU_RUNNER_PROFILE_ID = "opentofu-default";
 /** Explicit registry key used by the reference OpenTofu executor adapter. */
 export const DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID = "opentofu.default";
 
+/**
+ * Kept for callers of the former profile heuristic. Provider eligibility is
+ * independent of installation source; only explicit policy may require a mirror.
+ */
 export function defaultProviderMirrorRequiredForProfile(
-  profile: RunnerProfile | undefined,
+  _profile: RunnerProfile | undefined,
 ): boolean {
-  return profile !== undefined && !profile.allowedProviders.includes("*");
+  return false;
 }
 
 const PROFILE_LIFECYCLE_STATES = new Set([

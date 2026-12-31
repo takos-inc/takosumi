@@ -90,6 +90,7 @@ export default function HomeInstallTile(props: {
     if (stage() === "checking") return locale() === "ja" ? "受付確認中" : "Checking";
     if (stage() === "refreshing") return installActivityLabel("refreshing", locale());
     if (stage() === "preparing") return locale() === "ja" ? "準備中" : "Preparing";
+    if (stage() === "setup") return installActivityLabel("setup", locale());
     if (stage() === "review") return locale() === "ja" ? "確認が必要" : "Needs review";
     if (stage() === "failed") return locale() === "ja" ? "要確認" : "Check status";
     return locale() === "ja" ? "インストール中" : "Installing";
@@ -149,7 +150,9 @@ export default function HomeInstallTile(props: {
               </span>
             }
           >
-            <span class="av-install-indicator" aria-hidden="true" />
+            <Show when={stage() !== "setup"}>
+              <span class="av-install-indicator" aria-hidden="true" />
+            </Show>
           </Show>
         </span>
         <span class="av-tile-label">

@@ -373,7 +373,9 @@ async function readAppsPage(
     });
   }
   const summaries = home
-    ? await readCapsuleAppHomeSummaries(ctx, selected, Date.now(), searchConfigs)
+    ? await readCapsuleAppHomeSummaries(ctx, selected, Date.now(), searchConfigs,
+      new Set(liveAccesses.filter((access) => access.role === "owner" &&
+        access.ownerAccountId === ctx.session.subject).map((access) => access.capsuleId)))
     : browseSummaries ?? await readCapsuleAppSummaries(ctx, selected, Date.now(), searchConfigs);
   const byId = new Map(summaries.map((view) => [view.capsuleId, view]));
   const apps = liveAccesses.flatMap((access) => {

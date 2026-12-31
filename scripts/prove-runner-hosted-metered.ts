@@ -191,9 +191,11 @@ function unauthorized(result: HttpResult): void {
   if (result.status !== 401) throw new Error("invalid root authentication was not rejected before routing");
 }
 
-async function prepareSession(options: HostedMeteredImageProofOptions, directory: string, dockerConfig: string, ownedContainers: Set<string>, action: "plan" | "apply", planDigest?: string): Promise<Session> {
+async function prepareSession(options: HostedMeteredImageProofOptions, directory: string, dockerConfig: string, ownedContainers: Set<string>, action: "plan" | "apply", reviewed?: { runId: string; result: Record<string, unknown> }): Promise<Session> {
   const runId = `metered-proof-${randomUUID()}`;
-  const payload = action === "plan" ? buildRunnerProofPlanEnvelope(runId) : buildRunnerProofApplyEnvelope(runId, planDigest ?? "");
+  const payload = action === "plan"
+    ? buildRunnerProofPlanEnvelope(runId)
+    : buildRunnerProofApplyEnvelope(runId, reviewed?.result, undefined, reviewed?.runId);
   const requestBody = Buffer.from(JSON.stringify(payload));
   const admission: HostedMeteredLocalAdmission = {
     kind: "takosumi.hosted-metered-local-admission@v1", profile: "hosted-metered-v1", authority: "local-native-proof",
@@ -313,7 +315,10 @@ export async function runHostedMeteredImageProof(options: HostedMeteredImageProo
     if (typeof planResult.planDigest !== "string" || !planResult.planDigest) throw new Error("actual plan digest missing");
     const artifact = await authenticated(plan, dockerConfig, "GET", `/runs/${plan.admission.runId}/artifacts/tfplan`);
     if (artifact.status !== 200 || artifact.body.byteLength === 0) throw new Error("actual saved Plan artifact missing");
-    const apply = await prepareSession(options, join(directory, "apply"), dockerConfig, ownedContainers, "apply", planResult.planDigest);
+    if (`sha256:${sha256(artifact.body)}` !== planResult.planDigest) throw new Error("actual saved Plan digest differs");
+    const apply = await prepareSession(options, join(directory, "apply"), dockerConfig, ownedContainers, "apply", {
+      runId: plan.admission.runId, result: planResult,
+    });
     const restore = await authenticated(apply, dockerConfig, "PUT", `/runs/${apply.admission.runId}/artifacts/tfplan`, artifact.body);
     if (restore.status !== 200) throw new Error("authenticated saved Plan restore failed");
     const applyResult = await executeRun(apply, dockerConfig);

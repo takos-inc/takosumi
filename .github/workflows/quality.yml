@@ -41,8 +41,12 @@ jobs:
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@847eaa4afeb791b06daa46e8eafa8b1b68d7cfb4 # pinned: v2
         with:
-          tofu_version: 1.12.1
+          tofu_version: 1.12.5
           tofu_wrapper: false
+
+      # The Runner only accepts a system path that other users cannot write.
+      - name: Install OpenTofu where the Runner trusts it
+        run: sudo install -m 0755 "$(command -v tofu)" /usr/bin/tofu
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -95,8 +99,12 @@ jobs:
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@847eaa4afeb791b06daa46e8eafa8b1b68d7cfb4 # pinned: v2
         with:
-          tofu_version: 1.12.1
+          tofu_version: 1.12.5
           tofu_wrapper: false
+
+      # The Runner only accepts a system path that other users cannot write.
+      - name: Install OpenTofu where the Runner trusts it
+        run: sudo install -m 0755 "$(command -v tofu)" /usr/bin/tofu
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -117,6 +125,8 @@ jobs:
         timeout-minutes: 35
         env:
           TAKOSUMI_TEST_SHARD: ${{ matrix.shard }}/6
+          # Private-custody tests refuse a directory that other users can write.
+          TMPDIR: ${{ runner.temp }}
           TAKOSUMI_TEST_TIMINGS_OUTPUT: ${{ runner.temp }}/takosumi-test-timings/timings.json
         run: |
           umask 077
@@ -139,7 +149,7 @@ jobs:
     name: dashboard browser
     needs: [static]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # pinned: v6.0.2 (2026)
@@ -157,6 +167,10 @@ jobs:
           node-version: "22"
 
       - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install locked dashboard dependencies
+        working-directory: dashboard
         run: bun install --frozen-lockfile
 
       - name: Validate dashboard build artifact

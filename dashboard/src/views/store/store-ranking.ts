@@ -68,6 +68,41 @@ function effectiveServerRank(
   return undefined;
 }
 
+function normalizedSearchText(value: string): string {
+  return value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
+}
+
+function searchableNames(app: TcsListing): string[] {
+  const slug = app.id.slice(app.id.lastIndexOf("/") + 1);
+  return [app.name.ja, app.name.en, app.suggestedName, slug].map(normalizedSearchText);
+}
+
+export function hasExactStoreMatch(matches: readonly TcsListing[], query: string): boolean {
+  const term = normalizedSearchText(query);
+  return Boolean(term) && matches.some(app =>
+    searchableNames(app).includes(term) || normalizedSearchText(app.id) === term
+  );
+}
+
+/** Only partition the matching results. Preserve recommendation order within
+ * each group without rescoring the whole catalogue on every keystroke. */
+export function rankStoreMatches<T extends TcsListing>(matches: T[], query: string): T[] {
+  const term = normalizedSearchText(query);
+  if (!term || matches.length < 2) return matches;
+  const exact: T[] = [];
+  const prefix: T[] = [];
+  const contains: T[] = [];
+  const other: T[] = [];
+  for (const app of matches) {
+    const names = searchableNames(app);
+    if (names.includes(term) || normalizedSearchText(app.id) === term) exact.push(app);
+    else if (names.some(name => name.startsWith(term))) prefix.push(app);
+    else if (names.some(name => name.includes(term))) contains.push(app);
+    else other.push(app);
+  }
+  return exact.concat(prefix, contains, other);
+}
+
 /**
  * Pure deterministic score computed strictly from real listing metadata and
  * server-supplied recommendation order.
@@ -203,4 +238,28 @@ export function selectAlgorithmicSpotlight<T extends RankableStoreListing>(
   }
 
   return picked;
+}
+
+/**
+ * Keep the first visible Spotlight positions during asynchronous inventory
+ * reads. Resolve saved identities against the current catalog every time, so
+ * an expired, removed, or source-changed listing is never kept as a card.
+ * Passing no saved identities starts a new browse/filter selection.
+ */
+export function retainSpotlightSelection<T>(
+  listings: readonly T[],
+  savedKeys: readonly string[] | undefined,
+  identity: (listing: T) => string,
+  select: () => readonly T[],
+  eligible: (listing: T) => boolean = () => true,
+): { readonly keys: readonly string[]; readonly items: readonly T[] } {
+  if (savedKeys !== undefined) {
+    const current = new Map(listings.map((listing) => [identity(listing), listing] as const));
+    return { keys: savedKeys, items: savedKeys.flatMap((key) => {
+      const listing = current.get(key);
+      return listing && eligible(listing) ? [listing] : [];
+    }) };
+  }
+  const items = select();
+  return { keys: items.map(identity), items };
 }

@@ -3569,7 +3569,10 @@ export function sourceSchemas(): Record<string, Record<string, unknown>> {
     StableSourceTagResolutionRequest: {
       type: "object",
       required: ["url"],
-      properties: { url: { type: "string", format: "uri" } },
+      properties: {
+        url: { type: "string", format: "uri" },
+        currentCommit: { type: "string", pattern: "^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$" },
+      },
       additionalProperties: false,
     },
     StableSourceTagResolutionResponse: {
@@ -3578,6 +3581,8 @@ export function sourceSchemas(): Record<string, Record<string, unknown>> {
       properties: {
         tag: { type: "string" },
         commit: { type: "string", pattern: "^[0-9a-f]{40}$|^[0-9a-f]{64}$" },
+        currentTag: { type: "string" },
+        newerThanCurrent: { type: "boolean" },
       },
       additionalProperties: false,
     },

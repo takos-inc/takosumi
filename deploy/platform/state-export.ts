@@ -11,6 +11,8 @@ import type { StateExportReviewObject } from "./state-export-review.ts";
 import type { CloudflareWorkerEnv } from "./worker.ts";
 import { readBoundedBody } from "./browser-billing.ts";
 import { privateHeaders, stateExportPage } from "./state-export-page.ts";
+import { externalOidcConfigured, resolveExternalOidcConfig } from "../../worker/src/external_oidc_rp.ts";
+import { externalStateExportSessionReader } from "./state-export-session.ts";
 
 type ReviewNamespace = {
   idFromName(name: string): unknown;
@@ -18,6 +20,7 @@ type ReviewNamespace = {
 };
 export interface StateExportEnvironment {
   readonly TAKOSUMI_STATE_EXPORT_TARGET?: string;
+  readonly TAKOSUMI_STATE_EXPORT_EXTERNAL_OIDC_ENABLED?: string;
   readonly STATE_EXPORT_REVIEWS?: ReviewNamespace;
   readonly STATE_EXPORT_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> };
 }
@@ -26,13 +29,25 @@ const id = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 export const STATE_EXPORT_PATH = "/account/state-export";
 export const STATE_EXPORT_CAPABILITY = "takosumi.state-export.v1";
 export function stateExportEnabled(env: CloudflareWorkerEnv, origin: string) {
-  return env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" && env.TAKOSUMI_ENVIRONMENT === "staging" &&
-    origin === env.TAKOSUMI_SHARED_AUTH_ORIGIN && origin.startsWith("https://") &&
+  let sessionReady = false;
+  if (externalOidcConfigured(env)) {
+    try {
+      const config = resolveExternalOidcConfig(env);
+      sessionReady = env.TAKOSUMI_STATE_EXPORT_EXTERNAL_OIDC_ENABLED === "true" &&
+        origin === config.origin && env.TAKOSUMI_ACCOUNTS_ISSUER === config.issuer &&
+        env.TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE === "predeployed" && !!env.TAKOSUMI_ACCOUNTS_DB &&
+        typeof env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER?.isHostedGrantCurrent === "function";
+    } catch { return false; }
+  } else {
+    sessionReady = env.TAKOSUMI_ENVIRONMENT === "staging" &&
+      origin === env.TAKOSUMI_SHARED_AUTH_ORIGIN && origin.startsWith("https://") &&
+      typeof (env.HOSTED as StateExportSessionReader | undefined)?.readStateExportSession === "function";
+  }
+  return env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" && sessionReady &&
     env.TAKOSUMI_CONTROL_D1_SCHEMA_MODE === "predeployed" && !!env.TAKOSUMI_CONTROL_DB &&
     typeof env.TAKOSUMI_STATE_EXPORT_TARGET === "string" && id.test(env.TAKOSUMI_STATE_EXPORT_TARGET) &&
     typeof env.STATE_EXPORT_REVIEWS?.get === "function" && typeof env.STATE_EXPORT_REVIEWS.idFromName === "function" &&
     typeof env.STATE_EXPORT_LIMITER?.limit === "function" && !!env.R2_STATE &&
-    typeof (env.HOSTED as StateExportSessionReader | undefined)?.readStateExportSession === "function" &&
     [...SECRET_STORE_KEY_ENV_KEYS, SECRET_STORE_PARTITION_KEYS_ENV].some(key => typeof env[key] === "string" && !!env[key]);
 }
 export async function handleStateExport(request: Request, env: CloudflareWorkerEnv): Promise<Response | undefined> {
@@ -40,27 +55,34 @@ export async function handleStateExport(request: Request, env: CloudflareWorkerE
   if (url.pathname !== STATE_EXPORT_PATH) return undefined;
   const target = env.TAKOSUMI_STATE_EXPORT_TARGET;
   const reviews = env.STATE_EXPORT_REVIEWS, limiter = env.STATE_EXPORT_LIMITER;
-  const sessions = env.HOSTED as StateExportSessionReader | undefined;
   const bucket = env.R2_STATE;
-  if (!target || !reviews || !limiter || !bucket || !sessions || !stateExportEnabled(env, url.origin)) return new Response(null, { status: 404, headers: privateHeaders });
+  if (!target || !reviews || !limiter || !bucket || !stateExportEnabled(env, url.origin)) return new Response(null, { status: 404, headers: privateHeaders });
+  const direct = externalOidcConfigured(env);
+  const sessions = direct ? externalStateExportSessionReader(env) : env.HOSTED as StateExportSessionReader;
   const page = stateExportPage(/^ja\b/i.test(request.headers.get("accept-language") ?? ""));
   try {
     const workspaceId = url.searchParams.get("workspaceId"), capsuleId = url.searchParams.get("capsuleId");
     if (!workspaceId || !id.test(workspaceId) || !capsuleId || !id.test(capsuleId) ||
       [...url.searchParams.keys()].sort().join() !== "capsuleId,workspaceId" ||
       request.headers.has("authorization") || request.headers.has("x-takosumi-account-session")) return page.unavailable();
-    if (request.method === "GET") return page.start(!!env.R2_ARTIFACTS);
-    if (request.method !== "POST" || request.headers.get("origin") !== url.origin ||
-      request.headers.get("sec-fetch-site") !== "same-origin" || !request.headers.get("cookie") ||
+    const opening = request.method === "GET";
+    if (opening && !direct) return page.start(!!env.R2_ARTIFACTS);
+    if (!request.headers.get("cookie")) return page.unavailable();
+    if (opening) {
+      const site = request.headers.get("sec-fetch-site");
+      if ((site && site !== "same-origin" && site !== "none") ||
+        (request.headers.has("origin") && request.headers.get("origin") !== url.origin)) return page.unavailable();
+    } else if (request.method !== "POST" || request.headers.get("origin") !== url.origin ||
+      request.headers.get("sec-fetch-site") !== "same-origin" ||
       request.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded") return page.unavailable();
-    const data = new URLSearchParams(new TextDecoder("utf-8", { fatal: true }).decode(
+    const data = opening ? new URLSearchParams() : new URLSearchParams(new TextDecoder("utf-8", { fatal: true }).decode(
       await readBoundedBody(request, request.signal, 1024)));
     const action = data.get("action"), ref = data.get("ref");
     const bundle = data.get("bundle") === "configuration";
     const artifactsBucket = typeof env.R2_ARTIFACTS_BUCKET_NAME === "string" && env.R2_ARTIFACTS_BUCKET_NAME.trim()
       ? env.R2_ARTIFACTS_BUCKET_NAME.trim() : "takos-artifacts";
-    if (!action || !["review", "approve", "download", "cancel", "resume"].includes(action) ||
-      [...data.keys()].sort().join() !== (action === "review" ? (bundle ? "action,bundle,recipient" : "action,recipient") : action === "resume" ? "action" : "action,ref")) return page.unavailable();
+    if (!opening && (!action || !["review", "approve", "download", "cancel", "resume"].includes(action) ||
+      [...data.keys()].sort().join() !== (action === "review" ? (bundle ? "action,bundle,recipient" : "action,recipient") : action === "resume" ? "action" : "action,ref"))) return page.unavailable();
     const auth = () => new Request(url.origin + STATE_EXPORT_PATH, { signal: request.signal, headers: {
       cookie: request.headers.get("cookie")!, origin: url.origin, "sec-fetch-site": "same-origin",
     } });
@@ -80,6 +102,14 @@ export async function handleStateExport(request: Request, env: CloudflareWorkerE
     const owner = await owners.getOwnership(capsuleId);
     if (!owner || owner.ownerAccountId !== session.accountId || !capsule || capsule.workspaceId !== workspaceId ||
       capsule.id !== capsuleId || !owner.storageRoot || owner.storageRoot !== await store.getCapsuleStorageRoot(capsuleId)) return page.unavailable();
+    if (opening) {
+      // Check readiness before asking for a recipient key. A GET never drains,
+      // freezes, starts a review, reserves a consent, or reads an R2 object.
+      const management = await store.getWorkspaceManagement(workspaceId);
+      if (request.signal.aborted || session.expiresAt <= Date.now() || management?.workspaceId !== workspaceId) return page.unavailable();
+      if (management.managementState === "active" || management.managementState === "draining") return page.active(capsuleId);
+      return management.managementState === "frozen" ? page.start(!!env.R2_ARTIFACTS) : page.unavailable();
+    }
     const stub = reviews.get(reviews.idFromName(await stableJsonDigest([account, workspaceId, capsuleId])));
     const currentOwner = async () => {
       const live = await sessions.readStateExportSession(auth(), workspaceId, capsuleId);
@@ -94,7 +124,7 @@ export async function handleStateExport(request: Request, env: CloudflareWorkerE
       if (!ageRecipient || !/^age1[a-z0-9]{58}$/u.test(ageRecipient)) return page.invalidKey();
       try { new Encrypter().addRecipient(ageRecipient); } catch { return page.invalidKey(); }
       const management = await store.getWorkspaceManagement(workspaceId);
-      if (management?.managementState === "active" || management?.managementState === "draining") return page.active();
+      if (management?.managementState === "active" || management?.managementState === "draining") return page.active(capsuleId);
       const version = await readCurrentStateVersionForCapsule(store, capsule);
       const plan = await readCurrentStatePlanRunForCapsule(store, capsule);
       if (management?.managementState !== "frozen" || !version || !plan?.sourceSnapshotId) return page.unavailable();

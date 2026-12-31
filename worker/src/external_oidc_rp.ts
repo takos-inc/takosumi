@@ -6,6 +6,7 @@ import {
   AUTH_STAGING_ISSUER,
 } from "../../deploy/accounts-cloudflare/src/auth-target.ts";
 import type { SharedAuthIdentity } from "./shared_auth_rpc.ts";
+import { sha256Digest } from "../../core/shared/runtime/digest.ts";
 
 /**
  * Direct external-OIDC Relying Party mode (ADR 0045).
@@ -188,6 +189,7 @@ export function clearExternalOidcJwksCache(): void {
 export interface ExternalOidcDependencies {
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
+  readonly revokeHostedGrant?: (input: { subject: string; sid: string }) => Promise<boolean>;
 }
 
 export async function handleExternalOidcRoute(
@@ -235,7 +237,10 @@ export async function handleExternalOidcRoute(
     authorize.searchParams.set("response_type", "code");
     authorize.searchParams.set("client_id", config.clientId);
     authorize.searchParams.set("redirect_uri", config.redirectUri);
-    authorize.searchParams.set("scope", "openid email offline_access");
+    // The RP keeps its own sealed session cookie and does not retain an
+    // issuer refresh token. Keep offline_access registered only for existing
+    // grants that still need their original refresh chains.
+    authorize.searchParams.set("scope", "openid email");
     authorize.searchParams.set("state", state);
     authorize.searchParams.set("nonce", nonce);
     authorize.searchParams.set("code_challenge", codeChallenge);
@@ -244,10 +249,25 @@ export async function handleExternalOidcRoute(
       authorize.searchParams.set("ui_locales", "ja");
     }
     const headers = new Headers({
-      location: authorize.href,
       "cache-control": "no-store",
+      vary: "Accept, Sec-Fetch-Site, Sec-Fetch-Mode, Origin",
     });
     headers.append("set-cookie", formatSetCookie(EXTERNAL_OIDC_TX_COOKIE, sealedTx, Math.floor(TX_TTL_MS / 1000)));
+    // The dashboard holds a Web Lock and refuses HTTP redirects during fetch.
+    // A redirect here makes it start a second transaction via /sign-in.
+    // Negotiate only the response format. The client never gets the verifier.
+    const origin = request.headers.get("origin");
+    if (
+      request.method === "GET" && url.origin === config.origin &&
+      request.headers.get("accept") === "application/vnd.takosumi.hosted-browser-login+json" &&
+      request.headers.get("sec-fetch-site") === "same-origin" &&
+      request.headers.get("sec-fetch-mode") !== "navigate" &&
+      (origin === null || origin === config.origin)
+    ) {
+      headers.set("x-content-type-options", "nosniff");
+      return Response.json({ location: authorize.href }, { headers });
+    }
+    headers.set("location", authorize.href);
     return new Response(null, { status: 302, headers });
   }
 
@@ -315,6 +335,18 @@ export async function handleExternalOidcRoute(
 
   if (url.pathname === "/auth/oidc/logout") {
     if (request.method !== "POST") return methodNotAllowed("POST");
+    if (request.headers.get("origin") !== config.origin) return noStoreJson({ error: "csrf_failed" }, 403);
+    const session = await readVerifiedExternalOidcSession(request, config, now());
+    if (session?.sid) {
+      if (!deps.revokeHostedGrant) return noStoreJson({ error: "logout_unavailable" }, 503);
+      try {
+        if (!await deps.revokeHostedGrant({ subject: session.accountId, sid: session.sid })) {
+          return noStoreJson({ error: "logout_unavailable" }, 503);
+        }
+      } catch {
+        return noStoreJson({ error: "logout_unavailable" }, 503);
+      }
+    }
     const headers = new Headers({
       "cache-control": "no-store",
       "content-type": "application/json; charset=utf-8",
@@ -328,15 +360,12 @@ export async function handleExternalOidcRoute(
     if (request.method !== "GET") return methodNotAllowed("GET");
     const session = await readVerifiedExternalOidcSession(request, config, now());
     if (!session) {
-      return noStoreJson({ authenticated: false }, 200);
+      return noStoreJson({ authenticated: false }, 401);
     }
-    return noStoreJson({
-      authenticated: true,
-      accountId: session.accountId,
-      ...(session.email ? { email: session.email } : {}),
-      ...(typeof session.emailVerified === "boolean" ? { emailVerified: session.emailVerified } : {}),
-      expiresAt: session.expiresAt,
-    }, 200);
+    // This is only an RP availability check. The dashboard deliberately
+    // accepts one boolean field and obtains identity from its separate
+    // authenticated bootstrap; never expose profile fields here.
+    return noStoreJson({ authenticated: true }, 200);
   }
 
   return undefined;
@@ -352,8 +381,30 @@ export async function authenticateExternalOidcRequest(
   return {
     kind: "authenticated",
     accountId: session.accountId,
+    ...(session.sid ? { sid: session.sid } : {}),
     ...(session.email ? { email: session.email } : {}),
     ...(typeof session.emailVerified === "boolean" ? { emailVerified: session.emailVerified } : {}),
+  };
+}
+
+/** Server-only proof of the exact verified RP cookie used for an export.
+ * Never return the cookie, its plaintext, or a credential to a browser. */
+export async function readExternalOidcExportSession(
+  request: Request,
+  config: ExternalOidcConfig,
+  nowMs: number = Date.now(),
+): Promise<{ readonly accountId: string; readonly sid: string; readonly expiresAt: number;
+  readonly sessionProof: string } | null> {
+  if (new URL(request.url).origin !== config.origin) return null;
+  const cookie = readCookie(request.headers.get("cookie"), EXTERNAL_OIDC_SESSION_COOKIE);
+  if (!cookie) return null;
+  const session = await readVerifiedExternalOidcSession(request, config, nowMs);
+  if (!session?.sid || !/^hsid_[A-Za-z0-9_-]{43}$/u.test(session.sid)) return null;
+  return {
+    accountId: session.accountId, sid: session.sid, expiresAt: session.expiresAt,
+    sessionProof: await sha256Digest(encoder.encode(
+      JSON.stringify(["takosumi.state-export-rp-session@v1", config.origin, config.issuer, config.clientId, cookie])
+    )),
   };
 }
 

@@ -44,6 +44,11 @@ import {
   stringValue,
 } from "./http-helpers.ts";
 import { requireAccountSession } from "./account-session.ts";
+import {
+  accountMatchesLoginAllowlist,
+  credentialLoginNotAllowedResponse,
+  type LoginEmailAllowlist,
+} from "./login-email-allowlist.ts";
 import { reportLegacyWorkspaceClaim } from "./legacy-workspace-telemetry.ts";
 import {
   decodePageCursor,
@@ -471,6 +476,7 @@ export async function handleCurrentPersonalAccessTokenAuthority(input: {
   readonly request: Request;
   readonly store: AccountsStore;
   readonly membershipReader?: PatWorkspaceMembershipReader;
+  readonly loginEmailAllowlist?: LoginEmailAllowlist;
 }): Promise<Response> {
   const token = currentPatBearerToken(
     input.request.headers.get("authorization"),
@@ -507,6 +513,13 @@ export async function handleCurrentPersonalAccessTokenAuthority(input: {
     scopes.length === 0
   ) {
     return bearerChallenge("invalid_token");
+  }
+
+  if (input.loginEmailAllowlist?.emails.length) {
+    const account = await input.store.findAccount(record.subject);
+    if (!account || !accountMatchesLoginAllowlist(account, input.loginEmailAllowlist)) {
+      return credentialLoginNotAllowedResponse(input.request);
+    }
   }
 
   if (record.workspaceId === undefined) {

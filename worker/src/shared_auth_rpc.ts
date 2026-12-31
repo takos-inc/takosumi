@@ -26,6 +26,8 @@ export type SharedAuthIdentity =
   | {
       readonly kind: "authenticated";
       readonly accountId: string;
+      /** Opaque hosted grant from the verified, encrypted external-OIDC RP session. */
+      readonly sid?: string;
       readonly email?: string;
       readonly emailVerified?: boolean;
     }
@@ -75,6 +77,7 @@ export interface SharedAuthEnvironment extends ExternalOidcEnvironment {
   readonly TAKOSUMI_ENVIRONMENT?: string;
   readonly TAKOSUMI_ACCOUNTS_ISSUER?: string;
   readonly HOSTED?: unknown;
+  readonly TAKOSUMI_FEDERATED_ASSERTION_ISSUER?: import("../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts").HostedFederatedAssertionPort;
   readonly HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER?: SharedAuthLoginRateLimiter;
   readonly HOSTED_OIDC_LOGIN_IP_RATE_LIMITER?: SharedAuthLoginRateLimiter;
 }
@@ -389,6 +392,54 @@ export function sharedAuthRequestFailure(
   return undefined;
 }
 
+/** A retired issuer URL is only a help page for an actual browser navigation.
+ * Never turn its untrusted OAuth query into a redirect, link, or page content. */
+function retiredAppAuthorizeHelp(request: Request): Response | undefined {
+  if (request.method !== "GET" ||
+    request.headers.get("sec-fetch-mode") !== "navigate" ||
+    request.headers.get("sec-fetch-dest") !== "document" ||
+    !request.headers.get("accept")?.toLowerCase().includes("text/html") ||
+    request.headers.has("authorization") ||
+    request.headers.has("x-takosumi-account-session")) return undefined;
+
+  const language = authLanguage(request);
+  const ja = language === "ja";
+  const title = ja
+    ? "このアプリのログイン設定は更新が必要です"
+    : "This app's sign-in configuration needs an update";
+  const detail = ja
+    ? "このアプリは以前のログイン先を使っているため、ログインを完了できません。"
+    : "This app uses a previous sign-in address, so sign-in could not finish.";
+  const next = ja
+    ? "アプリの管理者にお知らせください。管理者の方はアプリを削除せず、アプリ名を添えて運営者に設定の移行をご相談ください。"
+    : "Let the app owner know. If you manage this app, keep it installed and ask your operator to migrate its sign-in settings. Include the app name.";
+  const privacy = ja
+    ? "このページのURLは共有せず、タブを閉じてください。"
+    : "Close this tab without sharing its address.";
+  const nonce = crypto.randomUUID().replaceAll("-", "");
+  return new Response(`<!doctype html><html lang="${language}"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title><style nonce="${nonce}">
+:root{font:100%/1.75 system-ui,sans-serif;color:#202124;background:#f7f8fa}
+body{margin:0;padding:clamp(1rem,7vw,5rem) 1rem}
+main{max-width:32rem;margin:auto;padding:clamp(1.25rem,5vw,2.5rem);background:white;border:1px solid #dadce0;border-radius:1rem}
+strong{font-size:.9rem;color:#485061}
+h1{margin:.6em 0;font-size:clamp(1.35rem,5vw,1.7rem);line-height:1.4;text-wrap:balance}
+p{margin:.75em 0;overflow-wrap:anywhere}
+aside{margin-top:1.5rem;border-top:1px solid #dadce0;padding-top:1rem;font-size:.875rem;color:#485061}
+</style></head><body><main><strong>Takosumi</strong><h1>${title}</h1>
+<p>${detail}</p><p>${next}</p><aside>${privacy}</aside></main></body></html>`, {
+    status: 404,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 /** Product RP boundary only; the dedicated issuer's account routes retain
  * their own standard token/grant handler on the issuer origin. */
 export async function handleSharedAuthAccountBoundaryRequest(
@@ -468,6 +519,10 @@ export async function handleSharedAuthAccountBoundaryRequest(
     // RP authentication (the platform's own handler): exactly the collection
     // and one item. Anything else under the prefix stays 404 here.
     if (NOTIFICATION_PUSHER_ROUTE.test(url.pathname)) return undefined;
+    if (externalOidc && url.pathname === "/oauth/authorize") {
+      const help = retiredAppAuthorizeHelp(request);
+      if (help) return help;
+    }
     return Response.json({ error: "not found" }, {
       status: 404, headers: { "cache-control": "no-store" },
     });
@@ -576,6 +631,14 @@ export async function handleSharedAuthRouteRequest(
         status: 403, headers: { "cache-control": "no-store" },
       });
     }
+    if (selected.mode === "external-oidc" && request.method === "GET" && url.pathname === "/auth/oidc/session") {
+      const identity = await authenticateSharedAuthRequest(request, env);
+      if (identity?.kind === "unavailable") return sharedAuthUnavailableResponse();
+      return Response.json({ authenticated: identity?.kind === "authenticated" }, {
+        status: identity?.kind === "authenticated" ? 200 : 401,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     let waitActive = true;
     const response = await boundedRpc(
       async () => {
@@ -590,7 +653,11 @@ export async function handleSharedAuthRouteRequest(
           });
         }
         return await (selected.mode === "external-oidc"
-          ? handleExternalOidcRoute(request, selected.oidc)
+          ? handleExternalOidcRoute(request, selected.oidc, {
+            ...(env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER
+              ? { revokeHostedGrant: (input) => env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER!.revokeHostedGrantForSession(input) }
+              : {}),
+          })
           : selected.rpc.fetchSharedAuth(requestForRpc(request, true)));
       }, BROWSER_AUTH_DEADLINE_MS,
     ).finally(() => { waitActive = false; });
@@ -603,6 +670,23 @@ export async function handleSharedAuthRouteRequest(
     return new Response(response.body, { status: response.status, headers });
   } catch {
     return sharedAuthUnavailableResponse();
+  }
+}
+
+/** Only an opaque grant previously returned by the authenticated RP is
+ * accepted here. There is no browser path for this server-owned recheck. */
+export async function reviewedInstallGrantCurrent(
+  env: SharedAuthEnvironment, origin: string, subject: string, sid: string,
+): Promise<boolean> {
+  try {
+    const auth = composition(env);
+    const issuer = env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER;
+    if (auth?.mode !== "external-oidc" || auth.origin !== origin ||
+      auth.oidc.issuer !== env.TAKOSUMI_ACCOUNTS_ISSUER ||
+      !issuer || typeof issuer.isHostedGrantCurrent !== "function") return false;
+    return await boundedRpc(() => issuer.isHostedGrantCurrent({ subject, sid }), 5_000) === true;
+  } catch {
+    return false;
   }
 }
 
@@ -630,7 +714,15 @@ export async function authenticateSharedAuthRequest(
       return { kind: "unauthenticated" };
     }
     if (selected.mode === "external-oidc") {
-      return await authenticateExternalOidcRequest(request, selected.oidc);
+      const identity = await authenticateExternalOidcRequest(request, selected.oidc);
+      if (identity.kind !== "authenticated") return identity;
+      if (!identity.sid) return { kind: "unauthenticated" };
+      const status = env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER;
+      if (!status || typeof status.isHostedGrantCurrent !== "function") return { kind: "unavailable" };
+      const timeoutMs = options?.timeoutMs ??
+        (options?.initialDashboardSession || options?.browserAuthDeadline ? BROWSER_AUTH_DEADLINE_MS : 5_000);
+      const current = await boundedRpc(() => status.isHostedGrantCurrent({ subject: identity.accountId, sid: identity.sid! }), timeoutMs);
+      return current === true ? identity : { kind: "unauthenticated" };
     }
     const timeoutMs = options?.timeoutMs ??
       (options?.initialDashboardSession || options?.browserAuthDeadline ? BROWSER_AUTH_DEADLINE_MS : 5_000);

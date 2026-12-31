@@ -14,7 +14,7 @@ import {
   Show,
 } from "solid-js";
 import { useLocation, useNavigate } from "@solidjs/router";
-import { Bell, HelpCircle, LogOut, UserCircle2 } from "lucide-solid";
+import { Bell, HelpCircle, LogOut, ReceiptText, UserCircle2 } from "lucide-solid";
 import {
   onSessionChange,
   peekSession,
@@ -34,6 +34,7 @@ import {
   type ThemePreference,
 } from "../../../../lib/theme.ts";
 import { dashboardDocsHref } from "../../../../lib/runtime-capabilities.ts";
+import { personalBillingAvailable } from "../../lib/billing-display.ts";
 import { appOwnershipAvailable } from "../../../../lib/control-api-core.ts";
 import { readyOrUndefined } from "../../../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../../../lib/workspace-state.ts";
@@ -188,6 +189,8 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
     nav("/sign-in", { replace: true });
   };
 
+  const showUsage = personalBillingAvailable;
+  const onUsage = () => location.pathname === "/account/usage" || location.pathname === "/account/billing";
   return (
     <div
       id={props.menuId}
@@ -229,7 +232,7 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
         href="/account"
         aria-current={
           location.pathname === "/account" ||
-          location.pathname.startsWith("/account/")
+          (location.pathname.startsWith("/account/") && !(showUsage() && onUsage()))
             ? "page"
             : undefined
         }
@@ -241,6 +244,16 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
       >
         <UserCircle2 size={16} aria-hidden="true" /> {t("nav.account")}
       </a>
+      <Show when={showUsage()}>
+        <a
+          class="user-menu-item"
+          href="/account/usage"
+          aria-current={onUsage() ? "page" : undefined}
+          onClick={event => props.closeMenu(onUsage() || opensNewTab(event))}
+        >
+          <ReceiptText size={16} aria-hidden="true" /> {t("nav.usage")}
+        </a>
+      </Show>
       <a
         class="user-menu-item"
         href={dashboardDocsHref()}

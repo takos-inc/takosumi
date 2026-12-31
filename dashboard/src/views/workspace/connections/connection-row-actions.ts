@@ -101,6 +101,7 @@ export async function executeConnectionTest(options: {
   readonly setLastCreatedVerifiedHint: (verified: boolean) => void;
   readonly bumpConnectionListRequest: () => void;
   readonly refreshConnections: (isCurrent?: () => boolean) => Promise<void>;
+  readonly refreshProviderUsage?: () => void;
 }): Promise<void> {
   const { id } = options;
   options.clearReverifiedUninstallId(id);
@@ -141,6 +142,7 @@ export async function executeConnectionTest(options: {
       });
     } else {
       if (isLastCreated) options.setLastCreatedVerifiedHint(true);
+      options.refreshProviderUsage?.();
       if (!options.isDisposed() && options.fromUninstall && options.inUninstallReturnContext()) {
         options.markReverifiedUninstallId(id);
       }

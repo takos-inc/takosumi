@@ -22,16 +22,13 @@ const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.t
 
 export type AccountSection = "me" | "usage" | "cli" | "devices";
 
-export const ACCOUNT_SECTIONS: readonly {
-  readonly id: AccountSection;
-  readonly href: string;
-  readonly labelKey: MessageKey;
-}[] = [
+const ACCOUNT_SECTIONS = [
   { id: "me", href: "/account", labelKey: "account.section.me" },
   { id: "usage", href: "/account/usage", labelKey: "account.section.usage" },
   { id: "cli", href: "/account/cli", labelKey: "account.section.cli" },
   { id: "devices", href: "/account/devices", labelKey: "account.section.devices" },
-];
+] as const satisfies readonly { id: AccountSection; href: string; labelKey: MessageKey }[];
+const profileLinks = ACCOUNT_SECTIONS.filter((item) => item.id !== "me");
 
 function sectionFromParam(raw: string | undefined): AccountSection | undefined {
   if (raw === undefined || raw === "") return "me";
@@ -157,7 +154,11 @@ function Inner(props: { readonly session: SessionRecord }) {
             <div class="acct-section">
               <Switch>
                 <Match when={current() === "me"}>
-                  <ProfileSection session={props.session} />
+                  <ProfileSection
+                    session={props.session}
+                    links={profileLinks}
+                    preloadSection={preloadAccountSection}
+                  />
                 </Match>
                 <Match when={current() === "usage"}>
                   <BillingTab actionTarget={billingActions()} />

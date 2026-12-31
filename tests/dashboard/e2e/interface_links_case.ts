@@ -5,6 +5,7 @@ import { INSTALLED_APP_PROJECTION } from "../../../contract/installed-apps.ts";
 import type { InterfaceLink } from "../../../contract/interfaces.ts";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   PORTABLE_SOURCE_COMMIT,
   type InstallAttemptFixtureOptions,
 } from "./fixture-data.ts";
@@ -159,7 +160,7 @@ async function appFixture(page: Page, initialUses: readonly CapsuleAppLink[] = [
 }
 
 async function installFixture(page: Page, interfaces: InstallAttemptFixtureOptions["interfaces"]) {
-  const attempts = createInstallAttemptFixture({ capsuleId: ID, planRunId: PLAN, interfaces });
+  const attempts = createInstallAttemptFixture({ ...PORTABLE_CUSTOMER_EXECUTION, capsuleId: ID, planRunId: PLAN, interfaces });
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -244,6 +245,12 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
       // The provider opens the decision pane from the overview notice.
       const problems = page.getByTestId("app-problems");
       const card = problems.locator('[data-problem="interface_link_approval_pending"]');
+      // The first request is visible; the second lives in the collapsed
+      // additional notices. Wait for the app projection under a loaded suite.
+      await expect(card.first()).toBeVisible({ timeout: 20_000 });
+      const more = problems.getByTestId("app-more-notices");
+      await expect(more).toBeVisible();
+      await more.locator("summary").click();
       await expect(card).toHaveCount(2);
       await expect(card.first()).toHaveClass(/ap-problem-info/u);
       await expect(problems).toContainText("お知らせ");
@@ -299,7 +306,9 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
         otherApp: { capsuleId: "cap_reader", name: "Reader" },
       })]);
       await page.goto(`/apps/${ID}#links`);
-      await page.getByTestId("app-linked").getByRole("button", { name: /Approve link with Reader/u }).click();
+      const approve = page.getByTestId("app-linked").getByRole("button", { name: /Approve link with Reader/u });
+      await expect(approve).toBeVisible();
+      await approve.press("Enter");
       await expect(page.getByRole("dialog")).toBeVisible();
       await page.evaluate(() => {
         history.pushState(null, "", "/account");
@@ -344,7 +353,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
           window.dispatchEvent(new PopStateEvent("popstate"));
         });
         const account = page.getByRole("heading", { level: 1, name: "Account" });
-        await expect(account).toBeVisible();
+        await expect(account).toBeVisible({ timeout: 20_000 });
         const settled = Promise.race([
           page.waitForRequest((request) => request.isNavigationRequest() &&
             new URL(request.url()).pathname === "/sign-in").then(() => "redirected"),

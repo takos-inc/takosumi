@@ -5,6 +5,7 @@ import {
   ConnectionVaultError,
   CredentialBundle,
   StaticSecretConnectionVault,
+  type StaticSecretConnectionVaultDependencies,
   type RegisterConnectionInput,
 } from "../../../../core/adapters/vault/mod.ts";
 import {
@@ -50,6 +51,7 @@ function seedWorkspace(
 function makeVault(
   overrides: {
     fetch?: typeof fetch;
+    gitHttpsProbe?: NonNullable<StaticSecretConnectionVaultDependencies["gitHttpsProbe"]>;
     allowedProviderConfigUrls?: readonly string[];
     store?: InMemoryOpenTofuControlStore;
   } = {},
@@ -63,6 +65,7 @@ function makeVault(
     now: () => new Date("2026-06-04T00:00:00.000Z"),
     newId: () => `conn_test${(counter += 1).toString().padStart(12, "0")}`,
     fetch: overrides.fetch as never,
+    ...(overrides.gitHttpsProbe ? { gitHttpsProbe: overrides.gitHttpsProbe } : {}),
     ...(overrides.allowedProviderConfigUrls
       ? { allowedProviderConfigUrls: overrides.allowedProviderConfigUrls }
       : {}),
@@ -1505,9 +1508,7 @@ test("mint rejects unavailable pre-run drivers even if a row is manually verifie
 test("test() reaches verified for a git https source connection", async () => {
   // A git source ProviderConnection verifies through a live smart-HTTP probe of
   // the repository URL it is bound to, so the source phase can mint it.
-  const probeFetch = (): Promise<Response> =>
-    Promise.resolve(new Response("001e# service=git-upload-pack\n"));
-  const { store, vault } = makeVault({ fetch: probeFetch as never });
+  const { store, vault } = makeVault({ gitHttpsProbe: async () => 200 });
   const connection = await vault.register({
     workspaceId: "space_1",
     provider: "source_git_https_token",

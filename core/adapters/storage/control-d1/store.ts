@@ -11,6 +11,11 @@ import {
 } from "../../../domains/connections/store.ts";
 import type { StoredSecretBlob } from "../../../shared/sealed-material.ts";
 import {
+  MODULE_SECRET_KIND,
+  moduleSecretGenerationPrefix,
+  moduleSecretOwnerRef,
+} from "../../../domains/deploy-control/module_secret_material.ts";
+import {
   assertRunQuotaCountsWithinLimit,
   hasRunCountQuota,
   PLATFORM_FAULT_RUN_ERROR_CODES,
@@ -390,6 +395,11 @@ import {
   installConfigManagementAuthority,
   installConfigRequiresManagementAuthority,
   publicStoredInstallConfig,
+  initialAuthorityModuleSecretValid,
+  initialAuthorityModuleSecretReplayMatches,
+  installConfigSecretProfileUnchanged,
+  authorizedModuleSecretSuccessor,
+  moduleSecretRebindValid,
   preserveStoredInstallConfigManagementAuthority,
   storeInstallConfig,
   sourceSyncRunImmutableIdentityMatches,
@@ -2951,7 +2961,6 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         // and hooks, including a warmed bootstrap handle. Historical ordinary
         // runtime and Backup floors do not call this source-only verifier.
         await verifyD1PredeployedSchemaEvidence(db, 75);
-        await assertWorkspaceFinancialD1Triggers(db);
         const result=await db.prepare(statement).bind(...parameters).all<Record<string,unknown>>();
         return result.results??[];
       },
@@ -2971,7 +2980,6 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       query:async(statement,parameters=[])=>{
         await (this.#requestMaintenanceScope?.ensure(db) ?? assertControlD1MaintenanceInactive(db));
         await verifyD1PredeployedSchemaEvidence(db, 75);
-        await assertWorkspaceFinancialD1Triggers(db);
         if(!statement.trimStart().startsWith("select "))throw new Error("Financial original read requires SELECT");
         const result=await db.prepare(statement).bind(...parameters).all<Record<string,unknown>>();
         if(result.success!==true||!Array.isArray(result.results))throw new Error("Financial original read result unavailable");
@@ -4484,6 +4492,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   async beginCompatibilityCheckRun(
     inputRun: Run,
     inputExpectedWorkspaceManagementAuthority: WorkspaceManagementAuthority,
+    leaseToken?: string,
   ): Promise<BeginCompatibilityCheckRunResult> {
     const {
       run,
@@ -4496,6 +4505,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     assertCompatibilityCheckRunAdmissionInput(
       run,
       expectedWorkspaceManagementAuthority,
+      leaseToken,
+      true,
     );
     assertD1AtomicCommitBatch(this.db, "beginCompatibilityCheckRun");
     await this.#ensureSchema();
@@ -4527,6 +4538,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       const current = d1CompatibilityRunFromAdmissionRow(existingRow);
       if (
         current === undefined ||
+        existingRow.leaseToken !== (leaseToken ?? null) ||
         !compatibilityCheckRunAdmissionMatches(
           current,
           run,
@@ -4542,6 +4554,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
             current as Run,
             existingRow.runJson,
             expectedWorkspaceManagementAuthority,
+            leaseToken,
           ),
         ]);
       } catch (error) {
@@ -4574,7 +4587,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         environment: run.environment ?? null,
         type: RUN_KIND_COMPATIBILITY_CHECK,
         status: run.status,
-        leaseToken: null,
+        leaseToken: leaseToken ?? null,
         heartbeatAt: run.heartbeatAt ?? null,
         runJson: storeRunManagementAuthority(
           run,
@@ -4604,6 +4617,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     if (
       currentRow === undefined ||
       current === undefined ||
+      currentRow.leaseToken !== (leaseToken ?? null) ||
       !compatibilityCheckRunAdmissionMatches(
         current,
         run,
@@ -4619,6 +4633,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           current as Run,
           currentRow.runJson,
           expectedWorkspaceManagementAuthority,
+          leaseToken,
         ),
       ]);
     } catch (error) {
@@ -4670,6 +4685,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       return { status: "conflict" };
     }
     if (runRow === undefined || current === undefined) {
+      return { status: "conflict" };
+    }
+    if (runRow.status === "running" && runRow.leaseToken !== (input.leaseToken ?? null)) {
       return { status: "conflict" };
     }
 
@@ -4800,6 +4818,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
             input.expectedRunningRun,
             runRow.runJson,
             authority,
+            input.leaseToken,
           ),
         ),
       // D1 has no per-statement row count. This final guard detects an update
@@ -6167,6 +6186,30 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     );
   }
 
+  async getWorkspaceForAccount(
+    workspaceId: string,
+    accountId: string,
+  ): Promise<Workspace | undefined> {
+    if (this.#schemaMode !== "predeployed") {
+      const workspace = await this.getWorkspace(workspaceId);
+      if (!workspace) return undefined;
+      if (workspace.id !== workspaceId) throw new Error("Workspace record identity is invalid");
+      if (workspace.ownerUserId === accountId) return workspace;
+      const member = await this.getWorkspaceMember(workspaceId, accountId);
+      return member?.status === "active" ? workspace : undefined;
+    }
+    // The existing read includes the maintenance fence, Workspace and exact
+    // member evidence in one D1 statement, even on a cold binding.
+    const row = await this.#readPredeployedWorkspace(workspaceId, accountId);
+    if (row.workspace_record === null) return undefined;
+    const workspace = parseD1WorkspaceRecord(row.workspace_record);
+    if (workspace.id !== workspaceId) throw new Error("Workspace record identity is invalid");
+    if (workspace.ownerUserId === accountId) return workspace;
+    if (row.member_record === null) return undefined;
+    const member = this.#predeployedWorkspaceMember(row.member_record, workspaceId, accountId);
+    return member.status === "active" ? workspace : undefined;
+  }
+
   async readWorkspaceMembership(
     workspaceId: string,
     accountId: string,
@@ -6180,8 +6223,17 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const row = await this.#readPredeployedWorkspace(workspaceId, accountId);
     if (row.workspace_record === null || row.member_record === null) return undefined;
     const workspace = parseD1WorkspaceRecord(row.workspace_record);
-    const evidence = parseD1JsonObject(row.member_record, "member record");
-    const member = workspaceMemberFromRow({
+    const member = this.#predeployedWorkspaceMember(row.member_record, workspaceId, accountId);
+    return { workspace, member };
+  }
+
+  #predeployedWorkspaceMember(
+    value: unknown,
+    workspaceId: string,
+    accountId: string,
+  ): WorkspaceMember {
+    const evidence = parseD1JsonObject(value, "member record");
+    return workspaceMemberFromRow({
       id: evidence.id,
       workspaceId: evidence.workspaceId,
       accountId: evidence.accountId,
@@ -6190,7 +6242,6 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       createdAt: evidence.createdAt,
       updatedAt: evidence.updatedAt,
     }, { workspaceId, accountId });
-    return { workspace, member };
   }
 
   async #readPredeployedWorkspace(id: string, accountId?: string): Promise<D1PredeployedWorkspaceRow> {
@@ -7174,6 +7225,10 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
 
   async putInstallConfig(config: InstallConfig): Promise<InstallConfig> {
     const publicConfig = publicStoredInstallConfig(config);
+    if (Object.hasOwn(publicConfig, "moduleSecretGeneration") &&
+        !Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      throw new TypeError("InstallConfig module secret generation requires a sealed profile");
+    }
     await this.#ensureSchema();
     const values = {
       id: publicConfig.id,
@@ -7182,6 +7237,29 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       createdAt: publicConfig.createdAt,
       updatedAt: publicConfig.updatedAt,
     };
+    if (Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      if (!installConfigSecretProfileUnchanged(await this.getInstallConfig(publicConfig.id), publicConfig)) {
+        throw new TypeError("InstallConfig sealed module profile requires initial authority");
+      }
+      // UPDATE only: a concurrent deletion cannot manufacture a new sealed
+      // config through this generic writer without the atomic blob commit.
+      const updated = await this.#orm.update(schema.installConfigs).set({
+        recordJson: d1InstallConfigJsonPreservingAuthority(publicConfig),
+        createdAt: publicConfig.createdAt,
+        updatedAt: publicConfig.updatedAt,
+      }).where(and(
+        eq(schema.installConfigs.id, publicConfig.id),
+        publicConfig.workspaceId === undefined
+          ? isNull(schema.installConfigs.workspaceId)
+          : eq(schema.installConfigs.workspaceId, publicConfig.workspaceId),
+        sql`json_extract(${schema.installConfigs.recordJson}, '$.moduleSecretNames') = json_extract(${JSON.stringify(publicConfig)}, '$.moduleSecretNames')`,
+        sql`json_extract(${schema.installConfigs.recordJson}, '$.moduleSecretGeneration') IS json_extract(${JSON.stringify(publicConfig)}, '$.moduleSecretGeneration')`,
+      )).run();
+      if (changes(updated as D1Result) !== 1) {
+        throw new TypeError("InstallConfig sealed module profile changed before update");
+      }
+      return publicConfig;
+    }
     // A generic full-record writer may update ordinary configs, but it can
     // never mint, erase, replace, or re-own the store-private authority tuple
     // on an existing successor. The preservation expression reads the
@@ -7195,16 +7273,20 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           ...values,
           recordJson: d1InstallConfigJsonPreservingAuthority(publicConfig),
         },
-        setWhere: or(
-          sql`json_type(${schema.installConfigs.recordJson}, '$.workspaceManagementAuthority') IS NULL`,
-          and(
-            publicConfig.workspaceId === undefined
-              ? isNull(schema.installConfigs.workspaceId)
-              : eq(schema.installConfigs.workspaceId, publicConfig.workspaceId),
-            sql`json_extract(${schema.installConfigs.recordJson}, '$.id') = ${publicConfig.id}`,
-            publicConfig.workspaceId === undefined
-              ? sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') IS NULL`
-              : sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') = ${publicConfig.workspaceId}`,
+        setWhere: and(
+          sql`json_type(${schema.installConfigs.recordJson}, '$.moduleSecretNames') IS NULL`,
+          sql`json_type(${schema.installConfigs.recordJson}, '$.moduleSecretGeneration') IS NULL`,
+          or(
+            sql`json_type(${schema.installConfigs.recordJson}, '$.workspaceManagementAuthority') IS NULL`,
+            and(
+              publicConfig.workspaceId === undefined
+                ? isNull(schema.installConfigs.workspaceId)
+                : eq(schema.installConfigs.workspaceId, publicConfig.workspaceId),
+              sql`json_extract(${schema.installConfigs.recordJson}, '$.id') = ${publicConfig.id}`,
+              publicConfig.workspaceId === undefined
+                ? sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') IS NULL`
+                : sql`json_extract(${schema.installConfigs.recordJson}, '$.workspaceId') = ${publicConfig.workspaceId}`,
+            ),
           ),
         ),
       })
@@ -7240,6 +7322,10 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
   ): Promise<boolean> {
     const publicConfig = publicStoredInstallConfig(config);
+    if (Object.hasOwn(publicConfig, "moduleSecretGeneration") &&
+        !Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      throw new TypeError("InstallConfig module secret generation requires a sealed profile");
+    }
     if (expectedWorkspaceManagementAuthority !== undefined) {
       if (publicConfig.workspaceId === undefined) {
         // A shared Workspace-neutral template has no management authority to
@@ -7270,6 +7356,11 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // Existing IDs are observation-only, including old rows lacking the
     // private tuple. Never backfill one from a later/current authority.
     if (existing !== undefined) return false;
+    if (Object.hasOwn(publicConfig, "moduleSecretNames")) {
+      if (!await authorizedModuleSecretSuccessor(this, publicConfig)) {
+        throw new TypeError("InstallConfig sealed module profile requires a current Capsule successor");
+      }
+    }
 
     // storeInstallConfig strips caller-supplied private keys and requires the
     // original captured authority for a sealed successor. Plain configs retain
@@ -7349,7 +7440,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     if (
       publicReplacement.id !== publicExpected.id ||
       publicExpected.workspaceId !== undefined ||
-      publicReplacement.workspaceId !== undefined
+      publicReplacement.workspaceId !== undefined ||
+      Object.hasOwn(publicExpected, "moduleSecretNames") ||
+      Object.hasOwn(publicReplacement, "moduleSecretNames")
     ) {
       return false;
     }
@@ -7537,6 +7630,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const capsule = capsuleWithoutPhysicalOwnership(normalizeCapsuleRecord(input.capsule));
     const ownership = input.initialOwnership;
     if (ownership && ownership.capsuleId !== capsule.id) return { status: "conflict" };
+    if (!initialAuthorityModuleSecretValid(input)) return { status: "conflict" };
     if (input.expectedWorkspaceManagementAuthority !== undefined) {
       assertWorkspaceManagementAuthorityInput(
         input.expectedWorkspaceManagementAuthority,
@@ -7568,7 +7662,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const classifyExisting = async (): Promise<
       CapsuleInitialAuthorityResult | undefined
     > => {
-      const [existingConfig, existingCapsuleRow, existingBindings] =
+      const [existingConfig, existingCapsuleRow, existingBindings, existingSecretBlob, secretBlobIdRow] =
         await Promise.all([
         this.getInstallConfig(input.installConfig.id),
         this.#orm
@@ -7596,7 +7690,18 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
             ),
           },
         ),
+        this.getSecretBlob(moduleSecretOwnerRef(capsule.id)),
+        input.moduleSecretBlob
+          ? this.#orm.select({ connectionId: schema.secretBlobs.connectionId })
+            .from(schema.secretBlobs)
+            .where(eq(schema.secretBlobs.id, input.moduleSecretBlob.id))
+            .limit(1).get()
+          : Promise.resolve(undefined),
       ]);
+      if (secretBlobIdRow &&
+          secretBlobIdRow.connectionId !== input.moduleSecretBlob?.connectionId) {
+        return { status: "conflict" };
+      }
       const existingBinding = existingBindings.find(
         (candidate) => candidate.id === binding.id,
       );
@@ -7609,7 +7714,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         !existingConfig &&
         !existingCapsuleRow &&
         !existingBinding &&
-        !existingBindingSlot
+        !existingBindingSlot &&
+        !existingSecretBlob
       ) {
         return undefined;
       }
@@ -7634,7 +7740,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       return existingCapsuleRow.epoch === 1 &&
           configDigest === expectedConfig &&
           capsuleDigest === expectedCapsule &&
-          bindingDigest === expectedBinding
+          bindingDigest === expectedBinding &&
+          initialAuthorityModuleSecretReplayMatches(input.moduleSecretBlob, existingSecretBlob)
         ? { status: "replayed", capsule: existingCapsule }
         : { status: "conflict" };
     };
@@ -7760,6 +7867,20 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           createdAt: binding.createdAt,
           updatedAt: binding.updatedAt,
         }),
+        ...(input.moduleSecretBlob ? [this.#orm.insert(schema.secretBlobs).values({
+          id: input.moduleSecretBlob.id,
+          connectionId: input.moduleSecretBlob.connectionId,
+          workspaceId: input.moduleSecretBlob.workspaceId ?? null,
+          kind: input.moduleSecretBlob.kind,
+          ciphertext: input.moduleSecretBlob.ciphertext,
+          encryptedDek: input.moduleSecretBlob.encryptedDek,
+          nonce: input.moduleSecretBlob.nonce,
+          aad: input.moduleSecretBlob.aad,
+          keyVersion: input.moduleSecretBlob.keyVersion,
+          createdAt: input.moduleSecretBlob.createdAt,
+          rotatedAt: input.moduleSecretBlob.rotatedAt ?? null,
+          blobJson: input.moduleSecretBlob,
+        })] : []),
       ]);
     } catch (error) {
       // D1 has no interactive lock transaction. A concurrent identical batch
@@ -7905,6 +8026,10 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         json: schema.capsules.recordJson,
         epoch: schema.capsules.executionAuthorityEpoch,
         workspaceId: schema.capsules.workspaceId,
+        ownerAccountId: schema.capsules.ownerAccountId,
+        ownershipEpoch: schema.capsules.ownershipEpoch,
+        managementState: schema.capsules.managementState,
+        managementEpoch: schema.capsules.managementEpoch,
       })
       .from(schema.capsules)
       .where(eq(schema.capsules.id, input.capsuleId))
@@ -7965,6 +8090,47 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const targetConfig = targetStoredConfig
       ? publicStoredInstallConfig(targetStoredConfig)
       : undefined;
+    const previousSecretConfig = await this.getInstallConfig(input.expected.installConfigId);
+    const secretOwnerBefore = d1ModuleSecretOwner(row);
+    const targetGeneration = targetConfig?.moduleSecretGeneration;
+    const generationConfig = targetGeneration === undefined
+      ? undefined
+      : targetGeneration === targetConfig?.id
+        ? targetConfig
+        : await this.getInstallConfig(targetGeneration);
+    const existingTargetBlob = targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames")
+      ? await this.getSecretBlob(moduleSecretOwnerRef(capsule.id, targetGeneration))
+      : undefined;
+    const secretTransition = await moduleSecretRebindValid(
+      input, capsule, previousSecretConfig, targetConfig,
+      secretOwnerBefore, existingTargetBlob, generationConfig,
+    );
+    if (secretTransition === undefined ||
+        (input.targetInstallConfigId !== capsule.installConfigId &&
+          targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames") &&
+          !await authorizedModuleSecretSuccessor(this, targetConfig))) {
+      return { status: "conflict", capsule };
+    }
+    const secretOwnerAfter = await this.#orm.select({
+      ownerAccountId: schema.capsules.ownerAccountId,
+      ownershipEpoch: schema.capsules.ownershipEpoch,
+      managementState: schema.capsules.managementState,
+      managementEpoch: schema.capsules.managementEpoch,
+    }).from(schema.capsules).where(eq(schema.capsules.id, capsule.id)).get();
+    if (secretOwnerBefore &&
+        (secretOwnerBefore.ownerAccountId !== secretOwnerAfter?.ownerAccountId ||
+          secretOwnerBefore.ownershipEpoch !== secretOwnerAfter?.ownershipEpoch ||
+          secretOwnerBefore.managementState !== secretOwnerAfter?.managementState ||
+          secretOwnerBefore.managementEpoch !== secretOwnerAfter?.managementEpoch)) {
+      return { status: "conflict", capsule };
+    }
+    const approvedSecretOwner = secretTransition === "ordinary" ||
+        secretTransition === "replayed" || !secretOwnerAfter?.ownerAccountId
+      ? undefined
+      : {
+          ownerAccountId: secretOwnerAfter.ownerAccountId,
+          ownershipEpoch: secretOwnerAfter.ownershipEpoch ?? 0,
+        };
     const recoveryProof = input.expected.committedPostApplyRecovery;
     if (
       !targetConfig ||
@@ -7987,10 +8153,11 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       return { status: "conflict", capsule };
     }
     if (capsule.installConfigId === input.targetInstallConfigId) {
-      return bindingReplacement === undefined ||
+      return (input.moduleSecretBlob === undefined || secretTransition === "replayed") &&
+          (bindingReplacement === undefined ||
           (currentBindingSet !== undefined &&
             (await stableJsonDigest(currentBindingSet)) ===
-              bindingReplacement.targetDigest)
+              bindingReplacement.targetDigest))
         ? { status: "replayed", capsule }
         : { status: "conflict", capsule };
     }
@@ -8235,6 +8402,12 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       .where(
         and(
           eq(schema.capsules.id, input.capsuleId),
+          ...(approvedSecretOwner ? [
+            eq(schema.capsules.ownerAccountId, approvedSecretOwner.ownerAccountId),
+            eq(schema.capsules.ownershipEpoch, approvedSecretOwner.ownershipEpoch),
+            eq(schema.capsules.managementState, "active"),
+            eq(schema.capsules.managementEpoch, secretOwnerBefore!.managementEpoch),
+          ] : []),
           // The replacement record is derived from this exact observed JSON.
           // A same-timestamp auto-update / compatibility patch must make this
           // stale whole-record write lose instead of being overwritten.
@@ -8367,6 +8540,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       results = await this.#orm.batch([
         workspaceManagementGuard,
         capsuleRebind,
+        ...(secretTransition === "replacement" && input.moduleSecretBlob
+          ? [d1InsertReboundModuleSecretBlobStmt(this.#orm, input.moduleSecretBlob, exists(reboundCapsuleFence))]
+          : []),
         ...replaceBindingSet,
         retireUnresolvedIntents,
         finalizeCapsuleRebind,
@@ -8390,6 +8566,33 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           );
         }
       }
+      if (input.moduleSecretBlob && targetGeneration !== undefined) {
+        const after = await this.getCapsule(input.capsuleId);
+        const afterBlob = await this.getSecretBlob(
+          moduleSecretOwnerRef(input.capsuleId, targetGeneration),
+        );
+        if (after?.installConfigId === input.targetInstallConfigId && afterBlob) {
+          const afterOwnerRow = await this.#orm.select({
+            ownerAccountId: schema.capsules.ownerAccountId,
+            ownershipEpoch: schema.capsules.ownershipEpoch,
+            managementState: schema.capsules.managementState,
+            managementEpoch: schema.capsules.managementEpoch,
+          }).from(schema.capsules).where(eq(schema.capsules.id, after.id)).get();
+          const afterOwner = afterOwnerRow ? d1ModuleSecretOwner(afterOwnerRow) : undefined;
+          const mode = await moduleSecretRebindValid(
+            input, after, previousSecretConfig, targetConfig, afterOwner, afterBlob,
+            generationConfig,
+          );
+          const afterBinding = bindingReplacement
+            ? await this.getProviderBindingSetByCapsule(after.id, after.environment)
+            : undefined;
+          if (mode === "replayed" && (bindingReplacement === undefined ||
+              (afterBinding && await stableJsonDigest(afterBinding) === bindingReplacement.targetDigest))) {
+            return { status: "replayed", capsule: after };
+          }
+        }
+        if (afterBlob) return { status: "conflict", capsule: after ?? capsule };
+      }
       throw error;
     }
     const result = results[1];
@@ -8399,16 +8602,31 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const current = await this.getCapsule(input.capsuleId);
     if (!current) return { status: "not_found" };
     if (current.installConfigId === input.targetInstallConfigId) {
+      const replayOwnerRow = await this.#orm.select({
+        ownerAccountId: schema.capsules.ownerAccountId,
+        ownershipEpoch: schema.capsules.ownershipEpoch,
+        managementState: schema.capsules.managementState,
+        managementEpoch: schema.capsules.managementEpoch,
+      }).from(schema.capsules).where(eq(schema.capsules.id, current.id)).get();
+      const replayOwner = replayOwnerRow ? d1ModuleSecretOwner(replayOwnerRow) : undefined;
+      const replayBlob = targetConfig && Object.hasOwn(targetConfig, "moduleSecretNames")
+        ? await this.getSecretBlob(moduleSecretOwnerRef(current.id, targetGeneration))
+        : undefined;
+      const replaySecretMode = await moduleSecretRebindValid(
+        input, current, previousSecretConfig, targetConfig, replayOwner, replayBlob,
+        generationConfig,
+      );
       const replayBindingSet = bindingReplacement
         ? await this.getProviderBindingSetByCapsule(
             current.id,
             current.environment,
           )
         : undefined;
-      return bindingReplacement === undefined ||
+      return replaySecretMode === "replayed" &&
+          (bindingReplacement === undefined ||
           (replayBindingSet !== undefined &&
             (await stableJsonDigest(replayBindingSet)) ===
-              bindingReplacement.targetDigest)
+              bindingReplacement.targetDigest))
         ? { status: "replayed", capsule: current }
         : { status: "conflict", capsule: current };
     }
@@ -10284,6 +10502,29 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       schema.secretBlobs,
       eq(schema.secretBlobs.connectionId, connectionId),
     );
+  }
+
+  async deleteModuleSecretGenerations(capsuleId: string): Promise<void> {
+    await this.#ensureSchema();
+    const prefix = moduleSecretGenerationPrefix(capsuleId);
+    // A length-framed prefix is compared literally (not LIKE, where a Capsule
+    // id containing '_' would widen the match). Both physical and JSON
+    // terminal state must agree before any historical generation is retired.
+    await this.#orm.delete(schema.secretBlobs).where(and(
+      sql`substr(${schema.secretBlobs.connectionId}, 1, length(${prefix})) = ${prefix}`,
+      eq(schema.secretBlobs.kind, MODULE_SECRET_KIND),
+      sql`${schema.secretBlobs.id} = 'secret_' || ${schema.secretBlobs.connectionId}`,
+      sql`json_valid(${schema.secretBlobs.blobJson}) = 1`,
+      sql`json_extract(${schema.secretBlobs.blobJson}, '$.connectionId') = ${schema.secretBlobs.connectionId}`,
+      exists(this.#orm.select({ id: schema.capsules.id }).from(schema.capsules).where(and(
+        eq(schema.capsules.id, capsuleId),
+        eq(schema.capsules.workspaceId, schema.secretBlobs.workspaceId),
+        eq(schema.capsules.status, "destroyed"),
+        sql`json_valid(${schema.capsules.recordJson}) = 1`,
+        sql`json_extract(${schema.capsules.recordJson}, '$.id') = ${capsuleId}`,
+        sql`json_extract(${schema.capsules.recordJson}, '$.status') = 'destroyed'`,
+      ))),
+    )).run();
   }
 
   // -- Source (+ snapshots) ---------------------------------------------------
@@ -12955,6 +13196,46 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   }
 }
 
+function d1ModuleSecretOwner(row: {
+  readonly ownerAccountId: string | null;
+  readonly ownershipEpoch: number;
+  readonly managementState: string;
+  readonly managementEpoch: number;
+}): Parameters<typeof moduleSecretRebindValid>[4] {
+  if (row.ownerAccountId === null ||
+      (row.managementState !== "active" && row.managementState !== "draining" &&
+        row.managementState !== "frozen")) return undefined;
+  return {
+    ownerAccountId: row.ownerAccountId,
+    ownershipEpoch: row.ownershipEpoch,
+    managementState: row.managementState,
+    managementEpoch: row.managementEpoch,
+  };
+}
+
+/** A losing pointer CAS selects no row; a colliding secret identity rolls back the whole batch. */
+function d1InsertReboundModuleSecretBlobStmt(
+  orm: DrizzleD1Database<typeof schema>,
+  blob: StoredSecretBlob,
+  reboundCapsuleGuard: SQL,
+) {
+  const candidate = orm.select({
+    id: sql<string>`${blob.id}`.as("id"),
+    connectionId: sql<string>`${blob.connectionId}`.as("connectionId"),
+    workspaceId: sql<string | null>`${blob.workspaceId ?? null}`.as("workspaceId"),
+    kind: sql<string>`${blob.kind}`.as("kind"),
+    ciphertext: sql<string>`${blob.ciphertext}`.as("ciphertext"),
+    encryptedDek: sql<string>`${blob.encryptedDek}`.as("encryptedDek"),
+    nonce: sql<string>`${blob.nonce}`.as("nonce"),
+    aad: sql<string>`${blob.aad}`.as("aad"),
+    keyVersion: sql<number>`${blob.keyVersion}`.as("keyVersion"),
+    createdAt: sql<string>`${blob.createdAt}`.as("createdAt"),
+    rotatedAt: sql<string | null>`${blob.rotatedAt ?? null}`.as("rotatedAt"),
+    blobJson: sql<StoredSecretBlob>`${JSON.stringify(blob)}`.as("blobJson"),
+  }).from(sql`(select 1) as rebound_module_secret`).where(reboundCapsuleGuard);
+  return orm.insert(schema.secretBlobs).select(candidate);
+}
+
 export function createCloudflareD1OpenTofuControlStore(
   db: D1Database,
   options: CloudflareD1OpenTofuControlStoreOptions = {},
@@ -13565,6 +13846,9 @@ function d1CapsuleForceRemovalEligibility(
           workspace.managementEpoch,
           input.expectedWorkspaceManagementAuthority.managementEpoch,
         ),
+        input.expectedAppAuthority === null
+          ? sql`json_extract(${workspace.recordJson}, '$.ownerUserId') = ${input.expectedWorkspaceOwnerId}`
+          : sql`true`,
       ),
     );
   const applyInFlight = orm
@@ -13577,6 +13861,41 @@ function d1CapsuleForceRemovalEligibility(
         inArray(schema.runs.status, ["queued", "running"]),
       ),
     );
+  const retired = input.undispatchedDestroy;
+  const failed = alias(schema.runs, "aborted_destroy_apply");
+  const pendingDestroyPlan = orm
+    .select({ one: sql`1` })
+    .from(schema.runs)
+    .where(and(
+      eq(schema.runs.capsuleId, input.capsuleId),
+      eq(schema.runs.type, "destroy_plan"),
+      or(
+        inArray(schema.runs.status, ["queued", "running"]),
+        and(
+          inArray(schema.runs.status, ["waiting_approval", "succeeded"]),
+          sql`json_valid(${schema.runs.runJson}) = 1`,
+          retired ? sql`(${and(
+            eq(schema.runs.id, retired.planId),
+            eq(schema.runs.status, "succeeded"),
+            sql`json_extract(${schema.runs.runJson}, '$.updatedAt') = ${retired.planUpdatedAt}`,
+            sql`json_extract(${schema.runs.runJson}, '$.planDigest') = ${retired.planDigest}`,
+            exists(orm.select({ one: sql`1` }).from(failed).where(and(
+              eq(failed.id, retired.attemptId), eq(failed.type, "destroy_apply"), eq(failed.status, "failed"),
+              eq(failed.capsuleId, input.capsuleId), eq(failed.workspaceId, expected.workspaceId),
+              sql`json_extract(${failed.runJson}, '$.planRunId') = ${retired.planId}`,
+              sql`json_extract(${failed.runJson}, '$.updatedAt') = ${retired.attemptUpdatedAt}`,
+            ))),
+          )}) IS NOT TRUE` : undefined,
+          sql`json_extract(${schema.runs.runJson}, '$.operation') = 'destroy'`,
+          sql`json_extract(${schema.runs.runJson}, '$.appliedApplyRunId') IS NULL`,
+          sql`json_extract(${schema.runs.runJson}, '$.baseStateGeneration') = ${capsule.currentStateGeneration}`,
+          sql`json_extract(${schema.runs.runJson}, '$.capsuleCurrentStateVersionId') IS ${capsule.currentStateVersionId}`,
+          sql`(json_extract(${schema.runs.runJson}, '$.capsuleExecutionAuthorityEpoch') IS NULL OR json_extract(${schema.runs.runJson}, '$.capsuleExecutionAuthorityEpoch') = ${capsule.executionAuthorityEpoch})`,
+          sql`(json_extract(${schema.runs.runJson}, '$.ownershipEpoch') IS NULL OR json_extract(${schema.runs.runJson}, '$.ownershipEpoch') = ${capsule.ownershipEpoch})`,
+          sql`(json_extract(${schema.runs.runJson}, '$.appManagementEpoch') IS NULL OR json_extract(${schema.runs.runJson}, '$.appManagementEpoch') = ${capsule.managementEpoch})`,
+        ),
+      ),
+    ));
   const invalidBindingSlot = orm
     .select({ one: sql`1` })
     .from(schema.providerBindingSets)
@@ -13605,6 +13924,33 @@ function d1CapsuleForceRemovalEligibility(
         ),
       ),
     );
+  const appAuthority = input.expectedAppAuthority;
+  const appAuthorityWhere = appAuthority === undefined ? sql`true`
+    : appAuthority === null
+      ? and(
+        isNull(capsule.ownerAccountId),
+        sql`json_type(${capsule.recordJson}, '$.ownerAccountId') IS NULL
+          AND json_type(${capsule.recordJson}, '$.ownershipEpoch') IS NULL
+          AND json_type(${capsule.recordJson}, '$.managementState') IS NULL
+          AND json_type(${capsule.recordJson}, '$.managementEpoch') IS NULL`,
+      )
+      : and(
+        eq(capsule.ownerAccountId, appAuthority.ownerAccountId),
+        eq(capsule.ownershipEpoch, appAuthority.ownershipEpoch),
+        eq(capsule.managementState, "active"),
+        appAuthority.requireCurrentMembership ? exists(orm
+          .select({ one: sql`1` }).from(schema.workspaceMembers).where(and(
+            eq(schema.workspaceMembers.workspaceId, capsule.workspaceId),
+            eq(schema.workspaceMembers.accountId, appAuthority.ownerAccountId),
+            eq(schema.workspaceMembers.status, "active"),
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.id') = ${schema.workspaceMembers.id}`,
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.workspaceId') = ${schema.workspaceMembers.workspaceId}`,
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.accountId') = ${schema.workspaceMembers.accountId}`,
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.status') = 'active'`,
+            sql`json_type(${schema.workspaceMembers.recordJson}, '$.roles') = 'array'`,
+            sql`exists (select 1 from json_each(${schema.workspaceMembers.recordJson}, '$.roles') where value in ('owner', 'admin'))`,
+          ))) : sql`true`,
+      );
   return and(
     eq(capsule.id, input.capsuleId),
     eq(capsule.workspaceId, expected.workspaceId),
@@ -13642,8 +13988,16 @@ function d1CapsuleForceRemovalEligibility(
     expected.compatibilityStatus === undefined
       ? sql`json_extract(${capsule.recordJson}, '$.compatibilityStatus') IS NULL`
       : sql`json_extract(${capsule.recordJson}, '$.compatibilityStatus') = ${expected.compatibilityStatus}`,
+    input.expectedReview === undefined ? sql`true` : and(
+      eq(capsule.installConfigId, input.expectedReview.installConfigId),
+      eq(capsule.updatedAt, input.expectedReview.updatedAt),
+      sql`json_extract(${capsule.recordJson}, '$.installConfigId') = ${input.expectedReview.installConfigId}`,
+      sql`json_extract(${capsule.recordJson}, '$.updatedAt') = ${input.expectedReview.updatedAt}`,
+    ),
+    appAuthorityWhere,
     exists(workspaceAuthority),
     notExists(applyInFlight),
+    notExists(pendingDestroyPlan),
     notExists(invalidBindingSlot),
   )!;
 }
@@ -15852,7 +16206,7 @@ function d1CompatibilityRunFromAdmissionRow(
     run.workspaceId !== row.workspaceId ||
     generic?.type !== RUN_KIND_COMPATIBILITY_CHECK ||
     run.status !== row.status ||
-    row.leaseToken !== null ||
+    (row.status !== "running" && row.leaseToken !== null) ||
     !(row.heartbeatAt === undefined ||
       (row.heartbeatAt === null
         ? run.heartbeatAt === undefined || run.heartbeatAt === null
@@ -16057,6 +16411,7 @@ function d1CompatibilityRunAdmissionWhere(
   run: Run,
   rawRunJson: unknown,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
 ): SQL {
   const runJson = schema.runs.runJson;
   const nullableJson = (path: string, value: string | undefined): SQL =>
@@ -16071,7 +16426,7 @@ function d1CompatibilityRunAdmissionWhere(
     d1BackupNullableWhere(schema.runs.sourceId, run.sourceId),
     d1BackupNullableWhere(schema.runs.capsuleId, run.capsuleId),
     d1BackupNullableWhere(schema.runs.environment, run.environment),
-    isNull(schema.runs.leaseToken),
+    leaseToken === undefined ? isNull(schema.runs.leaseToken) : eq(schema.runs.leaseToken, leaseToken),
     eq(schema.runs.createdAt, String(run.createdAt)),
     rawRunJson === undefined
       ? undefined
@@ -16097,11 +16452,12 @@ function d1CompatibilityExistingGuardStmt(
   run: Run,
   rawRunJson: unknown,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
 ) {
   const exact = orm
     .select({ one: sql`1` })
     .from(schema.runs)
-    .where(d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority));
+    .where(d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority, leaseToken));
   return orm.insert(schema.runs).select(
     orm
       .select(d1InvalidWorkspaceManagementGuardRow(run.id))
@@ -16179,9 +16535,10 @@ function d1CompatibilityRunSettlementWhere(
   run: Run,
   rawRunJson: unknown,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
 ): SQL {
   return and(
-    d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority),
+    d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority, leaseToken),
     run.heartbeatAt === undefined
       ? isNull(schema.runs.heartbeatAt)
       : eq(schema.runs.heartbeatAt, run.heartbeatAt),
@@ -16204,7 +16561,8 @@ function d1CompatibilitySettlementGuardStmt(
     .select({ one: sql`1` })
     .from(schema.runs)
     .where(
-      d1CompatibilityRunSettlementWhere(run, runRow.runJson, authority),
+      d1CompatibilityRunSettlementWhere(run, runRow.runJson, authority,
+        mode === "commit" ? input.leaseToken : undefined),
     );
   const reportMatch = mode === "commit"
     ? orm
@@ -18495,12 +18853,23 @@ const D1_WORKSPACE_FINANCIAL_SOURCE_STATEMENTS = [
   "create trigger if not exists workspace_financial_sources_update_guard before update on workspace_financial_sources begin\n select case when NEW.workspace_id is not OLD.workspace_id or NEW.source_ref is not OLD.source_ref or NEW.incarnation is not OLD.incarnation\n or NEW.registration_json is not OLD.registration_json or NEW.enrollment_json is not OLD.enrollment_json or NEW.identity_json is not OLD.identity_json or NEW.enrolled_at is not OLD.enrolled_at or OLD.closed=1 and NEW.closed<>1\n then raise(abort,'Immutable financial source identity') end;\n select case when NEW.permission_sequence<>OLD.permission_sequence and (NEW.permission_sequence<>OLD.permission_sequence+1 or NEW.materialized_sequence<>OLD.materialized_sequence or NEW.materialized_digest<>OLD.materialized_digest\n or not exists(select 1 from workspace_financial_events e where e.event_ref=NEW.last_event_ref and e.workspace_id=OLD.workspace_id and e.sequence=NEW.permission_sequence and e.source_ref=OLD.source_ref and e.incarnation=OLD.incarnation and e.previous_event_ref is OLD.last_event_ref and e.closed=NEW.closed))\n then raise(abort,'Noncontiguous financial source event') end;\n select case when NEW.permission_sequence=OLD.permission_sequence and (NEW.last_event_ref is not OLD.last_event_ref or NEW.closed<>OLD.closed or NEW.management_state<>OLD.management_state)\n then raise(abort,'Financial source mutation needs raw event') end;\n select case when NEW.materialized_sequence<>OLD.materialized_sequence and (NEW.materialized_sequence<>OLD.materialized_sequence+1 or NEW.permission_sequence<>OLD.permission_sequence\n or not exists(select 1 from workspace_financial_materializations m join workspace_financial_events e on e.event_ref=m.event_ref where e.workspace_id=OLD.workspace_id and m.sequence=NEW.materialized_sequence and m.digest=NEW.materialized_digest and m.previous_digest=OLD.materialized_digest))\n then raise(abort,'Noncontiguous financial materialization') end;\n select case when NEW.materialized_sequence=OLD.materialized_sequence and NEW.materialized_digest<>OLD.materialized_digest then raise(abort,'Financial digest rewrite refused') end;\n end"
 ] as const;
 
-async function assertWorkspaceFinancialD1Triggers(db:D1Database):Promise<void>{
-  const expected=D1_WORKSPACE_FINANCIAL_SOURCE_STATEMENTS.filter(statement=>statement.startsWith("create trigger "));
-  const names=expected.map(statement=>/^create trigger (?:if not exists )?(\w+)/u.exec(statement)![1]!);
-  const result=await db.prepare(`select name,sql from sqlite_master where type='trigger' and name in (${names.map(()=>"?").join(",")})`).bind(...names).all<{readonly name:string;readonly sql:string}>();
-  if(result.results?.length!==expected.length||expected.some((statement,index)=>normalizedD1IndexSql((result.results!.find(row=>row.name===names[index])?.sql??"").replace(/create trigger if not exists /iu,"create trigger "))!==normalizedD1IndexSql(statement.replace("create trigger if not exists ","create trigger "))))
-    throw new Error("D1 Workspace financial source trigger qualification failed");
+const D1_FINANCIAL_TRIGGERS = D1_WORKSPACE_FINANCIAL_SOURCE_STATEMENTS
+  .filter((statement) => statement.startsWith("create trigger "))
+  .map((statement) => ({
+    name: /^create trigger (?:if not exists )?(\w+)/u.exec(statement)![1]!,
+    sql: statement.replace("create trigger if not exists ", "create trigger "),
+  }));
+
+function assertWorkspaceFinancialD1Triggers(
+  rows: readonly { readonly name: string; readonly sql: string }[],
+): void {
+  if (rows.length !== D1_FINANCIAL_TRIGGERS.length ||
+    D1_FINANCIAL_TRIGGERS.some((expected) => {
+      const actual = rows.find((row) => row.name === expected.name)?.sql;
+      return typeof actual !== "string" || normalizedD1IndexSql(
+        actual.replace(/create trigger if not exists /iu, "create trigger "),
+      ) !== normalizedD1IndexSql(expected.sql);
+    })) throw new Error("D1 Workspace financial source trigger qualification failed");
 }
 
 const D1_OPEN_TOFU_SCHEMA_MIGRATIONS = [
@@ -20773,7 +21142,77 @@ ${D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS.join("\n---\n")}`,
     async atomicStatements() { return D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS; },
     async apply(db) { await runD1AtomicSql(db, D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS); },
   },
+  {
+    version: 83,
+    name: "d1_customer_runner_registrations",
+    checksumSource: () => `Additive customer Runner enrollments and exact Run approvals. Registration does not approve execution or spending.\n${D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS.join("\n---\n")}`,
+    async atomicStatements() { return D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS; },
+    async apply(db) { await runD1AtomicSql(db, D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS); },
+  },
+  {
+    version: 84,
+    name: "d1_customer_runner_registration_scope",
+    checksumSource: () => `Additive explicit account registration scope. Existing enrollments stay Workspace-scoped.\n${D1_CUSTOMER_RUNNER_REGISTRATION_SCOPE_STATEMENTS.join("\n---\n")}`,
+    async atomicStatements(db) { return await d1CustomerRunnerScopeStatements(db); },
+    async apply(db) { await runD1AtomicSql(db, await d1CustomerRunnerScopeStatements(db)); },
+  },
+  {
+    version: 85,
+    name: "d1_app_owner_inventory_index",
+    checksumSource: () => `Additive nonunique owner-and-cursor index for account app inventory. NULL owners retain the legacy Workspace authority path; no row or authority change.\n${D1_APP_OWNER_INVENTORY_INDEX_STATEMENT}`,
+    async atomicStatements() { return [D1_APP_OWNER_INVENTORY_INDEX_STATEMENT]; },
+    async apply(db) { await runD1AtomicSql(db, [D1_APP_OWNER_INVENTORY_INDEX_STATEMENT]); },
+  },
 ] as const satisfies readonly D1OpenTofuSchemaMigration[];
+
+const D1_APP_OWNER_INVENTORY_INDEX_STATEMENT =
+  `create index if not exists capsules_owner_inventory_idx on capsules (owner_account_id, id)`;
+
+const D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS = [
+  `create table if not exists customer_runner_registrations (
+    id text not null primary key,
+    profile_id text not null,
+    owner_account_id text not null,
+    workspace_id text not null,
+    connection_id text not null,
+    connection_revision text not null,
+    host_option_id text not null,
+    executor_id text not null,
+    image_digest text not null,
+    revision integer not null,
+    status text not null check (status in ('active','retired')),
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create unique index if not exists customer_runner_registrations_active_profile
+    on customer_runner_registrations (profile_id) where status='active'`,
+  `create unique index if not exists customer_runner_registrations_active_option
+    on customer_runner_registrations (owner_account_id, workspace_id, host_option_id) where status='active'`,
+  `create index if not exists customer_runner_registrations_owner
+    on customer_runner_registrations (owner_account_id, workspace_id, status)`,
+  `create table if not exists customer_runner_task_approvals (
+    invocation_digest text not null primary key,
+    run_id text not null unique,
+    lease_digest text not null,
+    profile_id text not null,
+    registration_id text not null,
+    consent_digest text not null,
+    invocation_json text not null,
+    approval_id text not null unique,
+    expires_at integer not null,
+    created_at integer not null
+  )`,
+] as const;
+
+const D1_CUSTOMER_RUNNER_REGISTRATION_SCOPE_STATEMENTS = [
+  "alter table customer_runner_registrations add column scope_kind text not null default 'workspace' check (scope_kind in ('workspace','account'))",
+] as const;
+async function d1CustomerRunnerScopeStatements(db: D1Database): Promise<readonly string[]> {
+  return await d1EnsureColumnStatements(db, "customer_runner_registrations", "scope_kind",
+    "text not null default 'workspace' check (scope_kind in ('workspace','account'))");
+}
+const D1_CUSTOMER_RUNNER_REGISTRATION_SCOPED_TABLE = D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS[0]
+  .replace(/\n  \)$/u, ", scope_kind text not null default 'workspace' check (scope_kind in ('workspace','account'))\n  )");
 
 const D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS = [
   `create table if not exists connection_runner_launches (
@@ -21753,25 +22192,59 @@ const D1_BACKUP_OWNER_INDEX_PROJECTION = `(select json_group_array(${d1RuntimeIn
 )})
   from pragma_index_list('backups') indexes where indexes.name in ('backups_created_by_run_id_idx', 'backups_legacy_created_by_run_text_idx'))`;
 
-// Cold readiness reads the index catalog once per statement. A correlated
-// sqlite_master lookup for each index would repeatedly scan the same catalog.
-// Warm Workspace reads still skip this projection entirely.
-const D1_RUNTIME_INDEX_PROJECTION = d1RuntimeIndexProjection("definition.sql");
-const D1_RUNTIME_STRUCTURE_PROJECTION = `(
-  with index_definitions as materialized (select name, sql from sqlite_master where type = 'index')
-  select json_group_array(json_object('name', master.name, 'sql', master.sql,
-    'columns', (select json_group_array(json_object('name', name, 'type', type, 'notnull', "notnull", 'pk', pk, 'defaultValue', dflt_value)) from pragma_table_xinfo(master.name)),
-    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes
-      left join index_definitions definition on definition.name = indexes.name),
-    'foreignKeys', (select count(*) from pragma_foreign_key_list(master.name))))
-  from sqlite_master master where master.type = 'table' and master.name in (
+// One sqlite_master scan per cold proof. Restrict the materialized catalog
+// to the tables already checked here and their indexes. Explicit financial
+// checks also verify their trigger definitions in this same snapshot.
+function d1RuntimeCatalog(financial: boolean): string {
+  const triggers = financial
+    ? `or (type = 'trigger' and name in (${D1_FINANCIAL_TRIGGERS.map(() => "?").join(",")}))`
+    : "";
+  return `with runtime_catalog as materialized (
+    select type, name, sql from sqlite_master
+    where (type in ('table', 'index') and tbl_name in (
     'workspaces', 'workspace_members', 'interface_bindings', 'interface_links', 'scheduled_sweep_cursors',
     'capsules', 'capsule_members', 'capsule_ownership_transfers', 'app_credential_mint_leases', 'connections', 'usage_events', 'credential_mint_events', 'account_billing_bindings',
     'workspace_billing_intents', 'workspace_billing_bindings',
     'identity_reconciliation_operations', 'identity_reconciliation_events', 'backups',
     'workspace_financial_sources','workspace_financial_events','workspace_financial_materializations','workspace_financial_receipts',
-    'install_runner_preferences', 'runner_request_observations', 'connection_runner_launches')
+    'install_runner_preferences', 'runner_request_observations', 'connection_runner_launches',
+    'customer_runner_registrations', 'customer_runner_task_approvals'))
+    ${triggers}
+  )`;
+}
+
+const D1_RUNTIME_INDEX_PROJECTION = d1RuntimeIndexProjection("definition.sql");
+const D1_RUNTIME_STRUCTURE_SELECT = `
+  select json_group_array(json_object('name', master.name, 'sql', master.sql,
+    'columns', (select json_group_array(json_object('name', name, 'type', type, 'notnull', "notnull", 'pk', pk, 'defaultValue', dflt_value)) from pragma_table_xinfo(master.name)),
+    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes
+      left join runtime_catalog definition on definition.type = 'index' and definition.name = indexes.name),
+    'foreignKeys', (select count(*) from pragma_foreign_key_list(master.name))))
+  from runtime_catalog master where master.type = 'table'`;
+const D1_RUNTIME_STRUCTURE_PROJECTION = `(
+  ${d1RuntimeCatalog(false)}
+  ${D1_RUNTIME_STRUCTURE_SELECT}
 )`;
+
+function d1SchemaEvidenceSql(financial: boolean): string {
+  const triggers = financial
+    ? `(select json_group_array(json_object('name', name, 'sql', sql))
+         from runtime_catalog where type = 'trigger')`
+    : "NULL";
+  // Read one additional row so any unsupported schema tail still fails.
+  return `select * from (
+    ${d1RuntimeCatalog(financial)}
+    select (select json_group_array(json_object(
+        'name', name, 'type', type, 'notnull', "notnull", 'pk', pk
+      )) from pragma_table_xinfo('schema_migrations')) as columns_json,
+      (select json_group_array(json_object(
+        'version', version, 'name', name, 'checksum', checksum, 'applied_at', applied_at
+      )) from (select version, name, checksum, applied_at from schema_migrations
+               order by version limit ${D1_OPEN_TOFU_SCHEMA_MIGRATIONS.length + 1})) as migrations_json,
+      (${D1_RUNTIME_STRUCTURE_SELECT}) as structures_json,
+      ${triggers} as triggers_json
+  )`;
+}
 
 type D1RuntimeIndex = {
   readonly name: string;
@@ -21953,6 +22426,15 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
       }
     }
   }
+  if (head >= 85) {
+    const indexes = tables.get("capsules")?.indexes.filter((index) => index.name === "capsules_owner_inventory_idx") ?? [];
+    const index = indexes[0];
+    if (indexes.length !== 1 || !index || index.unique !== 0 || index.partial !== 0 ||
+      stableStringify(index.columns) !== stableStringify(["owner_account_id", "id"]) ||
+      normalizedD1IndexSql(index.sql) !== normalizedD1IndexSql(D1_APP_OWNER_INVENTORY_INDEX_STATEMENT)) {
+      throw new Error("D1 OpenTofu predeployed schema verification failed");
+    }
+  }
   check("scheduled_sweep_cursors", [["lane", "text", 0, 1], ["generation", "integer", 1], ["cursor_created_at", "text", 0], ["cursor_id", "text", 0], ["upper_created_at", "text", 0], ["upper_id", "text", 0]]);
   if (head >= 72) {
     check("workspace_billing_intents", [["workspace_id", "text", 0, 1], ["intent_id", "text", 1], ["billing_authority", "text", 1], ["workspace_ref", "text", 1], ["record_json", "text", 1], ["created_at", "text", 1]],
@@ -22014,6 +22496,57 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
       }
     }
   }
+  if (head >= 83) {
+    check("customer_runner_registrations", [
+      ["id", "text", 1, 1], ["profile_id", "text", 1], ["owner_account_id", "text", 1],
+      ["workspace_id", "text", 1], ["connection_id", "text", 1],
+      ["connection_revision", "text", 1], ["host_option_id", "text", 1],
+      ["executor_id", "text", 1], ["image_digest", "text", 1],
+      ["revision", "integer", 1], ["status", "text", 1],
+      ["created_at", "text", 1], ["updated_at", "text", 1],
+      ...(head >= 84 ? [["scope_kind", "text", 1]] as const : []),
+    ]);
+    check("customer_runner_task_approvals", [
+      ["invocation_digest", "text", 1, 1], ["run_id", "text", 1],
+      ["lease_digest", "text", 1], ["profile_id", "text", 1],
+      ["registration_id", "text", 1], ["consent_digest", "text", 1],
+      ["invocation_json", "text", 1], ["approval_id", "text", 1],
+      ["expires_at", "integer", 1], ["created_at", "integer", 1],
+    ]);
+    const table = tables.get("customer_runner_registrations")!;
+    const normalize = (sql: string | null) => normalizedD1IndexSql(sql)
+      ?.replace(/^create table if not exists /u, "create table ")
+      .replace(/ *([(),]) */gu, "$1");
+    if (table.foreignKeys !== 0 || table.indexes.length !== 4 ||
+      normalize(table.sql) !== normalize(head >= 84
+        ? D1_CUSTOMER_RUNNER_REGISTRATION_SCOPED_TABLE : D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS[0])) {
+      throw new Error("D1 OpenTofu predeployed schema verification failed");
+    }
+    for (const [position, name, columns, unique, partial] of [
+      [1, "customer_runner_registrations_active_profile", ["profile_id"], 1, 1],
+      [2, "customer_runner_registrations_active_option", ["owner_account_id", "workspace_id", "host_option_id"], 1, 1],
+      [3, "customer_runner_registrations_owner", ["owner_account_id", "workspace_id", "status"], 0, 0],
+    ] as const) {
+      const matches = table.indexes.filter(index => index.name === name);
+      const index = matches[0];
+      if (matches.length !== 1 || !index || index.unique !== unique || index.partial !== partial ||
+        stableStringify(index.columns) !== stableStringify(columns) ||
+        normalizedD1IndexSql(index.sql) !== normalizedD1IndexSql(D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS[position])) {
+        throw new Error("D1 OpenTofu predeployed schema verification failed");
+      }
+    }
+    const approvals = tables.get("customer_runner_task_approvals")!;
+    if (approvals.foreignKeys !== 0 || approvals.indexes.length !== 3 ||
+      normalize(approvals.sql) !== normalize(D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS[4])) {
+      throw new Error("D1 OpenTofu predeployed schema verification failed");
+    }
+    for (const column of ["invocation_digest", "run_id", "approval_id"]) {
+      if (!approvals.indexes.some(index => index.unique === 1 && index.partial === 0 &&
+        stableStringify(index.columns) === stableStringify([column]))) {
+        throw new Error("D1 OpenTofu predeployed schema verification failed");
+      }
+    }
+  }
   if (head >= 81) {
     check("runner_request_observations", [
       ["run_id", "text", 1, 1], ["plan_id", "text", 1], ["workspace_id", "text", 1], ["capsule_id", "text", 1],
@@ -22035,52 +22568,52 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
  * Strict read-only readiness check for hosts that predeploy the OSS control
  * schema. Unlike {@link ensureD1OpenTofuLedgerSchema}, this function never
  * executes DDL or data migration. During the additive TASK-0118 rollout it
- * accepts complete v75 through v82 catalogs with exact names/checksums and
+ * accepts complete v75 through v85 catalogs with exact names/checksums and
  * physical shape.
  */
 export async function verifyD1OpenTofuLedgerSchemaPredeployed(
   db: D1Database,
 ): Promise<void> {
   await verifyD1PredeployedSchemaEvidence(db, 75);
-  await assertWorkspaceFinancialD1Triggers(db);
+  // The explicit complete proof also satisfies this binding's immutable
+  // readiness. Request-local maintenance and schema-head checks remain live.
+  verifiedPredeployedD1Bindings.add(db);
 }
 
 /** Runtime floors never weaken complete catalog and physical qualification. */
-async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82): Promise<void> {
-  let columns: readonly D1TableInfoRow[];
-  let rows: readonly D1SchemaMigrationRow[];
-  let structures: string | null;
+async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85): Promise<void> {
+  const financial = minimumVersion >= 75;
+  let evidence: Pick<D1PredeployedWorkspaceRow, "columns_json" | "migrations_json" | "structures_json"> & {
+    readonly triggers_json: string | null;
+  };
   try {
-    const [columnRows, result, structureRow] = await Promise.all([
-      d1ColumnInfo(db, "schema_migrations"),
-      db
-        .prepare(
-          `select version, name, checksum, applied_at
-           from schema_migrations
-           order by version`,
-        )
-        .all<D1SchemaMigrationRow>(),
-      db.prepare(`select ${D1_RUNTIME_STRUCTURE_PROJECTION} as structures_json`).first<{ readonly structures_json: string }>(),
-    ]);
-    columns = columnRows;
-    rows = result.results ?? [];
-    structures = structureRow?.structures_json ?? null;
+    const statement = db.prepare(d1SchemaEvidenceSql(financial));
+    const row = await (financial
+      ? statement.bind(...D1_FINANCIAL_TRIGGERS.map(({ name }) => name))
+      : statement).first<typeof evidence>();
+    if (!row) throw new Error("Missing D1 schema evidence");
+    evidence = row;
   } catch {
     throw new Error("D1 OpenTofu predeployed schema verification failed");
   }
 
+  const columns = parseD1JsonArray<D1TableInfoRow>(evidence.columns_json, "schema columns");
+  const rows = parseD1JsonArray<D1SchemaMigrationRow>(evidence.migrations_json, "migration ledger");
   await validateD1OpenTofuLedgerSchemaPredeployed(columns, rows, minimumVersion);
-  validateD1RuntimeStructures(structures, rows.at(-1)!.version);
+  validateD1RuntimeStructures(evidence.structures_json, rows.at(-1)!.version);
+  if (financial) {
+    assertWorkspaceFinancialD1Triggers(parseD1JsonArray(evidence.triggers_json, "financial triggers"));
+  }
 }
 
 async function validateD1OpenTofuLedgerSchemaPredeployed(
   columns: readonly D1TableInfoRow[],
   rows: readonly D1SchemaMigrationRow[],
-  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 = 76,
+  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 = 76,
 ): Promise<void> {
   assertD1SchemaMigrationLedgerShape(columns);
   const head = rows.at(-1)?.version;
-  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81 && head !== 82) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
+  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81 && head !== 82 && head !== 83 && head !== 84 && head !== 85) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
   const catalog = D1_OPEN_TOFU_SCHEMA_MIGRATIONS.filter((migration) => migration.version <= head);
   if (rows.length !== catalog.length) {
     throw new Error("D1 OpenTofu predeployed schema verification failed");

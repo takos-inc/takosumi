@@ -237,9 +237,16 @@ test("only slot-bearing Apply and Destroy dispatch under the execution ID", asyn
   await runner.destroy(legacy);
   await runner.apply(privateFiles);
   await runner.destroy(privateFiles);
+  // The private Host settles work against the immutable ApplyRun identity,
+  // including a destroy whose saved plan has a runner-local artifact.
+  const hosted = new CloudflareContainerOpenTofuRunner({
+    ...env, TAKOSUMI_EXECUTION_HOST: { fetch: async () => new Response(null, { status: 404 }) },
+  });
+  await hosted.destroy(legacy);
   expect(calls).toEqual([
     "apply_deadline /runs/plan_deadline",
     "apply_deadline /runs/plan_deadline",
+    "apply_deadline /runs/apply_deadline",
     "apply_deadline /runs/apply_deadline",
     "apply_deadline /runs/apply_deadline",
   ]);
@@ -481,6 +488,16 @@ test("a known-empty resource change list reaches Core as empty, not unknown", as
     } as Parameters<CloudflareContainerOpenTofuRunner["plan"]>[0]);
 
   expect((await plan(planEnv([]))).planResourceChanges).toEqual([]);
+  const resource = { address: "vendor_service.app", type: "vendor_service", actions: ["create"],
+    providerSource: "registry.example.test/acme/vendor" };
+  for (const flag of [{}, { moved: true }, { unverified: true }, { importing: true }]) {
+    const entry = { ...resource, ...flag };
+    expect((await plan(planEnv([entry]))).planResourceChanges).toEqual([entry]);
+  }
+  expect((await plan(planEnv([{ ...resource, moved: "unknown" }]))).planResourceChanges)
+    .toEqual([{ ...resource, unverified: true }]);
+  expect((await plan(planEnv([{ ...resource, actions: ["create", null] }]))).planResourceChanges)
+    .toBeUndefined();
   // Absent stays unknown, and so does a list with a row that cannot be read.
   expect((await plan(planEnv(undefined))).planResourceChanges).toBeUndefined();
   expect(

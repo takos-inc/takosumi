@@ -57,6 +57,12 @@ test("refresh refuses an explicit reduction from previously granted storage scop
   expect(calls).toBe(1);
 });
 
+test("a refresh cannot introduce a new grant without fresh consent", async () => {
+  const input = { values: material(limitedScopes), now: () => new Date(now + 3600_000),
+    fetch: async () => Response.json(tokenResponse(scopes)) } as CredentialRecipeDriverContext;
+  await expect(refreshCloudflareOAuthValues(input)).rejects.toThrow(/permissions|scopes/u);
+});
+
 test("refresh without a scope field preserves the previous grant and keeps only the access token runner-bound", async () => {
   const input = { values: material(scopes), now: () => new Date(now + 3600_000),
     fetch: async () => Response.json(tokenResponse()) } as CredentialRecipeDriverContext;

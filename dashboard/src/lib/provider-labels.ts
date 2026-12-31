@@ -9,20 +9,21 @@ export function readableProviderSourceLabel(source: string): string {
 }
 
 /** Preserve the selected identity even when the API falls back to an opaque ID. */
-export function installConnectionLabel(provider: string, id: string, displayName: string): string {
+export function installConnectionLabel(provider: string, id: string, displayName: string, hostOrigin?: string): string {
   const name = displayName.trim();
-  if (name && name !== id) return name;
   const suffix = id.length > 10 ? `…${id.slice(-8)}` : id;
-  return `${readableProviderSourceLabel(provider)} · ${suffix}`;
+  const label = name && name !== id ? name : `${readableProviderSourceLabel(provider)} · ${suffix}`;
+  return hostOrigin ? `${label} · ${hostOrigin}` : label;
 }
 
 export function installDestinations(rows: readonly {
   provider: string;
   connectionId: string;
   displayName: string;
+  hostOrigin?: string;
 }[]): string[] {
   const unique = [...new Map(rows.map((row) => [row.connectionId, row])).values()];
-  const labels = unique.map((row) => installConnectionLabel(row.provider, row.connectionId, row.displayName));
+  const labels = unique.map((row) => installConnectionLabel(row.provider, row.connectionId, row.displayName, row.hostOrigin));
   return labels.map((label, i) => labels.indexOf(label) === labels.lastIndexOf(label)
     ? label
     : `${label} (${unique[i]!.connectionId})`);

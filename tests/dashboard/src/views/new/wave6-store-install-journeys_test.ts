@@ -23,15 +23,18 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
   const installViewCss = readSource("views/new/install-view.css");
 
   describe("Wave 6 E#1-E#8 + G#4 + F#5 install journeys", () => {
-    test("E#1: fixes Choose-from-repository deadlock, parallelizes 1-tap Store Install, and wires offline-guarded intent preloading", () => {
+    test("E#1: fixes Choose-from-repository deadlock, rechecks Store inventory on Install, and wires offline-guarded intent preloading", () => {
       // Capture clickedRoute inside install() and check against installPageIdentity rather than stale mount-time candidateRoute.
       expect(appInstallPage).toContain("const candidateIdentity = installPageIdentity(location.pathname, location.search);");
       expect(appInstallPage).toContain("const clickedRoute = `${location.pathname}${location.search}`;");
       expect(appInstallPage).toContain("installPageIdentity(location.pathname, location.search) !== candidateIdentity");
       expect(appInstallPage).toContain("`${location.pathname}${location.search}` !== clickedRoute");
 
-      // Store -> Detail reuses transferred projection (0 extra fetch), while 1-tap Store Install fetches installedApps in parallel.
-      expect(appInstallPage).toContain("let reuseProjectionOnce = Boolean(transferredProjection) && !matchedDirectInstall;");
+      // A card only opens detail. Reuse the session-scoped inventory once,
+      // then refresh it on the explicit Install before creating an attempt.
+      expect(appInstallPage).toContain("let reuseProjectionOnce = Boolean(transferredProjection);");
+      expect(appInstallPage).not.toContain("matchedDirectInstall");
+      expect(appInstallPage).toContain("checkInventory ? refetchInstalledApps() : undefined");
 
       // Offline-guarded intent preloading for AppInstallPage (from StoreBrowser) and InstallScreen (from Install button).
       expect(installView).toContain("const preloadListing = () => {");
@@ -45,7 +48,7 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
       expect(appInstallPage).toContain("onTouchStart={preloadInstallScreen}");
     });
 
-    test("E#2: preserves Back-to-Store history entry on 1-tap Store Install, PendingStoreApp, and saved-activity link", () => {
+    test("E#2: preserves Back-to-Store history entry for the app page, PendingStoreApp and saved activity", () => {
       expect(installView).toContain("const key = catalogCache.historyEntryKey;");
       expect(installView).not.toContain("const key = !directInstall &&");
       expect(installView).toContain("backToStore={selection.backToStore}");

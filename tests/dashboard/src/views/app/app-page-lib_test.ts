@@ -32,6 +32,8 @@ import {
   stateVersionLabels,
 } from "../../../../../dashboard/src/lib/app-page-details.ts";
 import { appendAppHistory, historyReturnOlder } from "../../../../../dashboard/src/views/app/app-history-return.ts";
+import { en } from "../../../../../dashboard/src/i18n/en.ts";
+import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
 import { planResourceName } from "../../../../../dashboard/src/lib/run-plan-resources.ts";
 import type {
   Capsule,
@@ -180,6 +182,20 @@ describe("the server's app view", () => {
       .toBe("app.state.sentence.updateAvailable");
     expect(appStateSentence(appView({ progress: { revisionPreparing: false, review: { runId: "run_p", runType: "plan" } } })))
       .toBe("app.state.sentence.changeWaiting");
+    const removalReview = { revisionPreparing: false, review: { runId: "run_d", runType: "destroy_plan" as const } };
+    for (const state of ["installed", "uninstalling"] as const) {
+      expect(appStateSentence(appView({ state, progress: removalReview }))).toBe("app.state.sentence.uninstallReview");
+    }
+    // A failed change never reads as a finished install or as an offered update.
+    expect(appStateSentence(appView({
+      version: { updateAvailable: true, stale: false, autoUpdate: false },
+      problems: [{ code: "run_failed", severity: "warning", runId: "run_f", runType: "plan", dismissible: true }],
+    }))).toBe("app.state.sentence.operationFailed");
+    for (const words of [ja, en]) {
+      for (const key of ["changeWaiting", "uninstallReview", "operationFailed"] as const) {
+        expect(words[`app.state.sentence.${key}`]).not.toMatch(/インストール済み|Installed/u);
+      }
+    }
     expect(appStateSentence(appView({ state: "needs_attention" }))).toBe("app.state.sentence.needsAttention");
     expect(appStateSentence(appView({ state: "installing", applied: false }))).toBe("app.state.sentence.installing");
     expect(

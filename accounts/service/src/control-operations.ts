@@ -5,7 +5,9 @@
  * `control-routes.ts` re-exports `ControlPlaneOperations` / `RunGroupWithRunsLike`
  * so the ~4 in-tree importers are unchanged.
  */
+import type { AppExecutionApproval } from "takosumi-contract/capsules";
 import type {
+  CapsuleUninstallAdmission,
   RebindCapsuleInstallConfigRequest,
   RebindCapsuleInstallConfigResponse,
 } from "../../../core/domains/capsules/mod.ts";
@@ -88,6 +90,7 @@ import type {
 } from "takosumi-contract/connections";
 import type {
   CapsulePlanCreationFence,
+  CommitCapsuleForceRemovalInput,
   WorkspaceManagementAuthority,
 } from "../../../core/domains/deploy-control/store.ts";
 import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest } from "../../../core/domains/sources/mod.ts";
@@ -131,6 +134,8 @@ import type {
   Interface,
 } from "takosumi-contract/interfaces";
 import type { GitInstallPlanStore } from "../../../core/domains/install-plans/store.ts";
+import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput, OperatorPreparedInstallReview, OperatorPreparedInstallReviewInput } from "takosumi-contract";
+import type { RunnerRegistrationPort } from "takosumi-contract";
 import type {
   CapsuleInterfaceMaterializationFailure,
   CapsuleInterfaceMaterializationRetryReceipt,
@@ -381,6 +386,8 @@ export interface ControlPlaneOperations {
       workspaceId: string,
       params: CapsuleListPageParams,
     ): Promise<Page<Capsule>>;
+    /** Internal readback never returns any stored value or generation. */
+    canReuseModuleSecretForOwner?(capsuleId: string, ownerAccountId: string): Promise<boolean>;
     /** Server-only create of the complete initial deployment authority. */
     createCapsuleInitialAuthority(request: {
       readonly capsuleId: string;
@@ -398,6 +405,7 @@ export interface ControlPlaneOperations {
       readonly delegateCapsuleId?: string;
       readonly autoUpdate?: boolean;
       readonly installConfig: InstallConfig;
+      readonly moduleSecretValues?: Readonly<Record<string, string>>;
       readonly providerBindingSetId: string;
       readonly providerBindings: ProviderBindingSet["bindings"];
     }): Promise<{ readonly capsule: Capsule; readonly replayed: boolean }>;
@@ -459,7 +467,15 @@ export interface ControlPlaneOperations {
       id: string,
       reason: string,
       expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+      reviewed?: Pick<Capsule, "currentStateVersionId" | "currentStateGeneration" | "installConfigId" | "updatedAt"> & {
+        readonly expectedUndispatchedDestroyRunId?: string;
+      },
+      owner?: Pick<CommitCapsuleForceRemovalInput, "expectedAppAuthority" | "expectedWorkspaceOwnerId">,
     ): Promise<Capsule>;
+    /** Exact read-only Core proof for the current failed pre-dispatch destroy. */
+    /** Whether the app's current runtime evidence is safe again. */
+    runtimeSafetyConfirmed?(capsuleId: string): Promise<boolean>;
+    canDetachUndispatchedDestroy?(capsule: Capsule, attemptId: string): Promise<boolean>;
     /** Stage one of a two-stage uninstall; absent on hosts without it. */
     scheduleCapsuleUninstall?(
       id: string,
@@ -482,7 +498,7 @@ export interface ControlPlaneOperations {
     /** Read-only schedule/cancel state admission, matching the commands. */
     uninstallAdmission?(
       capsule: Capsule,
-    ): Promise<{ readonly schedule: boolean; readonly cancel: boolean }>;
+    ): Promise<CapsuleUninstallAdmission>;
     getCapsuleExecutionAuthorityEpoch(capsuleId: string): Promise<number>;
     getInstallConfigReAdoptionRecoveryProof?(
       capsuleId: string,
@@ -579,8 +595,9 @@ export interface ControlPlaneOperations {
   ): Promise<readonly { readonly path: string; readonly text: string }[]>;
   resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string; readonly metadataOnly?: true },
   ): Promise<StableSourceTagResolutionResponse>;
+  canReadStableSourceTagWithoutRun?(): boolean;
   // --- Billing (§28) ---
   getWorkspaceBilling(workspaceId: string): Promise<{
     readonly billing: {
@@ -646,6 +663,10 @@ export interface ControlPlaneOperations {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<ConnectionResponse>;
+  suspendPersonalConnectionForWithdrawal?(
+    connectionId: string,
+    actorAccountId: string,
+  ): Promise<ProviderConnection>;
   /**
    * Re-verifies a Provider Connection's stored credential with the provider (§30
    * `POST /internal/v1/connections/:id/test`). The control surface resolves the
@@ -754,6 +775,7 @@ export interface ControlPlaneOperations {
   createCapsulePlan(
     capsuleId: string,
     options?: {
+      readonly appExecutionApproval?: AppExecutionApproval;
       readonly compatibilityReportId?: string;
       readonly requireInitialState?: true;
       /** Validated only on an explicitly requested, owner-bound initial install. */
@@ -774,14 +796,17 @@ export interface ControlPlaneOperations {
       readonly origin?: RunPlanOrigin;
     },
   ): Promise<PlanRunResponse>;
+  /** Recover delivery using only the private approval of the already committed Run. */
+  resumeKeyedAppPlan?(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse>;
+  createInitialCapsuleRetryPlan?(
+    capsuleId: string,
+    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
+  ): Promise<PlanRunResponse>;
   /**
    * Read-only Core preflight for the complete value-free ProviderBinding set
    * proposed by a Configuration Plan. It must succeed before any successor CAS.
    */
-  createInitialCapsuleRetryPlan?(
-    capsuleId: string,
-    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string },
-  ): Promise<PlanRunResponse>;
   validateCapsuleConfigurationProviderBindings(input: {
     readonly capsule: Capsule;
     readonly installConfig: InstallConfig;
@@ -791,6 +816,7 @@ export interface ControlPlaneOperations {
   createCapsuleDestroyPlan(
     capsuleId: string,
     options?: {
+      readonly appExecutionApproval?: AppExecutionApproval;
       readonly destroyProviderConnectionReplacements?: readonly import("takosumi-contract/connections").DestroyProviderConnectionReplacement[];
       readonly runnerProfileId?: string;
       /** Server-owned authenticated caller; never accepted from request JSON. */
@@ -806,6 +832,8 @@ export interface ControlPlaneOperations {
   getCapsuleAdoptedSourceRevision(
     capsuleId: string,
   ): Promise<CapsuleAdoptedSourceRevision | undefined>;
+  /** Whether the host refuses to update the app to this commit. */
+  isCapsuleUpdateHeld?(capsuleId: string, targetCommit: string): Promise<boolean>;
   readDestroyedCapsuleReinstallSource?(
     capsule: Capsule,
   ): Promise<CapsuleAppVersion["reinstall"]>;
@@ -875,12 +903,12 @@ export interface ControlPlaneOperations {
    */
   createStateVersionRollbackPlan(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string; readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   /** Creates a recovery Plan only while the specified StateVersion is current. */
   createCurrentStateVersionRollbackPlan?(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string; readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   getRun(id: string): Promise<Run>;
   approveRun(
@@ -951,8 +979,27 @@ export interface ControlPlaneOperations {
   listCredentialRecipes(): Promise<ListCredentialRecipesResponse>;
   // --- Runner profiles (read; used by Provider Connection views) ---
   defaultInstallRunnerAvailable?(accountId: string): boolean;
+  installSourceSyncRunnerAvailable?(profileId: string): Promise<boolean>;
   defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
-  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
+  /** Read-only current offer; omitted workspaceId means the actor's personal Host grant. */
+  readOperatorInstallExecutionReview?(input: {
+    readonly accountId: string;
+    readonly workspaceId?: string;
+    readonly runnerProfileId: string;
+    readonly stage?: "source_preparation" | "plan_apply" | "revision" | "app_operation";
+    readonly appOperation?: "create" | "update" | "destroy";
+    readonly runnerPreferenceRevision?: number;
+    readonly installPlanId?: string;
+    readonly capsuleId?: string;
+    readonly planRunId?: string;
+  }): Promise<OperatorInstallExecutionReview>;
+  readOperatorInitialInstallBudgetReview?(input: OperatorInitialInstallBudgetReviewInput): Promise<OperatorInitialInstallBudgetReview>;
+  readOperatorPreparedInstallReview?(input: OperatorPreparedInstallReviewInput): Promise<OperatorPreparedInstallReview>;
+  listRunnerProfiles(accountId?: string, workspaceId?: string, selectedProfileId?: string): Promise<ListRunnerProfilesResponse>;
+  /** Registration selects a customer-owned destination; each Run still needs its own approval. */
+  readonly runnerRegistrations?: RunnerRegistrationPort;
+  /** Trusted host classification of connection-backed profiles, never display metadata. */
+  customerRunnerApprovalRequired?(profileId: string): boolean | Promise<boolean>;
 }
 
 /** Loose RunGroup-with-runs projection (avoids importing the service type). */

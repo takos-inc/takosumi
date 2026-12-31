@@ -4,18 +4,24 @@ import type {
   DispatchRuntimeInputs,
   DispatchStateAdoption,
   InstallConfig,
+  InitialInstallCreateScope,
   PlanRun,
 } from "@takosumi/internal/deploy-control-api";
 import type { JsonValue } from "takosumi-contract";
+import type { Capsule } from "takosumi-contract/capsules";
+import type { StateVersion } from "takosumi-contract/state-versions";
+import { hasValidDerivedTargetSeal } from "../../capsules/repository_re_adoption.ts";
 import { stableJsonDigest, stableStringify } from "../../../shared/runtime/digest.ts";
 import { OpenTofuControllerError } from "../errors.ts";
 import type { RunModuleDispatch } from "../runner_contract.ts";
 import {
   planRunExecutionInputsDigestMaterial,
+  validInstallerMcpReview,
   type OpenTofuControlStore,
   type PlanRunInputs,
 } from "../store.ts";
 import { normalizeVariables } from "../validation.ts";
+import { readCurrentStatePlanProvenance } from "./applied_state_provenance.ts";
 
 type PreparedPlanInputReader = Pick<
   OpenTofuControlStore,
@@ -67,6 +73,7 @@ export async function requirePreparedPlanRunInputs(
   }
   if (
     inputs.planRunId !== planRun.id ||
+    stableStringify(inputs.protectedModuleInputs ?? null) !== stableStringify(planRun.protectedModuleInputs ?? null) ||
     stableStringify(inputs.runnerAssignment ?? null) !== stableStringify(planRun.runnerAssignment ?? null) ||
     (planRun.runnerAssignment !== undefined && planRun.runnerAssignment.runnerProfileId !== planRun.runnerProfileId) ||
     !Object.prototype.hasOwnProperty.call(inputs, "variables")
@@ -118,22 +125,55 @@ export async function requirePreparedPlanRunInputs(
 }
 
 /**
- * Initial-install continuation is safe only when the reviewed inputs carry no
- * additional Apply-time values, credentials, historical state, or commands.
- * The app can publish a screen and revalidate non-secret module values.
- * Creating Interface bindings would grant access and needs review.
+ * A first install can continue only within the scope of its original click.
+ * No extra commands, prior state or apply-time credentials are authorized.
+ * A normal launch binding targets only the installer. That same installer
+ * can opt into one reviewed app-local MCP interface at the original click.
+ * OAuth client authorization is separate from this binding.
  */
-export function initialInstallApplyInputsAreSideEffectFree(
+export async function initialInstallInputsMatchReview(
   inputs: PlanRunInputs,
-): boolean {
+  ownerAccountId?: string,
+  installerMcp?: InitialInstallCreateScope["installerMcp"],
+): Promise<boolean> {
   const empty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+  if (inputs.operatorModule !== undefined || inputs.sourceBuild !== undefined ||
+    !empty(inputs.lifecycleActions) || !empty(inputs.runtimeInputs) || !empty(inputs.privateRunFileSlots) ||
+    inputs.stateAdoption !== undefined || inputs.priorState !== undefined ||
+    !validInstallerMcpReview(installerMcp)) return false;
   const interfaces = inputs.interfaceMaterialization;
-  return inputs.sourceBuild === undefined &&
-    empty(inputs.lifecycleActions) && empty(inputs.runtimeInputs) &&
-    empty(inputs.privateRunFileSlots) &&
-    inputs.stateAdoption === undefined && inputs.priorState === undefined &&
-    (interfaces === undefined || (Array.isArray(interfaces?.blueprints) &&
-      interfaces.blueprints.every((blueprint) => blueprint && empty(blueprint.bindings))));
+  if (interfaces === undefined) return !installerMcp;
+  if (!Array.isArray(interfaces?.blueprints)) return false;
+  let matchedMcp = false;
+  for (const blueprint of interfaces.blueprints) {
+    if (!blueprint) return false;
+    if (installerMcp && blueprint.spec?.type === "mcp.server") {
+      const { bindings, ...definition } = blueprint;
+      const { access, inputs } = definition.spec;
+      // Pin the complete mapping as compiled from the reviewed module. Never
+      // infer an endpoint from the name of an OpenTofu output.
+      const inputName = access?.resourceUriInput;
+      if (!ownerAccountId || matchedMcp || access?.visibility !== "workspace" ||
+        access.policyRef !== undefined || !inputName || inputs?.[inputName]?.source !== "capsule_output" ||
+        stableStringify(bindings) !== stableStringify([{
+          key: "installer", subjectRef: { kind: "Principal", id: ownerAccountId },
+          permissions: ["mcp.invoke"], delivery: { type: "oauth2" },
+        }]) || await stableJsonDigest(definition) !== installerMcp.definitionDigest) return false;
+      matchedMcp = true;
+      continue;
+    }
+    if (empty(blueprint.bindings)) continue;
+    const binding = blueprint.bindings?.[0];
+    if (!ownerAccountId || blueprint.spec?.type !== "interface.ui.surface" ||
+      blueprint.spec.version !== "1" || blueprint.spec.access?.visibility !== "workspace" ||
+      Object.keys(blueprint.spec.access).length !== 1 ||
+      !Array.isArray(blueprint.bindings) || blueprint.bindings.length !== 1 ||
+      binding?.subjectRef?.kind !== "Principal" || binding.subjectRef.id !== ownerAccountId ||
+      binding.subject !== undefined || !Array.isArray(binding.permissions) ||
+      binding.permissions.length !== 1 || binding.permissions[0] !== "ui.open" ||
+      binding.delivery?.type !== "none" || Object.keys(binding.delivery).length !== 1) return false;
+  }
+  return matchedMcp === (installerMcp !== undefined);
 }
 
 export async function verifiedRollbackInstallConfig(
@@ -147,6 +187,87 @@ export async function verifiedRollbackInstallConfig(
   const config = await store.getInstallConfig(reference.id);
   return config?.id === reference.id && config.workspaceId === plan.workspaceId &&
     await stableJsonDigest(config) === reference.digest ? config : undefined;
+}
+
+type AppliedConfigReader =
+  & Parameters<typeof readCurrentStatePlanProvenance>[0]
+  & Pick<OpenTofuControlStore, "getInstallConfig">;
+
+/**
+ * Selects the immutable InstallConfig that supplied an authenticated applied
+ * StateVersion. A later re-adoption may already be current while teardown
+ * still needs the old module and secret generation. This is shared with the
+ * credential broker so Plan and dispatch make the same selection.
+ */
+export async function resolveAppliedPlanInstallConfig(
+  store: AppliedConfigReader,
+  capsule: Capsule,
+  currentConfig: InstallConfig,
+  appliedState: { readonly plan: PlanRun; readonly producer: StateVersion },
+  executionEpoch: number | undefined,
+  operation: "destroy" | "rollback",
+): Promise<InstallConfig | undefined> {
+  const receipt = currentConfig.internal?.reAdoption;
+  if (!appliedState.plan.rollbackInstallConfig && !currentConfig.internal?.workspacePolicyBake &&
+    !receipt?.previousStateVersionId) return;
+
+  const unavailable = () => new OpenTofuControllerError(
+    "failed_precondition",
+    "The applied input mapping for this app cannot be verified.",
+    { reason: `${operation}_applied_variables_unproven` },
+  );
+  let state = appliedState;
+  // A partial destroy advances state without adopting any saved settings.
+  // Follow its verified predecessor after resolving any Restore edges.
+  while (state.plan.operation === "destroy") {
+    const { plan, producer } = state;
+    if (!plan.capsuleCurrentStateVersionId || !plan.baseStateGeneration ||
+      plan.baseStateGeneration + 1 !== producer.generation) throw unavailable();
+    const previous = await readCurrentStatePlanProvenance(store, {
+      ...capsule,
+      currentStateVersionId: plan.capsuleCurrentStateVersionId,
+      currentStateGeneration: plan.baseStateGeneration,
+    });
+    if (!previous) throw unavailable();
+    state = previous;
+  }
+
+  if (state.plan.rollbackInstallConfig) {
+    const historical = await verifiedRollbackInstallConfig(store, state.plan);
+    if (!historical) throw unavailable();
+    return historical;
+  }
+
+  const appliedEpoch = state.plan.capsuleExecutionAuthorityEpoch ?? 1;
+  if (typeof executionEpoch !== "number" || !Number.isSafeInteger(appliedEpoch) ||
+    appliedEpoch < 1 || appliedEpoch > executionEpoch) throw unavailable();
+  let config = currentConfig;
+  const seen = new Set<string>();
+  while (true) {
+    const reAdoption = config.internal?.reAdoption;
+    const policyBake = reAdoption ? undefined : config.internal?.workspacePolicyBake;
+    const predecessor = reAdoption ?? policyBake;
+    if (!predecessor) break;
+    if (seen.has(config.id) || config.workspaceId !== capsule.workspaceId) throw unavailable();
+    seen.add(config.id);
+    if (reAdoption) {
+      const previousEpoch = reAdoption.previousExecutionAuthorityEpoch;
+      if (reAdoption.capsuleId !== capsule.id || !Number.isSafeInteger(previousEpoch) ||
+        previousEpoch < 1 || previousEpoch >= executionEpoch ||
+        !await hasValidDerivedTargetSeal(config)) throw unavailable();
+      if (previousEpoch < appliedEpoch) break;
+      executionEpoch = previousEpoch;
+    }
+    const previous = await store.getInstallConfig(predecessor.previousInstallConfigId);
+    if (!previous || previous.id !== predecessor.previousInstallConfigId ||
+      (previous.workspaceId !== undefined && previous.workspaceId !== capsule.workspaceId) ||
+      await stableJsonDigest(previous) !== predecessor.previousInstallConfigDigest) throw unavailable();
+    if (policyBake && (policyBake.workspaceId !== capsule.workspaceId ||
+      stableStringify([config.variableMapping, config.installContextVariableMapping]) !==
+        stableStringify([previous.variableMapping, previous.installContextVariableMapping]))) throw unavailable();
+    config = previous;
+  }
+  return config;
 }
 
 /**

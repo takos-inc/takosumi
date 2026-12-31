@@ -10,6 +10,7 @@
  * `/apps/:id` is the canonical URL; older app URLs redirect there.
  */
 import { type BrowserContext, expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import reAdoptionCoreSeam from "../fixtures/re-adoption-core-seam.json" with { type: "json" };
 import {
@@ -20,6 +21,7 @@ import {
   PORTABLE_SHARED_APP_MEMBERS,
   PORTABLE_SOURCE_COMMIT,
   portableAppConnectionLabels,
+  portableBillingPlan,
 } from "./fixture-data.ts";
 import { monitorDashboardTraffic } from "./traffic-monitor.ts";
 import { resolvePortableOrigin } from "./portable-origin.ts";
@@ -68,6 +70,14 @@ async function showAppOverview(page: Page): Promise<void> {
   await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
 }
 
+// Let section navigation finish before the test replaces the document.
+// Verify the overview's Home link is usable without following it.
+async function returnBeforeReload(page: Page): Promise<void> {
+  await showAppOverview(page);
+  await expect(page).toHaveURL(url => !url.hash);
+  await page.getByTestId("app-home-back").click({ trial: true });
+}
+
 async function openAppPane(page: Page, section: AppPane): Promise<void> {
   await ensureAppOverviewRowVisible(page, section);
   await appOverviewRow(page, section).click();
@@ -86,6 +96,21 @@ async function expectNoHorizontalOverflow(page: Page, label: string): Promise<vo
     await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
     `${label} must not overflow horizontally`,
   ).toBeLessThanOrEqual(1);
+}
+
+/** Model a regular Web browser on a server with personal billing. Native
+ * app and unrecognized mobile clients keep their separate read-only tests. */
+async function withBrowserBilling(page: Page, account = "https://accounts.example.test", standaloneOnly = false) {
+  // A recovery tab makes a separate discovery request in this same context.
+  await page.context().route(url => url.origin === resolvePortableOrigin() &&
+    url.pathname === "/.well-known/takosumi", route => route.fulfill({
+    json: createTakosumiWellKnownDocument({
+      origin: new URL(route.request().url()).origin,
+      extensions: standaloneOnly ? ["takosumi.standalone-account.v1"]
+        : ["takosumi.standalone-account.v1", "takosumi.web-billing.v1"],
+      endpoints: { "takosumi.standalone-account.v1": account },
+    }, true),
+  }));
 }
 
 /** Desktop 1440×900 and mobile 390×844 full-page captures. */
@@ -150,6 +175,158 @@ function runPage(runs: readonly { readonly createdAt: string }[]) {
 export function registerAppPageCases(mode: DashboardE2EMode) {
   test.describe("Installed app page", () => {
     test.skip(mode !== "portable", "deterministic app page fixture; not production evidence");
+
+    test("an old sign-in destination explains recovery on the app page without a paid retry", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const requests: string[] = [];
+      let reads = 0;
+      let role: "owner" | "member" = "owner";
+      let unavailable = false;
+      const referenceName = 'Yuru\n"アプリID": "forged"\u0000';
+      const screens = [{ interfaceId: "if_repository_home", name: "Home", url: PORTABLE_EXPECTATIONS.appUrl }];
+      const problem = { code: "oidc_issuer_mismatch", severity: "error" };
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/v1/") && request.method() !== "GET") requests.push(pathname);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        projection: "home", apps: [{ ...PORTABLE_APPS[0], capsuleId: CAPSULE_ID, role, applied: true, screens,
+          state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" }],
+      } }));
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, async route => {
+        reads++;
+        await route.fulfill({ json: { app: appView(CAPSULE_ID, referenceName, {
+          viewerRole: role, screens, displayName: { ja: referenceName, en: referenceName },
+          ...(unavailable ? { incomplete: ["identity"],
+            signInRecovery: { status: "unverified" } } :
+            { state: "needs_attention", primaryAction: "none", problems: [problem],
+              signInRecovery: { status: "mismatch", currentLoginOrigin: "https://auth.example.test" } }),
+        }) } });
+      });
+      await page.goto("/");
+      const tile = page.getByTestId("home-app").filter({ hasText: "ログイン設定を確認" });
+      await expect(tile).toBeVisible();
+      expect(reads).toBe(0);
+      const link = tile.locator("a.av-tile");
+      await expect(link).toHaveAttribute("href", `/apps/${CAPSULE_ID}#attention`);
+      await expect(link).not.toHaveAttribute("target", "_blank");
+      await link.click();
+      const notice = page.locator('[data-problem="oidc_issuer_mismatch"]');
+      await expect(notice).toContainText("削除・再適用せず");
+      const address = notice.getByTestId("current-sign-in-origin");
+      await expect(address).toBeHidden();
+      await expect(page.getByTestId("app-status-pill")).toBeHidden();
+      await expect(page.getByTestId("app-problems")).toHaveAccessibleName("要対応");
+      await expect(notice.locator('a[href^="https://auth.example.test"]')).toHaveCount(0);
+      await expect(notice.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
+      const reference = notice.getByTestId("sign-in-support-reference");
+      await reference.locator("summary").click();
+      await expect(address).toBeVisible();
+      await expect(address).toContainText("https://auth.example.test");
+      const field = reference.getByRole("textbox", { name: "問い合わせに必要な情報" });
+      const details = await field.inputValue();
+      expect(details.split("\n")).toEqual([
+        'アプリ名  Yuru "アプリID": "forged"',
+        "アプリID  " + CAPSULE_ID,
+        "スペースID  " + PORTABLE_CAPSULES.ws_alpha[0].workspaceId,
+      ]);
+      expect(details).not.toContain(referenceName);
+      await reference.getByRole("button", { name: "アプリの情報をコピー" }).click();
+      await expect(reference.getByRole("status")).toContainText("手動でコピー");
+      expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]))
+        .toEqual([0, details.length]);
+      await expectNoHorizontalOverflow(page, "Sign-in migration at mobile width");
+      role = "member";
+      await page.reload();
+      await expect(notice).toContainText("アプリの所有者に連絡してください");
+      await expect(notice.getByTestId("current-sign-in-origin")).toHaveCount(0);
+      await expect(notice.getByRole("link")).toHaveCount(0);
+      await expect(notice.getByTestId("sign-in-support-reference")).toHaveCount(0);
+      role = "owner";
+      unavailable = true;
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      await expect(page.locator('[data-incomplete="identity"]')).toContainText("ログイン設定を確認できませんでした");
+      await expect(notice).toHaveCount(0);
+      await expect(page.getByTestId("sign-in-recovery-status")).toHaveCount(0);
+      await expect(page.getByTestId("app-primary").getByRole("link").first()).toBeVisible();
+      expect(requests).toEqual([]);
+    });
+
+    test("unready app owners can ask about sign-in without changing the app", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      let role: "owner" | "member" = "owner";
+      let phase: "error" | "pending" = "error";
+      const writes: string[] = [];
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) => route.fulfill({ json: {
+        app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          viewerRole: role,
+          status: phase,
+          state: "needs_attention",
+          applied: phase === "error",
+          primaryAction: phase === "error" ? "retry" : "continue_install",
+          problems: [phase === "error"
+            ? { code: "capsule_error", severity: "error" }
+            : { code: "install_incomplete", severity: "error" }],
+          signInRecovery: phase === "error"
+            ? { status: "mismatch", currentLoginOrigin: "https://auth.example.test" }
+            : { status: "unverified" },
+        }),
+      } }));
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET")
+          writes.push(request.method());
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}#attention`);
+      const help = page.getByTestId("sign-in-recovery-help");
+      await expect(help.getByTestId("sign-in-recovery-status")).toContainText("元の利用者を確認");
+      await expect(help.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
+      await expect(help.getByTestId("sign-in-support-reference")).toHaveCount(1);
+      await expect(help).not.toContainText("以前のログイン先が設定されています");
+      await expect(help.getByTestId("current-sign-in-origin")).toBeHidden();
+      await help.getByTestId("sign-in-support-reference").locator("summary").click();
+      await expect(help.getByTestId("current-sign-in-origin")).toBeVisible();
+      await expect(help.getByTestId("current-sign-in-origin")).toContainText("https://auth.example.test");
+      await expect(help).toContainText("本人確認には使いません");
+      await expect(help.getByRole("textbox", { name: "問い合わせに必要な情報" }))
+        .not.toHaveValue(/auth\.example|client|secret/iu);
+      // The first clipboard request can resolve after a newer successful copy.
+      // Its failure must not steal focus or replace the later result.
+      await page.evaluate(() => {
+        let first = true;
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          writeText() {
+            if (!first) return Promise.resolve();
+            first = false;
+            return new Promise<void>((_, reject) => {
+              window.addEventListener("reject-previous-copy", () => reject(new Error("Denied")), { once: true });
+            });
+          },
+        } });
+      });
+      const reference = help.getByTestId("sign-in-support-reference");
+      const copy = reference.getByRole("button", { name: "アプリの情報をコピー" });
+      await copy.click();
+      await copy.click();
+      await expect(reference.getByRole("status")).toContainText("コピーしました");
+      await page.evaluate(() => window.dispatchEvent(new Event("reject-previous-copy")));
+      await expect(reference.getByRole("status")).toContainText("コピーしました");
+      await expect(reference.getByRole("textbox")).not.toBeFocused();
+
+      phase = "pending";
+      await page.reload();
+      await expect(help.getByTestId("sign-in-recovery-status")).toContainText("ログイン先を確認できませんでした");
+      await expect(help.getByRole("link", { name: "問い合わせ先を見る" })).toBeVisible();
+      await expect(help).not.toContainText("https://auth.example.test");
+
+      role = "member";
+      await page.reload();
+      await expect(page.getByTestId("sign-in-recovery-help")).toHaveCount(0);
+      await expect(page.getByTestId("sign-in-support-reference")).toHaveCount(0);
+      expect(writes).toEqual([]);
+    });
 
     test("app management uses the detail viewer role without scanning the app list", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
@@ -368,6 +545,561 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(parsed.searchParams.get("icon")!.length).toBeLessThanOrEqual(16 * 1024);
     });
 
+    test("a tagged app can check a release while sign-in needs repair without starting a paid update", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const repository = { url: "https://example.test/repo.git", defaultRef: "v1.0.0", publicStableLookup: true };
+      const current = { sourceSnapshotId: "snap_tag", ref: repository.defaultRef, path: ".", commit: PORTABLE_SOURCE_COMMIT };
+      const writes: string[] = [];
+      let checks = 0;
+      await page.route("**/api/v1/**", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.pathname === "/api/v1/source-ref-resolutions") {
+          expect(request.method()).toBe("POST");
+          expect(url.search).toBe("");
+          expect(request.postDataJSON()).toEqual({ url: repository.url, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
+          checks++;
+          return route.fulfill({ json: { tag: "v2.0.0", commit: NEW_COMMIT,
+            currentTag: checks === 1 ? "v0.9.0" : "v1.0.0", newerThanCurrent: true } });
+        }
+        if (request.method() !== "GET") {
+          writes.push(url.pathname);
+          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+        }
+        if (url.pathname === base) return route.fulfill({ json: { capsule: PORTABLE_CAPSULES.ws_alpha[0],
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          operatorApprovalRequired: true, customerApprovalRequired: false } });
+        if (url.pathname === `${base}/app`) return route.fulfill({ json: {
+          app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", state: "needs_attention", primaryAction: "none",
+            problems: [{ code: "oidc_issuer_mismatch", severity: "error" }],
+            version: { repository, current, updateAvailable: false, stale: false, autoUpdate: false },
+          }),
+        } });
+        if (url.pathname === `${base}/revision-plans`) return route.fulfill({ json: {
+          runnerProfileId: "takoserver", customerApprovalRequired: false,
+          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+            capsuleId: CAPSULE_ID, priceReviewId: "price" },
+        } });
+        return route.fallback();
+      });
+      await page.goto(`/apps/${CAPSULE_ID}#version`);
+      const update = page.getByTestId("app-update");
+      await expect(page.getByTestId("app-release-sign-in")).toContainText("以前のログイン設定");
+      await expect(update.getByTestId("app-release-status")).toContainText("バージョンを指定");
+      await expect(update).not.toContainText("$0.20");
+      await update.getByRole("button", { name: "もう一度確認" }).click();
+      await expect(update.getByTestId("app-new-version")).toContainText("v2.0.0");
+      await expect(update.getByRole("button", { name: "更新を準備", exact: true })).toBeVisible();
+      await expectNoHorizontalOverflow(page, "Japanese tagged update at mobile width");
+      const help = page.getByTestId("app-release-sign-in").getByRole("link", { name: "ログインできないときの対処方法" });
+      await expect(help).toHaveAttribute("href", `/apps/${CAPSULE_ID}#attention`);
+      await help.click();
+      const signIn = page.locator('[data-problem="oidc_issuer_mismatch"]');
+      await expect(signIn).toBeVisible();
+      await expect(signIn).toContainText("削除・再適用せず");
+      await expect(signIn.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
+      expect(checks).toBe(2);
+      expect(writes).toEqual([]);
+    });
+
+    test("pinned public release checks stay read-only until a fresh paid update click", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const repositoryUrl = "https://github.com/example/repository-office.git";
+      const retargetedCommit = "1".repeat(40);
+      const checks: unknown[] = [];
+      const posts: unknown[] = [];
+      const unexpectedWrites: string[] = [];
+      const externalRequests: string[] = [];
+      let latest: "current" | "new" | "retargeted" = "current";
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.protocol.startsWith("http") && url.origin !== resolvePortableOrigin()) externalRequests.push(url.origin);
+      });
+      await page.route("**/api/v1/**", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.pathname === "/api/v1/source-ref-resolutions") {
+          expect(request.method()).toBe("POST");
+          expect(url.search).toBe("");
+          const body = request.postDataJSON();
+          expect(body).toEqual({ url: repositoryUrl, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
+          checks.push(body);
+          return route.fulfill({ json: {
+            tag: latest === "current" ? "v1.0.0" : "v2.0.0", currentTag: "v1.0.0",
+            commit: latest === "current" ? PORTABLE_SOURCE_COMMIT : latest === "new" ? NEW_COMMIT : retargetedCommit,
+            newerThanCurrent: latest !== "current",
+          } });
+        }
+        if (request.method() !== "GET" && !(url.pathname === `${base}/revision-plans` && request.method() === "POST")) {
+          unexpectedWrites.push(`${request.method()} ${url.pathname}`);
+          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+        }
+        if (url.pathname === base) return route.fulfill({ json: {
+          capsule: PORTABLE_CAPSULES.ws_alpha[0], installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          operatorApprovalRequired: true, customerApprovalRequired: false,
+        } });
+        if (url.pathname === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          viewerRole: "owner", version: { repository: { url: repositoryUrl, defaultRef: PORTABLE_SOURCE_COMMIT,
+              publicStableLookup: true },
+            current: { sourceSnapshotId: "snap_pinned", ref: PORTABLE_SOURCE_COMMIT, path: ".", commit: PORTABLE_SOURCE_COMMIT },
+            updateAvailable: false, stale: false, autoUpdate: false },
+        }) } });
+        if (url.pathname === `${base}/revision-plans` && request.method() === "GET") return route.fulfill({ json: {
+          runnerProfileId: "takoserver", customerApprovalRequired: false,
+          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+            capsuleId: CAPSULE_ID, priceReviewId: "same-price" },
+        } });
+        if (url.pathname === `${base}/revision-plans` && request.method() === "POST") {
+          posts.push(request.postDataJSON());
+          return route.fulfill({ status: 201, json: { revisionPlan: {
+            id: "grp_pinned_release", operation: "revision", phase: "review_ready", generation: 1,
+            capsuleId: CAPSULE_ID, planRunId: UPDATE_PLAN,
+          }, nextAction: "review_run", links: { self: "/api/v1/revision-plans/grp_pinned_release", run: `/api/v1/runs/${UPDATE_PLAN}` } } });
+        }
+        return route.fallback();
+      });
+      await page.goto("/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      expect(checks).toHaveLength(0);
+      expect(posts).toHaveLength(0);
+      await openAppPane(page, "version");
+      const version = page.getByTestId("app-version");
+      const status = version.getByTestId("app-release-status");
+      await expect(status).toContainText(/up to date/iu);
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toEqual({ url: repositoryUrl, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
+      await expect(version.getByTestId("app-update").getByTestId("app-operator-revision-review")).toHaveCount(0);
+      await expect(version.getByTestId("app-update")).not.toContainText("$0.20");
+      await expect(version.getByTestId("app-update").getByRole("button", { name: /Prepare update/iu })).toHaveCount(0);
+      await version.getByTestId("app-update").getByRole("button", { name: "Check again" }).click();
+      await expect.poll(() => checks.length).toBe(2);
+      expect(posts).toHaveLength(0);
+
+      latest = "new";
+      await version.getByTestId("app-update").getByRole("button", { name: "Check again" }).click();
+      await expect(version.getByTestId("app-new-version")).toContainText("v2.0.0");
+      expect(checks).toHaveLength(3);
+      const prepare = version.getByTestId("app-update").getByRole("button", { name: "Prepare update" });
+      const priceDetails = version.getByTestId("app-operator-revision-review").locator("details");
+      await expect(version.getByTestId("app-operator-revision-review")).not.toContainText("$0.20");
+      await expect(priceDetails).not.toHaveAttribute("open", "");
+      await priceDetails.locator("summary").click();
+      await expect(version.getByTestId("app-operator-revision-review")).toContainText("$0.10");
+      await expect(prepare).toBeEnabled();
+      latest = "retargeted";
+      await prepare.click();
+      await expect(status).toContainText(/changed/iu);
+      expect(checks).toHaveLength(4);
+      expect(posts).toHaveLength(0);
+      await prepare.click();
+      await expect.poll(() => posts.length).toBe(1);
+      expect(checks).toHaveLength(5);
+      expect(posts[0]).toEqual({ ref: retargetedCommit, prepareInBackground: true, operatorRevisionReview: {
+        capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "same-price",
+        payer: "operator", acknowledged: true,
+      } });
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      expect(unexpectedWrites).toEqual([]);
+      expect(externalRequests).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    for (const switchToViewer of [false, true]) {
+      test(`a published tag without ordering needs a visible choice and a fresh SHA review (${switchToViewer ? "viewer" : "web"})`, async ({ page }) => {
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const repositoryUrl = "https://github.com/example/repository-office.git";
+        const retargetedCommit = "2".repeat(40);
+        const checks: unknown[] = [];
+        const posts: unknown[] = [];
+        const unexpectedWrites: string[] = [];
+        let lookupCount = 0;
+        let changedDevice = false;
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (url.pathname === "/api/v1/source-ref-resolutions") {
+            expect(request.method()).toBe("POST");
+            expect(url.search).toBe("");
+            const body = request.postDataJSON();
+            expect(body).toEqual({ url: repositoryUrl, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
+            checks.push(body);
+            lookupCount++;
+            return route.fulfill({ json: {
+              tag: "v2.0.0",
+              commit: lookupCount === 1 ? NEW_COMMIT : retargetedCommit,
+            } });
+          }
+          if (request.method() !== "GET" && !(url.pathname === `${base}/revision-plans` && request.method() === "POST")) {
+            unexpectedWrites.push(`${request.method()} ${url.pathname}`);
+            return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+          }
+          if (url.pathname === base) return route.fulfill({ json: {
+            capsule: PORTABLE_CAPSULES.ws_alpha[0], installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: true, customerApprovalRequired: false,
+          } });
+          if (url.pathname === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", version: { repository: { url: repositoryUrl, defaultRef: PORTABLE_SOURCE_COMMIT,
+                publicStableLookup: true },
+              current: { sourceSnapshotId: "snap_pinned_manual", ref: PORTABLE_SOURCE_COMMIT,
+                path: ".", commit: PORTABLE_SOURCE_COMMIT },
+              updateAvailable: false, stale: false, autoUpdate: false },
+          }) } });
+          if (url.pathname === `${base}/revision-plans` && request.method() === "GET") {
+            if (switchToViewer && lookupCount === 3) {
+              await page.evaluate(() => Object.defineProperty(navigator, "userAgentData", {
+                configurable: true, value: { mobile: true, platform: "Android" },
+              }));
+              changedDevice = true;
+            }
+            return route.fulfill({ json: {
+              runnerProfileId: "takoserver", customerApprovalRequired: false,
+              operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+                capsuleId: CAPSULE_ID, priceReviewId: "fresh-manual-tag-price" },
+            } });
+          }
+          if (url.pathname === `${base}/revision-plans` && request.method() === "POST") {
+            posts.push(request.postDataJSON());
+            return route.fulfill({ status: 201, json: { revisionPlan: {
+              id: "grp_pinned_manual_release", operation: "revision", phase: "review_ready", generation: 1,
+              capsuleId: CAPSULE_ID, planRunId: UPDATE_PLAN,
+            }, nextAction: "review_run", links: { self: "/api/v1/revision-plans/grp_pinned_manual_release",
+              run: `/api/v1/runs/${UPDATE_PLAN}` } } });
+          }
+          return route.fallback();
+        });
+
+        await page.goto(`/apps/${CAPSULE_ID}#version`);
+        const version = page.getByTestId("app-version");
+        const update = version.getByTestId("app-update");
+        const status = version.getByTestId("app-release-status");
+        await expect(status).toContainText("バージョンを指定");
+        await expect(version.getByTestId("app-new-version")).toHaveCount(0);
+        await expect(version.getByTestId("app-review-published-tag")).toHaveCount(0);
+        await expect(update.getByRole("button", { name: "更新を準備", exact: true })).toHaveCount(0);
+        expect(checks).toHaveLength(1);
+        expect(posts).toHaveLength(0);
+
+        await version.getByText("バージョンを指定", { exact: true }).click();
+        const publishedTag = version.getByTestId("app-review-published-tag");
+        await expect(publishedTag).toContainText("v2.0.0");
+        await expect(version.getByTestId("app-published-tag-note")).toContainText("古い");
+        const manualInput = version.locator('input[name="versionRef"]');
+        await expect(manualInput).toHaveValue("");
+        const manualReview = version.getByRole("button", { name: "内容を確認", exact: true });
+        await expect(manualReview).toHaveCount(0);
+        await manualInput.fill("v1.5.0");
+        await expect(manualReview).toBeEnabled();
+        await manualInput.clear();
+        await expect(manualReview).toHaveCount(0);
+        expect(posts).toHaveLength(0);
+        const priceDetails = version.getByTestId("app-operator-revision-review").locator("details");
+        await priceDetails.locator("summary").click();
+        await expect(version.getByTestId("app-operator-revision-review")).toContainText("$0.10");
+        await expectNoHorizontalOverflow(page, "Japanese published tag choice at mobile width");
+
+        await publishedTag.click();
+        await expect.poll(() => checks.length).toBe(2);
+        await expect(status).toContainText("更新先が変わった");
+        await expect(status).toBeInViewport();
+        await expect(publishedTag).toBeInViewport();
+        await expect(version.getByTestId("app-published-tag-note")).toContainText(retargetedCommit.slice(0, 10));
+        expect(posts).toHaveLength(0);
+
+        await version.getByTestId("app-review-published-tag").click();
+        if (switchToViewer) {
+          await expect.poll(() => changedDevice).toBe(true);
+          await expect(version.getByRole("alert")).toContainText("この端末では");
+          await expect(version.getByRole("alert")).toBeInViewport();
+          await expect(version.getByRole("button", { name: "実行先と料金を再確認" })).toHaveCount(0);
+          await expect(version).not.toContainText("Web 版");
+          expect(errors).toEqual([]);
+          expect(posts).toHaveLength(0);
+          expect(unexpectedWrites).toEqual([]);
+          return;
+        }
+        await expect.poll(() => posts.length).toBe(1);
+        expect(checks).toHaveLength(3);
+        expect(posts[0]).toEqual({ ref: retargetedCommit, prepareInBackground: true, operatorRevisionReview: {
+          capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "fresh-manual-tag-price",
+          payer: "operator", acknowledged: true,
+        } });
+        expect(unexpectedWrites).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    for (const kind of ["operator", "customer"] as const) {
+      test(`an update shortcut opens the ${kind} quote without accepting a cached offer`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        await page.setViewportSize({ width: 375, height: 812 });
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const writes: string[] = [];
+        let reads = 0;
+        let revision = 1;
+        const customer = kind === "customer";
+        await page.route("**/api/v1/**", (route) => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
+            writes.push(`${request.method()} ${path}`);
+            return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+          }
+          if (path === base) return route.fulfill({ json: {
+            capsule: PORTABLE_CAPSULES.ws_alpha[0], installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: !customer, customerApprovalRequired: customer,
+          } });
+          if (path === `${base}/app`) return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              primaryAction: "view_resources", viewerRole: "owner",
+              version: { current: { ref: "main", commit: PORTABLE_SOURCE_COMMIT },
+                latest: { ref: "main", commit: NEW_COMMIT }, updateAvailable: true, stale: true, autoUpdate: false },
+            }),
+          } });
+          if (path === `${base}/revision-plans`) {
+            reads++;
+            return route.fulfill({ json: customer
+              ? { runnerProfileId: "owned", customerApprovalRequired: true, customerExecutionDestination: {
+                registrationId: "reg_sample", registrationRevision: revision, connectionId: "conn_example",
+                connectionRevision: `sha256:${"1".repeat(64)}`, destinationLabel: "My test cloud",
+              } }
+              : { runnerProfileId: "takoserver", customerApprovalRequired: false,
+                operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+                  capsuleId: CAPSULE_ID, priceReviewId: `price-${revision}` } } });
+          }
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const header = page.getByTestId("app-header-update");
+        const version = page.getByTestId("app-version");
+        const disclosure = version.getByTestId(customer ? "app-customer-runner-consent" : "app-operator-revision-review");
+        await header.click();
+        await expect(disclosure).toContainText(customer
+          ? "My test cloud Cloud usage charges follow the displayed connection's agreement."
+          : "Takoserver usage charges apply.", { useInnerText: true });
+        if (!customer) {
+          const priceDetails = disclosure.locator("details");
+          await expect(priceDetails).not.toHaveAttribute("open", "");
+          await priceDetails.locator("summary").click();
+          await expect(priceDetails).toContainText("$0.01 per started minute");
+          await expect(priceDetails).toContainText("up to $0.10");
+          await expect(priceDetails).toContainText("monthly base fee is charged once");
+        }
+        await expectNoHorizontalOverflow(page, "execution cost on the update shortcut");
+        await version.locator("details.ap-version-disclosure").first().locator("summary").click();
+        await expect(version.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
+        await showAppOverview(page);
+        await header.click();
+        await expect(disclosure).toBeVisible();
+        expect(writes).toEqual([]);
+        expect(reads).toBe(1);
+        // Only accepting the quote triggers a fresh comparison. A changed
+        // offer cannot be silently accepted by that same click.
+        revision++;
+        await version.getByTestId("app-update").getByRole("button", { name: "Check for updates", exact: true }).click();
+        await expect(version.getByRole("alert")).toContainText("execution destination or connection changed");
+        expect(reads).toBe(2);
+        await version.getByRole("button", { name: "Recheck destination and costs" }).click();
+        await expect.poll(() => reads).toBe(3);
+        await expect(version.getByTestId("app-update").getByRole("button", { name: "Check for updates", exact: true })).toBeEnabled();
+        await expect(version.getByRole("alert")).toHaveCount(0);
+        expect(writes).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    for (const kind of ["operator", "standalone", "customer"] as const) {
+      test(`a paid version retry on ${kind} shows terms once and stops on a changed quote`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        await page.setViewportSize({ width: 375, height: 812 });
+        const customer = kind === "customer";
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const writes: unknown[] = [];
+        const failed = lifecycleRun("r_failed_update", "plan", "failed", "2026-10-01T00:00:00.000Z", {
+          baseStateGeneration: 1, origin: { kind: "revision", ref: "v2.1.0" }, errorCode: "opentofu_plan_failed",
+        });
+        let quote = 1;
+        let blocked = !customer;
+        const standalone = kind === "standalone";
+        const billingReads: string[] = [];
+        await withBrowserBilling(page, "https://billing.example.test", standalone);
+        await page.context().route(url => url.origin === resolvePortableOrigin() &&
+          url.pathname === "/__takosumi/platform/web-billing", route => {
+          billingReads.push(route.request().method());
+          return route.fulfill({ json: { kind: "state", plan: portableBillingPlan({
+            state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+            active: { management: true, runtime: false }, available: ["runtime"],
+          }) } });
+        });
+        const registration = () => ({
+          registrationId: "reg_sample", registrationRevision: quote, connectionId: "conn_example",
+          connectionRevision: `sha256:${"a".repeat(64)}`,
+        });
+        await page.route("**/api/v1/**", (route) => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
+            writes.push({ path, body: request.postDataJSON() });
+            return route.fulfill({ status: 409, json: { error: "revision_already_current" } });
+          }
+          if (path === base) return route.fulfill({ json: {
+            capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: "sv_first" },
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: !customer, customerApprovalRequired: customer,
+          } });
+          if (path === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", state: "needs_attention", primaryAction: "retry", latestRun: failed,
+            problems: [{ code: "run_failed", runType: failed.type, runId: failed.id, severity: "error",
+              errorCode: "opentofu_plan_failed" }],
+          }) } });
+          if (path === `/api/v1/runs/${failed.id}`) return route.fulfill({ json: { run: failed } });
+          if (path === `${base}/revision-plans`) return route.fulfill({ json: customer
+            ? { runnerProfileId: "owned", customerApprovalRequired: true,
+                customerExecutionDestination: { ...registration(), destinationLabel: "My test cloud" } }
+            : { runnerProfileId: "takoserver", customerApprovalRequired: false, operatorExecutionReview: {
+                runnerProfileId: "takoserver", capsuleId: CAPSULE_ID,
+                ...(blocked ? { status: "spending_limit_reached" } : { status: "ready", priceReviewId: "price_" + quote }),
+              } },
+          });
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const card = page.getByTestId("app-problems");
+        const offer = card.getByTestId("retry-revision-offer");
+        if (blocked) {
+          await expect(card).toContainText("monthly spending limit");
+          const account = card.getByRole("link", { name: "Review subscription and spending limit" });
+          const destination = standalone ? "https://billing.example.test/account" : "/account/usage?intent=management";
+          await expect(account).toHaveAttribute("href", destination);
+          await expect(account).toHaveAttribute("target", "_blank");
+          expect(billingReads).toEqual([]);
+          await expect(account).toHaveAttribute("rel", "noopener noreferrer");
+          await expect(offer).toHaveCount(0);
+          expect(writes).toEqual([]);
+          await expect(card.getByRole("button", { name: "Recheck destination and costs" })).toBeEnabled();
+          // Returning from the trusted account route refreshes a read-only
+          // quote, without resuming the failed update.
+          const external: string[] = [];
+          await page.context().route("https://billing.example.test/**", route => {
+            external.push(route.request().url());
+            return route.fulfill({ status: 200, contentType: "text/html", body: "<title>Test account</title>" });
+          });
+          const opened = page.context().waitForEvent("page");
+          await account.click();
+          const billing = await opened;
+          await expect(billing).toHaveURL(new URL(destination, page.url()).href);
+          if (!standalone) {
+            await expect(billing.getByTestId("web-billing")).toContainText("$12");
+          }
+          expect(external).toEqual(standalone ? [destination] : []);
+          expect(billingReads).toEqual(standalone ? [] : ["GET"]);
+          expect(writes).toEqual([]);
+          blocked = false;
+          await billing.close();
+          await page.bringToFront();
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        }
+        const retry = offer.getByRole("button", {
+          name: "Retry update", exact: true,
+        });
+        await expect(offer).toContainText("v2.1.0");
+        await expect(offer).toContainText(customer ? "My test cloud" : "Takoserver");
+        await expect(card.locator('a[href^="https://billing.example.test/"]')).toHaveCount(0);
+        if (customer) await expect(offer).not.toContainText("$0.20");
+        else {
+          await expect(offer).not.toContainText("$0.20");
+          await offer.locator("details summary").click();
+          await expect(offer).toContainText("$0.10");
+        }
+        await expect(page.getByTestId("app-status-pill")).toBeHidden();
+        await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
+        await expect(card).toHaveAccessibleName("Needs attention");
+        await expectNoHorizontalOverflow(page, "retry costs");
+        await expect(card.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+        expect(writes).toEqual([]);
+        // Changing the quote invalidates the visible action, even on the same destination.
+        quote++;
+        await retry.click();
+        await expect(card).toContainText("execution destination or connection changed");
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(retry).toBeEnabled();
+        expect(writes).toEqual([]);
+        await retry.click();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect.poll(() => writes).toEqual([{
+          path: `${base}/revision-plans`,
+          body: customer
+            ? { ref: "v2.1.0", customerExecutionConsent: {
+                ...registration(), runnerProfileId: "owned", acceptedCustomerComputeCost: true,
+              } }
+            : { ref: "v2.1.0", prepareInBackground: true, operatorRevisionReview: {
+                capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "price_2", payer: "operator", acknowledged: true,
+              } },
+        }]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    test("a contradictory teardown or uncertain first Apply offers history without a retry or discard", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const errors = pageErrors(page);
+      const writes: string[] = [];
+      let applied = true;
+      await page.route("**/api/v1/**", (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
+          writes.push(`${request.method()} ${path}`);
+          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+        }
+        const status = applied ? "error" : "pending";
+        if (path === base) return route.fulfill({ json: {
+          capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], status, currentStateGeneration: applied ? 2 : 0 },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `${base}/app`) {
+          const runType = applied ? "destroy_apply" : "apply";
+          const errorCode = applied ? "uninstall_state_mismatch" : "runner_mutation_indeterminate";
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", state: "needs_attention", status, primaryAction: "none", applied,
+            latestRun: lifecycleRun("r_uncertain", runType, applied ? "succeeded" : "failed",
+              "2026-10-01T00:00:00.000Z", applied ? {} : { errorCode }),
+            problems: [{ code: applied ? "capsule_error" : "run_failed", severity: "error",
+              runId: "r_uncertain", runType, errorCode }],
+            // A cached response from the earlier host may still say discard.
+            uninstall: { mode: applied ? "none" : "discard", impact: { usedBy: [] } },
+          }) } });
+        }
+        return route.fallback();
+      });
+      for (applied of [true, false]) {
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const problems = page.getByTestId("app-problems");
+        await expect(problems).toContainText(applied ? "history shows a completed removal" : "outcome is unknown");
+        await expect(problems.getByRole("button", { name: /try again|retry|discard/i })).toHaveCount(0);
+        await problems.locator("details.ap-problem-details > summary").click();
+        await expect(problems.locator('a[href="/runs/r_uncertain"]')).toBeVisible();
+        await expect(page.getByTestId("app-overview-uninstall")).toBeDisabled();
+        await openAppPane(page, "danger");
+        await expect(page.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true })).toBeDisabled();
+        if (!applied) await expect(page.getByTestId("app-detach-from-takosumi")).toHaveCount(0);
+      }
+      expect(writes).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
     test("a stopped uninstall explains the reservation permissions and only offers cancellation when allowed", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const now = new Date().toISOString();
@@ -478,6 +1210,73 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         expect(mutations).toEqual([]);
       });
     }
+
+    test("current version with a different workspace is hidden and retry restores export without writes", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.route(url => url.origin === resolvePortableOrigin() &&
+        url.pathname === "/.well-known/takosumi", route => route.fulfill({
+        json: createTakosumiWellKnownDocument({
+          origin: new URL(route.request().url()).origin, extensions: ["takosumi.state-export.v1"],
+        }, true),
+      }));
+      const current = {
+        id: "sv_custody_current", capsuleId: CAPSULE_ID, workspaceId: "ws_alpha", environment: "production",
+        generation: 2, createdByRunId: "run_custody_current", createdAt: "2026-11-21T00:00:00.000Z",
+      };
+      const writes: string[] = [];
+      let reads = 0;
+      let history = 0;
+      await page.route("**/api/v1/**", route => {
+        const req = route.request();
+        const path = new URL(req.url()).pathname;
+        if (req.method() !== "GET") writes.push(req.method());
+        if (path === `/api/v1/capsules/${CAPSULE_ID}`) return route.fulfill({ json: {
+          capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: current.id, currentStateGeneration: current.generation },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) {
+          history++;
+          const previous = { ...current, id: "sv_earlier", generation: 1, createdByRunId: "run_prev" };
+          return route.fulfill({ json: { stateVersions: history === 1
+            ? [current, { ...previous, capsuleId: "cap_other" }]
+            : [current, previous] } });
+        }
+        if (path !== `/api/v1/state-versions/${current.id}`) return route.fallback();
+        reads++;
+        if (reads === 1) return route.fulfill({ json: { stateVersion: { ...current, workspaceId: "ws_other" } } });
+        if (reads === 2) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+        return route.fulfill({ json: { stateVersion: current } });
+      });
+      await page.goto(`/apps/${CAPSULE_ID}#version`, { waitUntil: "domcontentloaded" });
+      const section = page.getByTestId("app-version");
+      const info = section.getByTestId("app-version-read-error");
+      await expect(section).toBeVisible();
+      await expect.poll(() => reads).toBe(1);
+      await expect(section.getByTestId("state-export")).toHaveCount(0);
+      await expect(info).toBeVisible();
+      const retry = info.getByRole("button", { name: "Retry" });
+      await retry.click();
+      await expect.poll(() => reads).toBe(2);
+      await expect(info).toBeVisible();
+      await expect(section.getByTestId("state-export")).toHaveCount(0);
+      await expectNoHorizontalOverflow(page, "Current version retry");
+      await retry.click();
+      await expect(section.getByTestId("state-export")).toHaveAttribute("href",
+        `/account/state-export?workspaceId=ws_alpha&capsuleId=${CAPSULE_ID}`);
+      await expect(info).toHaveCount(0);
+      expect([reads, history, writes]).toEqual([3, 0, []]);
+
+      await section.locator("summary").filter({ hasText: "Go back to a previous version" }).click();
+      await expect(section.getByText("Couldn't load previous versions.", { exact: true })).toBeVisible();
+      const rollback = section.getByRole("button", { name: "Go back to this version", exact: true });
+      await expect(rollback).toHaveCount(0);
+      await section.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(rollback).toBeEnabled();
+      await expect(section.getByTestId("state-export")).toHaveAttribute("href",
+        `/account/state-export?workspaceId=ws_alpha&capsuleId=${CAPSULE_ID}`);
+      expect([reads, history, writes]).toEqual([3, 2, []]);
+    });
 
     for (const stalled of [false, true]) test(stalled
       ? "previous versions share one deadline, hide a refused page and recover with reads only"
@@ -668,7 +1467,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const versions = review.getByTestId("app-rollback-versions");
         await expect(versions).toContainText(currentRef);
         await expect(versions).toContainText(oldRef);
-        await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+        await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       };
       await verifyReview();
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -1842,6 +2641,91 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(configurationBodies).toHaveLength(1);
     });
 
+    test("an installed app can recover a missing connection without guessing a replacement", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const capsuleId = "cap_connection_recovery";
+      const configId = `cfg_${capsuleId}`;
+      const missingConnectionId = "pc_cloudflare_removed";
+      let replacementAvailable = false;
+      const inventoryReads: string[] = [];
+      const writes: string[] = [];
+      await page.route("**/api/v1/**", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (request.method() !== "GET") writes.push(`${request.method()} ${path}`);
+        if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{
+          capsuleId, name: "Connection recovery", role: "owner", state: "installed", primaryAction: "open",
+        }] } });
+        if (path === `/api/v1/capsules/${capsuleId}`) return route.fulfill({ json: { capsule: {
+          id: capsuleId, workspaceId: "ws_alpha", name: "Connection recovery", slug: "connection-recovery",
+          sourceId: `src_${capsuleId}`, installConfigId: configId, environment: "production",
+          currentStateVersionId: "sv_connection_recovery", currentStateGeneration: 1, status: "active",
+          freshness: "fresh", createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+        }, installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD } } });
+        if (path === `/api/v1/capsules/${capsuleId}/app`) return route.fulfill({ json: {
+          app: appView(capsuleId, "Connection recovery"),
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/provider-bindings`) return route.fulfill({ json: { providerBindingSet: {
+          id: "pbs_connection_recovery", workspaceId: "ws_alpha", capsuleId, environment: "production",
+          bindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: missingConnectionId }],
+          createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+        } } });
+        if (path === `/api/v1/capsule-configs/${configId}`) return route.fulfill({ json: { installConfig: {
+          id: configId, workspaceId: "ws_alpha", name: "Connection recovery",
+          sourceSelector: { kind: "git", url: "https://github.com/example/connection-recovery.git", ref: "main", path: "." },
+          policy: {}, variableMapping: {}, outputAllowlist: {}, interfaceBlueprints: [],
+          createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+        } } });
+        if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/runs`) return route.fulfill({ json: { runs: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/current-resource-inventory`) return route.fulfill({ json: { inventory: null } });
+        if (path === `/api/v1/capsules/${capsuleId}/usage-summary`) return route.fulfill({ json: {
+          summary: { capsuleId, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0 },
+        } });
+        if (path === "/api/v1/connections" || path === "/api/v1/provider-connections") {
+          inventoryReads.push(url.search);
+          const direct = PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1];
+          const choices = replacementAvailable ? [
+            { ...direct, id: "pc_cloudflare_replacement", displayName: "Replacement Cloudflare" },
+            { ...direct, id: "pc_unrelated_aws", displayName: "AWS account", provider: "aws",
+              providerSource: "registry.opentofu.org/hashicorp/aws" },
+          ] : [];
+          return route.fulfill({ json: path === "/api/v1/connections"
+            ? { connections: choices } : { providerConnections: choices } });
+        }
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${capsuleId}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "connections");
+      const settings = page.getByTestId("app-settings");
+      await expect(settings.getByTestId("app-connection-empty")).toBeVisible();
+      await expect(settings.locator("select")).toHaveCount(0);
+      const addConnection = settings.getByRole("button", { name: "Add a connection", exact: true });
+      await expect(addConnection).toHaveAttribute("aria-controls", "app-connect-0");
+      await addConnection.click();
+      await expect(settings.locator("#app-connect-0")).toBeVisible();
+      await expect(settings.getByTestId("app-connection-empty")).toHaveCount(0);
+      expect(writes).toEqual([]);
+
+      // A later inventory read returns one compatible Cloudflare connection
+      // and one unrelated provider. It must remain an explicit blank choice.
+      replacementAvailable = true;
+      await settings.getByRole("button", { name: "Refresh connections", exact: true }).click();
+      const connection = settings.getByTestId("app-connection-row").locator("select");
+      await expect(connection).toBeVisible();
+      await expect(connection).toHaveValue("");
+      await expect(connection.locator('option[value=""]')).toHaveText("Choose a connection");
+      await expect(connection.locator('option[value="pc_cloudflare_replacement"]')).toHaveCount(1);
+      await expect(connection.locator('option[value="pc_unrelated_aws"]')).toHaveCount(0);
+      await expect(connection.locator(`option[value="${missingConnectionId}"]`)).toHaveCount(0);
+      await expect(settings.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
+      expect(inventoryReads.length).toBeGreaterThanOrEqual(2);
+      expect(inventoryReads.every((query) => query === "" || query === "?workspaceId=ws_alpha")).toBe(true);
+      expect(writes).toEqual([]);
+    });
+
     test("target user inputs recover a failed update and stop at explicit Plan review", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const errors = pageErrors(page);
@@ -1866,7 +2750,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const request = route.request(), url = new URL(request.url()), path = url.pathname;
         if (request.method() !== "GET") writes.push({ path, key: request.headers()["idempotency-key"], body: request.postDataJSON() });
         if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{ capsuleId: id, name: "Input recovery fixture", role: "owner", state: "installed", primaryAction: "retry", screens: [] }] } });
-        if (path === base) return route.fulfill({ json: { capsule: capsule(), installConfigReAdoption: { authorityGuard: context.authorityGuard } } });
+        if (path === base) return route.fulfill({ json: { capsule: capsule(), operatorApprovalRequired: true,
+          customerApprovalRequired: false, installConfigReAdoption: { authorityGuard: context.authorityGuard } } });
+        if (path === `${base}/revision-plans` && request.method() === "GET") return route.fulfill({ json: {
+          runnerProfileId: "takoserver", customerApprovalRequired: false,
+          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver", capsuleId: id,
+            priceReviewId: failed ? "adoption-current" : "initial-version" },
+        } });
         if (path === `${base}/app`) return route.fulfill({ json: failed
           ? adopted ? core.appAfterAdoption : core.appBefore
           : { app: { ...core.appBefore.app, state: "installed", primaryAction: "none", problems: [], latestRun: undefined } },
@@ -1910,29 +2800,414 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await version.locator(".ap-version-form input").fill(context.targetRef);
       await version.locator(".ap-version-form button[type=submit]").click();
       const form = page.getByTestId("app-target-inputs");
-      await expect(form.getByRole("button", { name: "Read target inputs", exact: true })).toBeVisible();
+      await expect(form.getByRole("button", { name: "Show settings", exact: true })).toBeVisible();
       expect(contextReads).toBe(0);
       // Fresh reload loses local catch state; the separate failed-Plan hint remains.
       await page.reload({ waitUntil: "domcontentloaded" });
-      await form.getByRole("button", { name: "Read target inputs", exact: true }).click();
-      await expect(form.getByRole("combobox", { name: "How to use Release note", exact: true })).toHaveValue("unresolved");
-      await form.getByRole("button", { name: "Adopt settings and review changes", exact: true }).click();
+      await form.getByRole("button", { name: "Show settings", exact: true }).click();
+      await expect(form.getByRole("combobox", { name: "Setting for Release note", exact: true })).toHaveValue("unresolved");
+      await form.getByRole("button", { name: "Review changes", exact: true }).click();
       expect(writes).toHaveLength(1);
-      await form.getByRole("combobox", { name: "How to use Release note", exact: true }).selectOption("set");
+      await form.getByRole("combobox", { name: "Setting for Release note", exact: true }).selectOption("set");
       await form.getByRole("textbox", { name: "Release note", exact: true }).fill(core.adoptionRequest.reviewedUserVariables.release_note);
-      await form.getByRole("combobox", { name: "How to use Clear optional", exact: true }).selectOption("unset");
-      await form.getByRole("button", { name: "Adopt settings and review changes", exact: true }).click();
-      await expect(page.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      const optionalSettings = form.getByTestId("re-adoption-optional-settings");
+      await expect(optionalSettings).not.toHaveAttribute("open", "");
+      await optionalSettings.locator("summary").click();
+      await form.getByRole("combobox", { name: "Setting for Clear optional", exact: true }).selectOption("unset");
+      const submitInputs = form.getByRole("button", { name: "Review changes", exact: true });
+      await submitInputs.click();
+      const quote = page.getByRole("dialog");
+      await expect(quote).toContainText("Takoserver usage charges apply.");
+      const priceDetails = quote.locator("details.tg-confirm-details");
+      await expect(priceDetails).not.toHaveAttribute("open", "");
+      await priceDetails.locator("summary").click();
+      await expect(priceDetails).toContainText("$0.01 per started minute");
+      await expect(priceDetails).toContainText("up to $0.10");
+      await expect(priceDetails).toContainText("monthly base fee is charged once");
+      await quote.getByRole("button", { name: "Cancel" }).click();
+      await expect(form.getByRole("textbox", { name: "Release note", exact: true })).toBeEditable();
+      await expect(form.getByRole("textbox", { name: "Release note", exact: true }))
+        .toHaveValue(core.adoptionRequest.reviewedUserVariables.release_note);
+      expect(writes).toHaveLength(1);
+      await submitInputs.click();
+      await expect(quote).toHaveAccessibleName("Prepare update");
+      await expect(quote).toContainText("Takoserver usage charges apply.");
+      await quote.getByRole("button", { name: "Prepare update", exact: true }).click();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       expect(contextReads).toBe(1);
       expect(writes.map(write => write.path)).toEqual([`${base}/revision-plans`, `${base}/install-config-re-adoptions`, `${base}/revision-plans`]);
-      expect(writes[1]!.body).toEqual({ baseInstallConfigId: context.baseInstallConfigId, sourceSnapshotId: context.sourceSnapshotId,
+      expect(writes[1]!.body).toEqual({ revisionPlanId: context.revisionPlanId,
+        baseInstallConfigId: context.baseInstallConfigId, sourceSnapshotId: context.sourceSnapshotId,
         reason: "Review declared target user inputs", expected: { authorityGuard: context.authorityGuard },
         reviewedUserVariables: core.adoptionRequest.reviewedUserVariables });
-      expect(writes[2]!.body).toEqual({ ref: context.targetRef });
+      const review = { runnerProfileId: "takoserver", capsuleId: id, payer: "operator", acknowledged: true };
+      expect(writes[0]!.body).toEqual({ ref: context.targetRef,
+        prepareInBackground: true, operatorRevisionReview: { ...review, priceReviewId: "initial-version" } });
+      expect(writes[2]!.body).toEqual({ ref: context.targetRef,
+        prepareInBackground: true, operatorRevisionReview: { ...review, priceReviewId: "adoption-current" } });
       expect(writes[1]!.key).toBeTruthy();
       expect(writes[2]!.key).not.toBe(writes[1]!.key);
       expect(writes.some(write => /\/(apply|approve)$/u.test(write.path))).toBe(false);
       expect(errors).toEqual([]);
+    });
+
+    test("a protected-input revision diagnostic opens the settings step without a failed Plan or extra click", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const capsuleId = "cap_required_private_settings";
+      const sourceId = `src_${capsuleId}`;
+      const configId = `cfg_${capsuleId}`;
+      const revisionPlanId = "revision_requires_private_settings";
+      const context = {
+        capsuleId, revisionPlanId, sourceId, sourceSnapshotId: "snapshot_requires_private_settings",
+        targetRef: "release/with-passcode", resolvedCommit: "c".repeat(40), modulePath: ".",
+        currentInstallConfigId: configId, currentStateGeneration: 1, currentStateVersionId: "state_required_private_settings",
+        authorityGuard: AUTHORITY_GUARD, baseInstallConfigId: "generic_opentofu",
+        moduleSecretInputRequired: true,
+        moduleSecretInputs: [{ name: "deploy_passcode", label: { en: "Deployment passcode", ja: "デプロイ用パスコード" } }],
+        variables: [{ name: "private_inputs_version", type: "string", required: false, sensitive: false,
+          userEditable: true, advanced: true, format: "secret_revision", label: { en: "Private inputs version" },
+          currentValue: { status: "present", value: "version-before-passcode" } }],
+      };
+      const writes: Array<{ path: string; body: unknown }> = [];
+      const contextReads: string[] = [];
+      await page.route("**/api/v1/**", async route => {
+        const request = route.request(), url = new URL(request.url()), path = url.pathname;
+        if (request.method() !== "GET") writes.push({ path, body: request.postDataJSON() });
+        if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{ capsuleId, name: "Private version", role: "owner",
+          state: "installed", primaryAction: "open" }] } });
+        if (path === `/api/v1/capsules/${capsuleId}`) return route.fulfill({ json: {
+          capsule: { id: capsuleId, workspaceId: "ws_alpha", name: "Private version", slug: "private-version", sourceId,
+            installConfigId: configId, environment: "production", currentStateVersionId: "state_required_private_settings",
+            currentStateGeneration: 1, status: "active", freshness: "fresh", createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/app`) return route.fulfill({ json: { app: appView(capsuleId, "Private version", {
+          viewerRole: "owner", version: { updateAvailable: false, stale: false, autoUpdate: false,
+            current: { ref: "main", commit: "d".repeat(40) } },
+        }) } });
+        if (path === `/api/v1/capsules/${capsuleId}/revision-plans` && request.method() === "POST") {
+          return route.fulfill({ status: 200, json: { nextAction: "none", revisionPlan: {
+            id: revisionPlanId, operation: "revision", capsuleId, sourceId, sourceSnapshotId: context.sourceSnapshotId,
+            phase: "failed", revision: { targetRef: context.targetRef },
+            diagnostic: { code: "revision_protected_input_required", message: "protected setting must be entered" },
+          } } });
+        }
+        if (path === `/api/v1/capsules/${capsuleId}/install-config-re-adoption-context`) {
+          expect(url.search).toBe(`?revisionPlanId=${revisionPlanId}`);
+          contextReads.push(url.search);
+          return route.fulfill({ json: { installConfigReAdoptionContext: context } });
+        }
+        if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/runs`) return route.fulfill({ json: { runs: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/provider-bindings`) return route.fulfill({ json: {
+          providerBindingSet: { id: "pbs_required_private_settings", capsuleId, workspaceId: "ws_alpha", environment: "production", bindings: [] },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/current-resource-inventory`) return route.fulfill({ json: { inventory: null } });
+        if (path === `/api/v1/capsules/${capsuleId}/usage-summary`) return route.fulfill({ json: { summary: {
+          capsuleId, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0,
+        } } });
+        if (path === `/api/v1/capsule-configs/${configId}`) return route.fulfill({ json: { installConfig: {
+          id: configId, name: "Private version", workspaceId: "ws_alpha", policy: {}, variableMapping: {}, outputAllowlist: {}, interfaceBlueprints: [],
+          createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z",
+        } } });
+        return route.fallback();
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`/apps/${capsuleId}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "version");
+      const version = page.getByTestId("app-version");
+      await version.locator("details.ap-version-disclosure").nth(2).locator("summary").click();
+      await version.locator(".ap-version-form input").fill(context.targetRef);
+      await version.locator(".ap-version-form button[type=submit]").click();
+      const form = page.getByTestId("app-target-inputs");
+      await expect(form.getByTestId("protected-input-required-prompt")).toContainText("Enter the settings this version requires.");
+      await expect(form.getByLabel("Deployment passcode", { exact: true })).toBeVisible();
+      await expect(form.getByLabel("Deployment passcode", { exact: true })).toHaveAttribute("type", "password");
+      await expect(form.getByRole("alert")).toHaveCount(0);
+      await expectNoHorizontalOverflow(page, "required private settings at 390px");
+      expect(contextReads).toEqual([`?revisionPlanId=${revisionPlanId}`]);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!.path).toBe(`/api/v1/capsules/${capsuleId}/revision-plans`);
+      expect(JSON.stringify(writes[0]!.body)).not.toContain("protected setting must be entered");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await expectNoHorizontalOverflow(page, "required private settings at 1440px");
+      expect(errors).toEqual([]);
+    });
+
+    test("an owner can rotate saved private values from settings through an update review only", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const capsuleId = "cap_private_rotation";
+      const configId = `cfg_${capsuleId}`;
+      const sourceId = `src_${capsuleId}`;
+      const nextConfigId = `${configId}_next`;
+      const targetRunId = "run_private_rotation_plan";
+      const writes: Array<{ path: string; body: unknown }> = [];
+      const contextReads: string[] = [];
+      let role: "owner" | "member" = "owner";
+      const capsule = () => ({ id: capsuleId, workspaceId: "ws_alpha", name: "Private app", slug: "private-app",
+        sourceId, installConfigId: configId, environment: "production", currentStateVersionId: "state_private_current",
+        currentStateGeneration: 1, status: "active", freshness: "fresh", createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z" });
+      const context = {
+        target: "current", capsuleId, sourceId, sourceSnapshotId: "snapshot_private_current", targetRef: "main",
+        resolvedCommit: "a".repeat(40), modulePath: ".", currentInstallConfigId: configId,
+        currentStateGeneration: 1, currentStateVersionId: "state_private_current", authorityGuard: AUTHORITY_GUARD,
+        baseInstallConfigId: "generic_opentofu", moduleSecretInputRequired: false,
+        moduleSecretInputs: [
+          { name: "admin_passcode", label: { en: "Admin passcode", ja: "管理パスコード" } },
+          { name: "service_token", label: { en: "Service token", ja: "サービス用トークン" } },
+        ],
+        variables: [{ name: "private_inputs_version", type: "string", required: false, sensitive: false,
+          userEditable: true, advanced: true, format: "secret_revision", label: { en: "Private inputs version" },
+          currentValue: { status: "present", value: "version-one" } }],
+      };
+      const planRun = { ...lifecycleRun(targetRunId, "plan", "succeeded", "2026-10-02T00:00:00.000Z", { capsuleId }),
+        summary: { add: 0, change: 1, destroy: 0 }, policyStatus: "pass", planResources: [] };
+      await page.route("**/api/v1/**", async route => {
+        const request = route.request(), url = new URL(request.url()), path = url.pathname;
+        if (request.method() !== "GET") writes.push({ path, body: request.postDataJSON() });
+        if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{ capsuleId, name: "Private app", role,
+          state: "installed", primaryAction: "open" }] } });
+        if (path === `/api/v1/capsules/${capsuleId}`) return route.fulfill({ json: {
+          capsule: capsule(), installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/app`) return route.fulfill({ json: { app: appView(capsuleId, "Private app", {
+          viewerRole: role, hasModuleSecrets: role === "owner" ? true : undefined,
+          version: { updateAvailable: false, stale: false, autoUpdate: false },
+        }) } });
+        if (path === `/api/v1/capsules/${capsuleId}/install-config-re-adoption-context`) {
+          contextReads.push(url.search);
+          expect(url.search).toBe("?target=current");
+          return route.fulfill({ json: { installConfigReAdoptionContext: context } });
+        }
+        if (path === `/api/v1/capsules/${capsuleId}/install-config-re-adoptions`) return route.fulfill({ json: {
+          capsule: { ...capsule(), installConfigId: nextConfigId, currentStateGeneration: 1,
+            currentStateVersionId: "state_private_current" },
+          installConfigReAdoption: { replayed: false, targetInstallConfigId: nextConfigId,
+            sourceSnapshotId: context.sourceSnapshotId },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/revision-plans` && request.method() === "POST") return route.fulfill({ status: 201, json: {
+          revisionPlan: { id: "revision_private_rotation", operation: "revision", phase: "review_ready", generation: 1,
+            capsuleId, sourceId, sourceSnapshotId: context.sourceSnapshotId, planRunId: targetRunId,
+            revision: { targetRef: context.targetRef, base: { installConfigId: nextConfigId,
+              capsuleStateGeneration: 1, capsuleStateVersionId: "state_private_current" } } },
+          nextAction: "review_run", links: { self: "/api/v1/revision-plans/revision_private_rotation", run: `/api/v1/runs/${targetRunId}` },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/provider-bindings`) return route.fulfill({ json: {
+          providerBindingSet: { id: "pbs_private_rotation", workspaceId: "ws_alpha", capsuleId, environment: "production", bindings: [] },
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/runs`) return route.fulfill({ json: { runs: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/current-resource-inventory`) return route.fulfill({ json: { inventory: null } });
+        if (path === `/api/v1/capsules/${capsuleId}/usage-summary`) return route.fulfill({ json: { summary: {
+          capsuleId, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0,
+        } } });
+        if (path === `/api/v1/capsule-configs/${configId}` || path === `/api/v1/capsule-configs/${nextConfigId}`) return route.fulfill({ json: {
+          installConfig: { id: path.endsWith("_next") ? nextConfigId : configId, name: "Private app", workspaceId: "ws_alpha",
+            policy: {}, variableMapping: {}, outputAllowlist: {}, interfaceBlueprints: [],
+            createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z" },
+        } });
+        if (path === `/api/v1/runs/${targetRunId}`) return route.fulfill({ json: { run: planRun } });
+        if (path === `/api/v1/runs/${targetRunId}/cost`) return route.fulfill({ json: { cost: {
+          runId: targetRunId, billingMode: "disabled", estimatedUsdMicros: 0, ratingStatus: "not_applicable", blocked: false, reasons: [],
+        } } });
+        if (path === `/api/v1/runs/${targetRunId}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        if (path === `/api/v1/runs/${targetRunId}/stream`) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+        if (path === "/api/v1/connections") return route.fulfill({ json: { connections: [] } });
+        return route.fallback();
+      });
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`/apps/${capsuleId}#settings`, { waitUntil: "domcontentloaded" });
+      const settings = page.getByTestId("app-settings");
+      const rotation = settings.getByTestId("app-target-inputs");
+      await expect(rotation.getByRole("heading", { name: "Passcodes and other settings", exact: true })).toBeVisible();
+      expect(contextReads).toEqual([]); // Owner-only entry does not fetch until asked.
+      await expectNoHorizontalOverflow(page, "private settings at 390px");
+      await rotation.getByRole("button", { name: "Change passcodes and settings", exact: true }).click();
+      await expect(rotation.getByTestId("re-adoption-module-secrets")).toBeVisible();
+      await expect(rotation.getByLabel("Admin passcode", { exact: true })).toHaveCount(0);
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await expectNoHorizontalOverflow(page, "private settings at 1440px");
+      await rotation.getByRole("button", { name: "Change passcodes and settings", exact: true }).click();
+      const adminPasscode = rotation.getByLabel("Admin passcode", { exact: true });
+      const serviceToken = rotation.getByLabel("Service token", { exact: true });
+      await expect(adminPasscode).toHaveAttribute("type", "password");
+      await adminPasscode.fill("fixture-admin-passcode");
+      await serviceToken.fill("fixture-service-token");
+      const details = rotation.getByTestId("re-adoption-secret-revision-details");
+      await expect(details).toBeVisible();
+      await details.locator("summary").click();
+      const generatedVersion = await details.locator("code").textContent();
+      expect(generatedVersion).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+      await rotation.getByRole("button", { name: "Review changes", exact: true }).click();
+      await page.getByRole("button", { name: "Return to review", exact: true }).click();
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "version");
+      await page.getByRole("checkbox", { name: "I reviewed these changes", exact: true }).check();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+      expect(contextReads).toEqual(["?target=current"]);
+      expect(writes.map(write => write.path)).toEqual([
+        `/api/v1/capsules/${capsuleId}/install-config-re-adoptions`,
+        `/api/v1/capsules/${capsuleId}/revision-plans`,
+      ]);
+      expect(writes[0]!.body).toMatchObject({
+        sourceSnapshotId: context.sourceSnapshotId, target: "current",
+        moduleSecretValues: { admin_passcode: "fixture-admin-passcode", service_token: "fixture-service-token" },
+        reviewedUserVariables: { private_inputs_version: generatedVersion },
+      });
+      expect(JSON.stringify(writes[1]!.body)).not.toContain("fixture-admin-passcode");
+      expect(JSON.stringify(writes[1]!.body)).not.toContain("fixture-service-token");
+      expect(writes.some(write => /\/(apply|approve)$/u.test(write.path))).toBe(false);
+      expect(errors).toEqual([]);
+
+      role = "member";
+      await page.goto(`/apps/${capsuleId}#settings`, { waitUntil: "domcontentloaded" });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-settings").getByTestId("app-target-inputs")).toHaveCount(0);
+      expect(contextReads).toEqual(["?target=current"]); // No private context request for a member.
+    });
+
+    test.describe("customer Cloudflare installed Plan review", () => {
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const reviewId = `aer_${Date.now()}_${"a".repeat(32)}_${"b".repeat(64)}`;
+      const failedUpdateId = "run_customer_update_plan_failed";
+      const reviewedPlanId = "run_customer_reviewed_plan";
+      type Write = { path: string; body: unknown; approval: string | undefined };
+
+      async function fixture(page: Page, path: "drift" | "update", scenario: "current" | "changed" | "other-payer" = "current") {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        const errors = pageErrors(page);
+        const writes: Write[] = [];
+        await withBrowserBilling(page);
+        const capsule = {
+          ...PORTABLE_CAPSULES.ws_alpha[0], currentStateGeneration: 2,
+          currentStateVersionId: "sv_customer_current",
+        };
+        const failedUpdate = lifecycleRun(failedUpdateId, "plan", "failed", "2026-10-20T00:00:00.000Z", {
+          baseStateGeneration: 2, origin: { kind: "update" }, errorCode: "plan_failed",
+        });
+        const reviewedPlan = {
+          ...lifecycleRun(reviewedPlanId, "plan", "succeeded", "2026-10-21T00:00:00.000Z", {
+            baseStateGeneration: 2, origin: { kind: "update" },
+          }),
+          policyStatus: "pass", summary: { add: 0, change: 1, destroy: 0 }, planResources: [],
+        };
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const { pathname } = new URL(request.url());
+          if (request.method() !== "GET") writes.push({
+            path: pathname, body: request.postData() ? request.postDataJSON() : undefined,
+            approval: request.headers()["x-takosumi-execution-approval"],
+          });
+          if (pathname === base && request.method() === "GET") return route.fulfill({ json: { capsule,
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            customerApprovalRequired: true, operatorApprovalRequired: false } });
+          if (pathname === `${base}/app` && request.method() === "GET") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              viewerRole: "owner", state: "needs_attention", applied: true,
+              primaryAction: path === "update" ? "retry" : "open",
+              problems: path === "update"
+                ? [{ code: "run_failed", severity: "error", runId: failedUpdateId,
+                  runType: "plan", errorCode: "plan_failed" }]
+                : [{ code: "drift_detected", severity: "warning",
+                  driftSummary: { add: 0, change: 1, destroy: 0 } }],
+              ...(path === "update" ? { latestRun: failedUpdate } : {}),
+            }),
+          } });
+          if (pathname === `${base}/runs` && request.method() === "GET") return route.fulfill({
+            json: { runs: path === "update" ? [failedUpdate] : [] },
+          });
+          if (pathname === `/api/v1/runs/${failedUpdateId}` && request.method() === "GET")
+            return route.fulfill({ json: { run: failedUpdate } });
+          if (pathname === `/api/v1/runs/${reviewedPlanId}` && request.method() === "GET")
+            return route.fulfill({ json: { run: reviewedPlan } });
+          if (pathname === `/api/v1/runs/${reviewedPlanId}/cost` && request.method() === "GET")
+            return route.fulfill({ json: { cost: { runId: reviewedPlanId, billingMode: "disabled",
+              estimatedUsdMicros: 0, ratingStatus: "not_applicable", blocked: false, reasons: [] } } });
+          if (pathname === `${base}/plan-review` && request.method() === "POST") return route.fulfill({
+            json: { executionReview: { reviewId, action: "plan", capsuleId: CAPSULE_ID,
+              ...(scenario === "other-payer"
+                ? { runnerProfileId: "operator", computeProvider: "operator", destinationLabel: "Takoserver" }
+                : { runnerProfileId: "registered_x", computeProvider: "customer", destinationLabel: "Cloudflare Containers" }) } },
+          });
+          if (pathname === `${base}/plan` && request.method() === "POST") return route.fulfill(scenario === "changed"
+            ? { status: 409, json: { error: { code: "app_execution_review_changed",
+              message: "The reviewed execution changed." } } }
+            : { status: 201, json: { run: reviewedPlan } });
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}#attention`, { waitUntil: "domcontentloaded" });
+        return { errors, writes, reviewId };
+      }
+
+      for (const path of ["drift", "update"] as const) {
+        test(`${path} on a customer Cloudflare runner reviews once and sends one confirmed Plan`, async ({ page }) => {
+          const { errors, writes, reviewId } = await fixture(page, path);
+          const offer = page.getByTestId("customer-plan-offer");
+          await expect(offer).toBeVisible();
+          await expect(offer).toContainText("Cloudflare Containers");
+          await expect(offer).toContainText("利用料は接続先で精算");
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          if (path === "update") await capture(page, "customer-plan-review");
+          expect(writes).toEqual([{ path: `${base}/plan-review`, body: {}, approval: undefined }]);
+          const action = offer.getByRole("button", { name: path === "drift" ? "更新を確認" : "変更を再確認", exact: true });
+          let release!: () => void;
+          const held = new Promise<void>(resolve => { release = resolve; });
+          await page.route(`**${base}/plan`, async route => {
+            await held;
+            await route.fallback();
+          });
+          await action.focus();
+          try {
+            await action.press("Enter");
+            await expect(action).toHaveAttribute("aria-busy", "true");
+            await expect(action).toBeFocused();
+            await action.press("Enter");
+          } finally { release(); }
+          await expect(page.getByRole("heading", { name: "適用する変更" })).toBeVisible();
+          await expect.poll(() => writes.length).toBe(2);
+          expect(writes).toEqual([
+            { path: `${base}/plan-review`, body: {}, approval: undefined },
+            { path: `${base}/plan`, body: {}, approval: `confirm:${reviewId}` },
+          ]);
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          expect(errors).toEqual([]);
+        });
+      }
+
+      test("a changed payer cannot replace the registered cloud in a Plan preview", async ({ page }) => {
+        const { writes, errors } = await fixture(page, "drift", "other-payer");
+        const offer = page.getByTestId("customer-plan-offer");
+        const recheck = offer.getByRole("button", { name: "実行先と料金を再確認" });
+        await expect(recheck).toBeVisible();
+        await expect(offer).not.toContainText("Takoserver");
+        await recheck.click();
+        await expect.poll(() => writes.length).toBe(2);
+        await expect(recheck).toBeVisible();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        expect(writes.map(item => item.path)).toEqual([`${base}/plan-review`, `${base}/plan-review`]);
+        expect(errors).toEqual([]);
+      });
+
+      test("changed customer Cloudflare Plan review stops without retrying or opening a dialog", async ({ page }) => {
+        const { errors, writes, reviewId } = await fixture(page, "update", "changed");
+        const offer = page.getByTestId("customer-plan-offer");
+        await expect(offer).toBeVisible();
+        await expect(offer).toContainText("Cloudflare Containers");
+        expect(writes).toEqual([{ path: `${base}/plan-review`, body: {}, approval: undefined }]);
+        await offer.getByRole("button", { name: "変更を再確認", exact: true }).click();
+        await expect.poll(() => writes.length).toBe(2);
+        await expect(page.getByTestId("app-review")).toHaveCount(0);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(offer.getByRole("button", { name: "実行先と料金を再確認" })).toBeVisible();
+        expect(writes).toEqual([
+          { path: `${base}/plan-review`, body: {}, approval: undefined },
+          { path: `${base}/plan`, body: {}, approval: `confirm:${reviewId}` },
+        ]);
+        expect(errors).toEqual([]);
+      });
     });
 
     for (const response of ["accepted", "interrupted", "held receipt", "held conflict"] as const) {
@@ -2436,6 +3711,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let stale = false;
       let updateApplied = false;
       let autoUpdate = false;
+      let pinnedSourceRef = false;
+      const autoUpdateWrites: boolean[] = [];
+      let operatorMode = false;
       let failedLatest = false;
       let configReadUnavailable = true;
       let bindingsReadUnavailable = false;
@@ -2460,7 +3738,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
       const adopted = () => updateApplied
         ? { sourceSnapshotId: "snap_main_new", ref: "main", path: ".", resolvedCommit: NEW_COMMIT }
-        : { sourceSnapshotId: "snap_main_1", ref: "main", path: ".", resolvedCommit: PORTABLE_SOURCE_COMMIT };
+        : { sourceSnapshotId: "snap_main_1", ref: pinnedSourceRef ? PORTABLE_SOURCE_COMMIT : "main", path: ".", resolvedCommit: PORTABLE_SOURCE_COMMIT };
       const capsule = () => ({
         id: CAPSULE_ID, workspaceId: "ws_alpha", name: PORTABLE_EXPECTATIONS.appName,
         slug: "repository-office", sourceId: SOURCE_ID,
@@ -2510,8 +3788,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           seenMutations.push(`${request.method()} ${path}`);
         }
         if (path === `/api/v1/capsules/${CAPSULE_ID}`) {
-          if (request.method() === "PATCH") autoUpdate = (request.postDataJSON() as { autoUpdate: boolean }).autoUpdate;
-          return route.fulfill({ json: { capsule: capsule(), installConfigReAdoption: {
+          if (request.method() === "PATCH") {
+            autoUpdate = (request.postDataJSON() as { autoUpdate: boolean }).autoUpdate;
+            autoUpdateWrites.push(autoUpdate);
+          }
+          return route.fulfill({ json: { capsule: capsule(),
+            customerApprovalRequired: false, operatorApprovalRequired: operatorMode,
+            installConfigReAdoption: {
             authorityGuard: changedConfiguration ? latestGuard : AUTHORITY_GUARD,
           } } });
         }
@@ -2524,8 +3807,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
               ? [screen("control", "Control panel", "https://apps.example.test/control"), screen("documentation", "Documentation", "https://apps.example.test/documentation")]
               : [screen("launcher", PORTABLE_EXPECTATIONS.appName, PORTABLE_EXPECTATIONS.appUrl)],
             version: {
-              repository: { url: "https://github.com/example/repository-office.git", defaultRef: "main" },
-              current: { sourceSnapshotId: adopted().sourceSnapshotId, ref: "main", path: ".", commit: adopted().resolvedCommit },
+              repository: { url: "https://github.com/example/repository-office.git", defaultRef: pinnedSourceRef ? PORTABLE_SOURCE_COMMIT : "main" },
+              current: { sourceSnapshotId: adopted().sourceSnapshotId, ref: adopted().ref, path: ".", commit: adopted().resolvedCommit },
               ...(stale && !updateApplied ? { latest: { sourceSnapshotId: "snap_main_new", ref: "main", commit: NEW_COMMIT, fetchedAt: "2026-10-19T00:00:00.000Z" } } : {}),
               updateAvailable: stale && !updateApplied, stale: stale && !updateApplied, autoUpdate,
             },
@@ -2587,7 +3870,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         if (path === "/api/v1/sources" && request.method() === "GET") {
           return route.fulfill({ json: { sources: [{
             id: SOURCE_ID, workspaceId: "ws_alpha", name: PORTABLE_EXPECTATIONS.appName,
-            url: "https://github.com/example/repository-office.git", defaultRef: "main", defaultPath: ".",
+            url: "https://github.com/example/repository-office.git", defaultRef: pinnedSourceRef ? PORTABLE_SOURCE_COMMIT : "main", defaultPath: ".",
             status: "active", autoSync: true, createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
           }] } });
         }
@@ -2596,6 +3879,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             snapshot("snap_main_1", PORTABLE_SOURCE_COMMIT, "2026-10-01T00:00:00.000Z"),
             ...(stale || updateApplied ? [snapshot("snap_main_new", NEW_COMMIT, "2026-10-19T00:00:00.000Z")] : []),
           ] } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/revision-plans` && request.method() === "GET") {
+          return route.fulfill({ json: { runnerProfileId: "takoserver", customerApprovalRequired: false,
+            operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+              capsuleId: CAPSULE_ID, priceReviewId: "revision-price-current" } } });
         }
         if (path === `/api/v1/capsules/${CAPSULE_ID}/revision-plans` && request.method() === "POST") {
           revisionPlanBodies.push(request.postDataJSON());
@@ -2772,12 +4060,55 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect.poll(() => autoUpdate).toBe(true);
       await expect(app.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeChecked();
 
-      // A newer version: reviewed in place, applied only by Allow and update.
+      // The installed commit alone is not a pin. Changing the tracked ref to
+      // that immutable commit reveals that new tags will not be followed.
+      pinnedSourceRef = true;
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const pinnedVersion = app.getByTestId("app-version");
+      await expect(pinnedVersion.getByTestId("app-pinned-version-manual-updates")).toContainText("pinned commit");
+      await pinnedVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
+      const pinnedAutoUpdate = pinnedVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" });
+      await expect(pinnedAutoUpdate).toBeChecked();
+      await expect(pinnedAutoUpdate).toBeEnabled();
+      await pinnedAutoUpdate.click();
+      await expect.poll(() => autoUpdate).toBe(false);
+      await expect(pinnedAutoUpdate).toBeDisabled();
+      pinnedSourceRef = false;
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await app.getByTestId("app-version").locator("details.ap-version-disclosure").first().locator("summary").click();
+      const trackingAutoUpdate = app.getByRole("checkbox", { name: "Update automatically when a newer version is found" });
+      await expect(trackingAutoUpdate).toBeEnabled();
+      await trackingAutoUpdate.click();
+      await expect.poll(() => autoUpdate).toBe(true);
+
+      // Operator-funded compute requires an explicit current quote; the saved
+      // automatic setting never becomes authority to start a charged update.
+      operatorMode = true;
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const operatorVersion = app.getByTestId("app-version");
+      const operatorReview = operatorVersion.getByTestId("app-operator-revision-review");
+      await expect(operatorReview).toContainText("Takoserver usage charges apply.");
+      const priceDetails = operatorReview.locator("details");
+      await expect(priceDetails).not.toHaveAttribute("open", "");
+      await priceDetails.locator("summary").click();
+      await expect(priceDetails).toContainText("$0.01 per started minute");
+      await expect(priceDetails).toContainText("up to $0.10");
+      await expect(priceDetails).toContainText("monthly base fee is charged once");
+      await expect(operatorVersion.getByRole("button", { name: "Check for updates", exact: true })).toBeVisible();
+      await operatorVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
+      // A previously enabled setting can still be turned off; it is never
+      // authority to start a billable update without a fresh review.
+      await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeEnabled();
+      await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeChecked();
+      // Load the next state once. A second immediate reload cancels the
+      // previous document's modules before the app can even mount.
+      operatorMode = false;
       stale = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-section", "version");
       const versionSection = app.getByTestId("app-version");
       await expect(versionSection.getByTestId("app-update")).toContainText("A newer version is available");
+      await expect(versionSection.getByTestId("app-manual-version-guidance")).toContainText("private Git");
       await expect(versionSection.getByTestId("app-new-version")).toHaveText("main · fedcba9");
       await showAppOverview(page);
       await openAppPane(page, "connections");
@@ -2798,11 +4129,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.clock.runFor(3_500);
       expect(seenMutations).toEqual(mutationsBeforeApprovalWindow);
       expect(seenMutations.filter((entry) => entry.endsWith("/apply"))).toEqual([]);
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       // Completing the update refetches bindings while its unchanged settings draft is hidden.
       const rereadBindings = page.waitForResponse((response) =>
         new URL(response.url()).pathname === bindingsPath && response.ok());
-      await review.getByRole("button", { name: "Allow and update", exact: true }).click();
+      await review.getByRole("button", { name: "Update", exact: true }).click();
       await rereadBindings;
       await expect(versionSection.getByRole("status").filter({ hasText: "Updated." })).toBeVisible({ timeout: 15_000 });
       await expect(versionSection.getByTestId("app-review")).toHaveCount(0);
@@ -3001,7 +4332,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       }]);
       const settingsReview = settings.getByTestId("app-review");
       await expect(settingsReview.getByRole("heading", { name: "What this changes" })).toBeVisible();
-      await expect(settingsReview.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(settingsReview.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#connections$`, "u"));
       await settings.scrollIntoViewIfNeeded();
       await capture(page, "app-settings-review");
@@ -3030,7 +4361,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       // A problem appears in ONE calm consumer banner directly with its primary CTA,
       // and technical logs stay inside a subtle collapsed disclosure.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       failedLatest = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "needs_attention");
@@ -3042,7 +4373,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(header.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       await problem.locator("details.ap-problem-details > summary").click();
       await expect(problem.getByRole("link", { name: "View execution" })).toHaveAttribute("href", "/runs/run_failed_apply");
-      await expect(page.getByTestId("app-state-sentence")).toContainText("Something needs your attention");
+      await expect(page.getByTestId("app-status-pill")).toBeHidden();
+      await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
+      await expect(app.getByTestId("app-problems")).toHaveAccessibleName("Needs attention");
       await capture(page, "app-page-needs-attention");
       failedLatest = false;
 
@@ -3070,7 +4403,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await showAppOverview(page);
       await expect(historyLink).toBeFocused();
 
+      expect(autoUpdateWrites).toEqual([true, false, true, false]);
       expect(seenMutations).toEqual([
+        `PATCH /api/v1/capsules/${CAPSULE_ID}`,
+        `PATCH /api/v1/capsules/${CAPSULE_ID}`,
         `PATCH /api/v1/capsules/${CAPSULE_ID}`,
         `POST /api/v1/capsules/${CAPSULE_ID}/revision-plans`,
         `POST /api/v1/runs/${UPDATE_PLAN}/apply`,
@@ -3158,11 +4494,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const version = page.getByTestId("app-version");
       await version.getByRole("button", { name: "Check for updates", exact: true }).click();
       const review = version.getByTestId("app-review");
-      await review.getByRole("button", { name: "Allow and update", exact: true }).click();
+      await review.getByRole("button", { name: "Update", exact: true }).click();
       if (stale) {
         const alert = review.getByRole("alert").filter({ hasText: "Another change was applied first. Review again before applying." });
         await expect(alert).toBeVisible();
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toHaveCount(0);
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
         const readsBeforeClose = afterRefusalReads;
         await alert.getByRole("button", { name: "Close", exact: true }).click();
         await expect(review).toHaveCount(0);
@@ -3173,7 +4509,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         ]);
         await version.getByRole("button", { name: "Check for updates", exact: true }).click();
         await expect(review.locator(`a[href="/runs/${freshPlan.id}"]`).first()).toBeVisible();
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
         expect(revisionKeys).toHaveLength(2);
         expect(revisionKeys.every(Boolean)).toBe(true);
         expect(revisionKeys[1]).not.toBe(revisionKeys[0]);
@@ -3188,7 +4524,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect.poll(() => attempts).toBe(1);
       await expect.poll(() => historyReads).toBe(1);
       await expect.poll(() => applyReads).toBe(2);
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toHaveCount(0);
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
       await expect(review.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
       await held.release?.();
       await expect(review).toContainText("The update couldn't finish");
@@ -3397,7 +4733,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         expect(requestKeys).toEqual([requestKeys[0], requestKeys[0]]);
         const review = page.getByTestId("app-review");
         await expect(review).toContainText("existing_update");
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeVisible();
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toBeVisible();
         expect(mutations).toEqual([
           `POST ${actionPath}`, `POST ${actionPath}`, `POST /api/v1/revision-plans/${revisionId}/reconcile`,
         ]);
@@ -3430,7 +4766,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await resume.click();
         const review = page.getByTestId("app-review");
         await expect(review).toContainText("existing_update");
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeVisible();
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toBeVisible();
         expect(mutations).toEqual([
           `POST /api/v1/capsules/${CAPSULE_ID}/revision-plans`,
           `POST /api/v1/revision-plans/${revisionId}/reconcile`,
@@ -3502,7 +4838,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await openReview.click();
           const review = page.getByTestId("app-review");
           await expect(review).toContainText(resourceName);
-          await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
           if (rollback) {
             await expect(reviewHost).toHaveCount(0);
             await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#version$`, "u"));
@@ -3533,7 +4869,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             expect(requestKeys).toEqual([requestKeys[0], requestKeys[0]]);
             const review = page.getByTestId("app-review");
             await expect(review).toContainText(resourceName);
-            await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+            await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
             expect(mutations).toEqual([`POST ${actionPath}`, `POST ${actionPath}`]);
           }
         }
@@ -3712,7 +5048,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           expect(requestKeys).toEqual([firstKey, firstKey]);
           const review = page.getByTestId("app-review");
           await expect(review).toContainText("settings_change");
-          await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
           expect(mutations).toEqual([`POST ${planPath}`, `POST ${planPath}`]);
           expect(mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
         } else if (saved || preparedOnly) {
@@ -3736,7 +5072,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await waiting.getByRole("button", { name: "Review", exact: true }).click();
           }
           const review = page.getByTestId("app-review");
-          const authorize = review.getByRole("button", { name: "Allow and apply", exact: true });
+          const authorize = review.getByRole("button", { name: "Apply changes", exact: true });
           await expect(authorize).toBeVisible();
           await expect(review).toContainText("settings_change");
           const expectedSubmissions = retryExact ? [`POST ${planPath}`, `POST ${planPath}`] : [`POST ${planPath}`];
@@ -3913,16 +5249,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const review = version.getByTestId("app-review");
       await expect(review).toContainText("The update couldn't finish");
       await review.getByRole("button", { name: "Review again", exact: true }).click();
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeVisible();
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toBeVisible();
       await expect(review).toContainText("revision_3");
       expect(revisionKeys).toHaveLength(3);
       expect(new Set(revisionKeys).size).toBe(3);
       expect(seenMutations.some((entry) => entry.endsWith("/plan"))).toBe(false);
 
       // An unconfirmed Apply stays held while the review can still close.
-      await review.getByRole("button", { name: "Allow and update", exact: true }).click();
+      await review.getByRole("button", { name: "Update", exact: true }).click();
       await expect(review.getByRole("alert").filter({ hasText: "We couldn't confirm the result." })).toBeVisible();
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeDisabled();
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
       await review.getByRole("button", { name: "Close", exact: true }).click();
       await expect(version.getByTestId("app-review")).toHaveCount(0);
       await showAppOverview(page);
@@ -3947,7 +5283,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(settings.getByTestId("app-review")).toHaveCount(0);
       await region.fill("corrected-edit");
       await settings.getByRole("button", { name: "Review", exact: true }).click();
-      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(configurationBodies.map(body => (body as { variablePatch: { set: { region: string } } }).variablePatch.set.region))
         .toEqual(["first-edit", "corrected-edit"]);
       await settings.getByTestId("app-review").getByRole("button", { name: "Cancel", exact: true }).click();
@@ -3956,7 +5292,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(settings.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
       await region.fill("first-edit");
       await settings.getByRole("button", { name: "Review", exact: true }).click();
-      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(configurationKeys).toHaveLength(3);
       expect(new Set(configurationKeys).size).toBe(3);
       expect(configurationBodies.map(body => (body as { variablePatch: { set: { region: string } } }).variablePatch.set.region))
@@ -4141,12 +5477,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.goto("/apps/cap_retry_d", { waitUntil: "domcontentloaded" });
       await expect(retryCard).toContainText("Action didn't finish");
       await retryCard.getByRole("button", { name: "Try again", exact: true }).click();
-      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(revisionBodies).toEqual([{ ref: "v2" }, { ref: "v2" }]);
       runs.set("run_failed_retry_plan", failedPlan({ kind: "rollback", stateVersionId: "sv_retry_prev" }));
       await page.reload({ waitUntil: "domcontentloaded" });
       await retryCard.getByRole("button", { name: "Try again", exact: true }).click();
-      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(planBodies).toEqual([]);
       expect(seenMutations).toEqual([
         "POST /api/v1/capsules/cap_retry_d/revision-plans",
@@ -5131,7 +6467,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "danger");
         await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(1);
-        await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection needed");
+        await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection expired");
         const danger = page.getByTestId("app-uninstall");
         const uninstall = danger.getByRole("button", { name: "Uninstall", exact: true });
         await expect(uninstall).toBeEnabled();
@@ -5543,7 +6879,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         );
         await expect(permissionHint).toHaveCount(0);
         await review.getByRole("checkbox").check();
-        await review.getByRole("button", { name: "Allow and uninstall" }).click();
+        await review.getByRole("button", { name: "Uninstall", exact: true }).click();
         await expect(review.locator(".iv-error")).toBeVisible();
         const choose = review.getByRole("button", { name: "Choose connection for uninstall" });
         expect(failedUninstallBindingReads).toBe(0);
@@ -5672,7 +7008,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await page.reload({ waitUntil: "domcontentloaded" });
             await problems.getByRole("button", { name: "Review", exact: true }).click();
             await expect(review.getByRole("button", {
-              name: approvedElsewhere ? "Allow and uninstall" : "Approve this change", exact: true,
+              name: approvedElsewhere ? "Uninstall" : "Approve this change", exact: true,
             })).toHaveAttribute("aria-disabled", "true");
             await expect(review.getByRole("link", { name: "Technical details", exact: true })).toHaveCount(0);
             await review.getByRole("button", { name: "Technical details", exact: true }).press("Enter");
@@ -5855,7 +7191,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const reviewEntry = installedUninstallReview ? problems : header;
         await reviewEntry.getByRole("button", { name: "Review", exact: true }).click();
         const rejectedReview = page.getByTestId("app-review");
-        const allowUninstall = rejectedReview.getByRole("button", { name: "Allow and uninstall" });
+        const allowUninstall = rejectedReview.getByRole("button", { name: "Uninstall", exact: true });
         await expect(rejectedReview.getByRole("button", { name: "Choose connection for uninstall" })).toHaveCount(0);
         const initialMutations: string[] = [];
         if (startsAwaitingApproval) {
@@ -6011,7 +7347,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       connectionRemoved = false;
 
       // An update in progress is followed in place; nothing is applied from here.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       scene = "updating";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "updating");
@@ -6026,8 +7362,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days (with data export)", exact: true })).toBeDisabled();
       await showAppOverview(page);
       await openAppPane(page, "version");
-      await expect(app.getByTestId("app-version").getByRole("button", { name: "Check for updates", exact: true })).toBeDisabled();
-      await showAppOverview(page);
+      await expect(app.getByTestId("app-version")).toBeVisible();
+      await expect(app.getByTestId("app-version").getByTestId("app-update")).toHaveCount(0);
+      await expect(problems.getByTestId("app-review")).toContainText("Applying");
+      await returnBeforeReload(page);
 
       // A policy block names its structured reasons on the card and in history;
       // Review opens the blocked plan in place.
@@ -6065,7 +7403,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       // A first install waiting for review shows its review in place; only
       // the explicit click would apply it.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       scene = "installing";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "installing");
@@ -6141,7 +7479,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         { timeout: 7_500 });
       await page.clock.fastForward(30_001);
       expect((await (await revisionRecovered).json()).revisionPlan.planRunId).toBe(revisionPlanRun.id);
-      await expect(problems.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      await expect(problems.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
 
       // A stopped version change waits behind a change under review instead
       // of racing it to a second plan.
@@ -6155,9 +7493,15 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       scene = "review_pending";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(problems.locator('[data-problem="review-waiting"]')).toBeVisible();
+      await expect(problems.locator('[data-problem="review-waiting"]')).toContainText("This change hasn't been applied yet.");
+      // The header names the waiting change instead of claiming a finished install.
+      await expect(page.getByTestId("app-status-pill")).toHaveText("Needs review");
+      await expect(header).not.toContainText("Installed");
       await expect(header.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
       await openAppPane(page, "version");
-      await expect(app.getByTestId("app-version").getByRole("button", { name: "Review changes", exact: true })).toBeDisabled();
+      await expect(app.getByTestId("app-version")).toBeVisible();
+      await expect(app.getByTestId("app-version").getByTestId("app-update")).toHaveCount(0);
+      await expect(problems.locator('[data-problem="review-waiting"]')).toBeAttached();
       // Settings wait too, and say why.
       await showAppOverview(page);
       await openAppPane(page, "settings");
@@ -6166,7 +7510,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-settings").getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
 
       // An uninstalled app offers to install it again from its repository.
-      await showAppOverview(page);
+      await returnBeforeReload(page);
       scene = "uninstalled";
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "uninstalled");
@@ -6206,6 +7550,73 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(page.getByRole("heading", { name: "Couldn't load this app" })).toBeVisible();
       await expect(page.getByRole("heading", { name: "App not found" })).toHaveCount(0);
+    });
+
+    test("Home explains an app without a screen and keeps its management link", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const managed = {
+        capsuleId: CAPSULE_ID, role: "owner", state: "installed", applied: true,
+        name: "Sample project", primaryAction: "view_resources", screens: [],
+      };
+      let viewerRole: "owner" | "member" = "owner";
+      let modulePath = "examples/opentofu-basic";
+      const writes: string[] = [];
+      await page.route("**/api/v1/**", async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && path.startsWith(base)) writes.push(path);
+        if (path === "/api/v1/apps") return route.fulfill({ json: {
+          projection: "home", apps: [
+            managed,
+            { ...managed, capsuleId: "cap_usable", name: "Usable project", primaryAction: "open", screens: [{ interfaceId: "if_usable", name: "app.launcher", title: "Usable project", url: "https://apps.example.test/usable" }] },
+            { ...managed, capsuleId: "cap_failed_read", name: "Incomplete", incomplete: ["screens"] },
+            { ...managed, capsuleId: "cap_awaiting", name: "Expired", state: "needs_attention", primaryAction: "fix_connection" },
+            { ...managed, capsuleId: "cap_shared", role: "member", name: "Shared project" },
+          ],
+        } });
+        if (path === base + "/app") return route.fulfill({ json: {
+          app: appView(CAPSULE_ID, managed.name, {
+            primaryAction: "view_resources", viewerRole, configuredModulePath: modulePath,
+            version: { current: { sourceSnapshotId: "snap_basic", ref: "main", path: ".",
+              commit: PORTABLE_SOURCE_COMMIT }, updateAvailable: false, stale: false, autoUpdate: false },
+          }),
+        } });
+        return route.fallback();
+      });
+      await page.goto("/");
+      const tiles = page.getByTestId("home-app");
+      await expect(tiles).toHaveCount(5);
+      await expect(page.getByTestId("home-other-group")).toHaveCount(0);
+      const card = tiles.filter({ hasText: managed.name });
+      await expect(card).toContainText("Settings and history");
+      await expect(tiles.filter({ hasText: "Shared project" })).not.toContainText("Settings and history");
+      await expect(tiles.filter({ hasText: "Incomplete" })).not.toContainText("Settings and history");
+      const tileOrder = () => tiles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-capsule-id")));
+      const initialOrder = await tileOrder();
+      expect(initialOrder).toContain(CAPSULE_ID);
+      await expect(card).toHaveAttribute("data-app-opens", "false");
+      expect((await tileOrder()).indexOf("cap_usable")).toBeLessThan((await tileOrder()).indexOf(CAPSULE_ID));
+      await page.getByTestId("home-manage-toggle").click();
+      await expect(page.getByTestId("home-manage-toggle")).toHaveAttribute("aria-pressed", "true");
+      await expect(tiles).toHaveCount(5);
+      expect(await tileOrder()).toEqual(expect.arrayContaining(initialOrder));
+      await tiles.filter({ hasText: managed.name }).getByRole("link", { name: `Manage ${managed.name}`, exact: true }).click();
+      await expect(page.getByTestId("app-header")).toContainText("Installed");
+      await expect(page.getByTestId("app-header")).not.toContainText("No screen available to open");
+      await expect(page.getByTestId("app-source-module")).toHaveText("Module folder · examples/opentofu-basic");
+      await expect(page.getByTestId("app-header").getByRole("link", { name: "Open" })).toHaveCount(0);
+      await capture(page, "home-no-screen-source");
+      viewerRole = "member";
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-source-module")).toHaveCount(0);
+      viewerRole = "owner";
+      modulePath = ".";
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-source-module")).toHaveCount(0);
+      expect(writes).toEqual([]);
+      expect(errors).toEqual([]);
     });
 
     test("Home preserves app icons and opens only authorized screens", async ({ page }) => {
@@ -6301,12 +7712,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tile("Mail Relay").locator(".av-tile-state-alert")).toBeVisible();
       await page.setViewportSize({ width: 1200, height: 800 });
       const officeIcon = await office.locator(".av-tile-icon").boundingBox();
-      const blogIcon = await tile("Team Blog").locator(".av-tile-icon").boundingBox();
       expect(officeIcon!.width).toBeGreaterThanOrEqual(48);
       expect(officeIcon!.width).toBeLessThanOrEqual(64);
       expect(officeIcon!.width).toBe(officeIcon!.height);
-      expect(officeIcon!.y).toBe(blogIcon!.y);
-      expect(officeIcon!.x).toBeLessThan(blogIcon!.x);
+      // Authorized launch and management links share one continuous grid.
+      await expect(page.getByTestId("home-other-group")).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.setViewportSize({ width: 375, height: 812 });
       const manageToggle = page.getByTestId("home-manage-toggle");
       await expect(manageToggle).toHaveAttribute("aria-pressed", "false");
@@ -6330,7 +7741,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await capture(page, "home-mixed");
       chatDeployed = true;
       await page.reload({ waitUntil: "domcontentloaded" });
+      // The completed app has no launcher. It remains directly manageable.
       await expect(tile("Chat")).toHaveAttribute("data-app-state", "ready");
+      await expect(tile("Chat")).toHaveAttribute("data-app-opens", "false");
+      await expect(tile("Chat")).toContainText("Settings and history");
+      await expect(tile("Chat").getByRole("link")).toHaveAttribute("href", "/apps/cap_chat");
       expect(errors).toEqual([]);
       traffic.assertNoFailures();
     });
@@ -6372,6 +7787,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await page.keyboard.press("Escape");
             await expect(launch).toBeFocused();
             await page.keyboard.press("ContextMenu");
+            // The menu takes focus once it is open; arrow keys mean nothing before that.
+            await expect(shared.getByRole("menuitem").first()).toBeFocused();
             await page.keyboard.press("ArrowDown");
             await expect(settings).toBeFocused();
             await page.keyboard.press("Enter");
@@ -6501,7 +7918,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     test("Home keeps two-line localized names and captions inside their tiles", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const apps = Array.from({ length: 60 }, (_, i) => ({
-        capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
+        // Still wraps with narrow replacement glyphs on hosts without CJK fonts.
+        capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前と共有元が小さな画面でも重ならないことを確認するテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
         state: "needs_attention", primaryAction: "retry", screens: [{ interfaceId: `if_long_${i}`, name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
       }));
       await page.route((url) => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
@@ -6512,29 +7930,34 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(tiles.first()).toBeVisible();
         const shortName = tiles.getByText("Yurucommu", { exact: true });
         await expect(shortName).toBeVisible();
-        const shortNameFits = await shortName.evaluate((element) => {
-          const sample = element.cloneNode(true) as HTMLElement;
+        // ResizeObserver can replace the grid tracks between browser turns.
+        // Measure the sample and its wrapped label in the same layout so a
+        // transient column width cannot become the expected result forever.
+        await expect.poll(() => tiles.evaluateAll((nodes) => {
+          const short = nodes.map((tile) => tile.querySelector<HTMLElement>(".av-tile-name"))
+            .find((name) => name?.textContent === "Yurucommu");
+          if (!short) return false;
+          const sample = short.cloneNode(true) as HTMLElement;
           sample.style.cssText = "position:absolute; visibility:hidden; display:inline-block; width:max-content; max-width:none; white-space:nowrap";
-          element.after(sample);
-          const fits = sample.getBoundingClientRect().width <= element.getBoundingClientRect().width;
+          short.after(sample);
+          const fits = sample.getBoundingClientRect().width <= short.getBoundingClientRect().width;
           sample.remove();
-          return fits;
-        });
-        await expect.poll(() => tiles.evaluateAll((nodes, fits) => nodes.length > 0 && nodes.every((tile) => {
-          const item = tile.getBoundingClientRect();
-          const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();
-          const name = tile.querySelector(".av-tile-name")!;
-          const nameHeight = name.getBoundingClientRect().height;
-          const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
-          const parts = tile.querySelectorAll(".av-tile-icon, .av-tile-name, .av-tile-state");
-          const expectedLines = name.textContent === "Yurucommu" && fits ? 1 : 2;
-          return Math.abs(nameHeight - expectedLines * lineHeight) <= 1 &&
-            content.bottom <= item.bottom + 1 && content.top >= item.top - 1 &&
-            [...parts].every((part) => {
-              const bounds = part.getBoundingClientRect();
-              return bounds.left >= item.left - 1 && bounds.right <= item.right + 1;
-            });
-        }), shortNameFits)).toBe(true);
+          return nodes.every((tile) => {
+            const item = tile.getBoundingClientRect();
+            const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();
+            const name = tile.querySelector(".av-tile-name")!;
+            const nameHeight = name.getBoundingClientRect().height;
+            const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
+            const parts = tile.querySelectorAll(".av-tile-icon, .av-tile-name, .av-tile-state");
+            const expectedLines = name === short && fits ? 1 : 2;
+            return Math.abs(nameHeight - expectedLines * lineHeight) <= 1 &&
+              content.bottom <= item.bottom + 1 && content.top >= item.top - 1 &&
+              [...parts].every((part) => {
+                const bounds = part.getBoundingClientRect();
+                return bounds.left >= item.left - 1 && bounds.right <= item.right + 1;
+              });
+          });
+        })).toBe(true);
         const grid = page.locator(".av-home-grid");
         const columns = await grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
         const edgeTile = tiles.nth(Math.min(columns - 1, (await tiles.count()) - 1));
@@ -6589,6 +8012,57 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(inventoryReads).toBe(1);
     });
 
+    test("Home and app management never invoke a deployed screen to show its icon", async ({ page, baseURL }) => {
+      const guest = "https://metered.example.test";
+      const iconUrl = `${baseURL}/__e2e/store-logo.svg`;
+      let stored = false;
+      const guests: string[] = [];
+      const writes: string[] = [];
+      const name = "My Notes";
+      const screens = [{
+        interfaceId: "if_notes", name: "app.launcher", url: guest + "/open",
+        icon: { kind: "image", url: guest + "/icons/notes.svg" },
+      }];
+      const display = () => ({
+        screens, displayName: { ja: name, en: name }, ...(stored ? { iconUrl } : {}),
+      });
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET")
+          writes.push(request.method());
+      });
+      await page.route(guest + "/**", route => {
+        guests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+      });
+      await page.route(iconUrl, route => route.fulfill({
+        contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"/>',
+      }));
+      await page.route("**/api/v1/apps**", route => route.fulfill({ json: { apps: [{
+        capsuleId: CAPSULE_ID, name, role: "owner", state: "installed", primaryAction: "open",
+        applied: true, ...display(),
+      }] } }));
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, route => route.fulfill({ json: {
+        app: appView(CAPSULE_ID, name, { viewerRole: "owner", ...display() }),
+      } }));
+      for (stored of [false, true]) {
+        for (const home of [true, false]) {
+          await page.goto(home ? "/" : `/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+          const face = page.locator(home ? ".av-tile-icon" : ".ap-icon");
+          await expect(face).toBeVisible();
+          if (stored) {
+            await expect(face.locator("img")).toHaveAttribute("src", iconUrl);
+            await face.locator("img").evaluate(node => (node as HTMLImageElement).decode());
+          } else {
+            await expect(face).toHaveText("MN");
+            await expect(face.locator("img")).toHaveCount(0);
+          }
+          await expect(page.locator(`a[href="${guest}/open"]`).first()).toBeVisible();
+          expect(guests).toEqual([]);
+          expect(writes).toEqual([]);
+        }
+      }
+    });
+
     test("Home keeps app icons, searches without app detail reads and manages from the app overview", async ({ page, baseURL }) => {
       // Pin only Date, leaving real input, debounce and animation timers running.
       // The first clear must fall inside the browse cache even on a busy host.
@@ -6629,10 +8103,31 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const tiles = page.getByTestId("home-app");
       const office = tiles.filter({ hasText: PORTABLE_EXPECTATIONS.appName });
       const shared = tiles.filter({ hasText: "Beta Office" });
-      await expect(office.locator("img")).toHaveAttribute("src", iconUrl);
-      await expect(office.locator("img")).toHaveJSProperty("naturalWidth", 64);
-      await expect(office.locator("img")).toHaveAttribute("referrerpolicy", "no-referrer");
+      const checkIcon = async (face: Locator) => {
+        const image = face.locator("img");
+        await expect(image).toHaveAttribute("src", iconUrl);
+        await expect(image).toBeVisible();
+        // WebKit can report the rendered SVG size for a styled <img>.
+        // Decode it in place and check the intrinsic asset separately.
+        const geometry = await image.evaluate(async (node: HTMLImageElement) => {
+          await node.decode();
+          const unstyled = new Image();
+          unstyled.referrerPolicy = "no-referrer";
+          unstyled.src = node.currentSrc;
+          await unstyled.decode();
+          const box = node.getBoundingClientRect();
+          const frame = node.parentElement!.getBoundingClientRect();
+          return {
+            size: [unstyled.naturalWidth, unstyled.naturalHeight],
+            fillsFace: box.width > 0 && box.width === box.height &&
+              box.width === frame.width && box.height === frame.height,
+          };
+        });
+        expect(geometry).toEqual({ size: [64, 64], fillsFace: true });
+      };
       const imageFace = office.locator(".av-tile-icon");
+      await checkIcon(imageFace);
+      await expect(office.locator("img")).toHaveAttribute("referrerpolicy", "no-referrer");
       await expect(imageFace).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await expect(imageFace).toHaveCSS("box-shadow", "none");
       await office.locator(".av-tile").hover();
@@ -6704,7 +8199,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
       await expect(page.locator("#settings")).not.toBeVisible();
       const headerFace = page.getByTestId("app-header").locator(".ap-icon");
-      await expect(headerFace.locator("img")).toHaveJSProperty("naturalWidth", 64);
+      await checkIcon(headerFace);
       await expect(headerFace).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await expect(headerFace).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
       await openAppPane(page, "settings");
@@ -7151,107 +8646,470 @@ function registerPhoneOpenCases() {
   });
 
   test.describe("Takosumi UX Overhaul Track 3", () => {
-    test("1-confirm seamless uninstall from Home menu drives destroy pipeline and returns to Home with toast", async ({ page }) => {
-      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
-      const errors = pageErrors(page);
-      const base = `/api/v1/capsules/${CAPSULE_ID}`;
-      const planId = "run_seamless_destroy_plan";
-      const applyId = "run_seamless_destroy_apply";
-      const mutations: string[] = [];
-      let stage: "initial" | "plan_ready" | "approved" | "applying" | "done" = "initial";
-      const planRun = (status: string) => lifecycleRun(planId, "destroy_plan", status, "2026-12-01T00:00:00.000Z", {
-        policyStatus: "pass",
-        requiresApproval: true,
-        summary: { add: 0, change: 0, destroy: 2 },
-      });
-      const applyRun = (status: string) => lifecycleRun(applyId, "destroy_apply", status, "2026-12-01T00:00:05.000Z", {
-        planRunId: planId,
-      });
-
-      await page.route("**/api/v1/**", async (route) => {
-        const req = route.request();
-        const { pathname, search } = new URL(req.url());
-        if (req.method() !== "GET") mutations.push(`${req.method()} ${pathname}${search}`);
-        if (pathname === "/api/v1/apps") {
-          const withScreens = PORTABLE_APPS.map((a) =>
-            a.capsuleId === CAPSULE_ID
-              ? { ...a, screens: [{ interfaceId: "if_home", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }] }
-              : a,
-          );
-          const apps = stage === "done"
-            ? withScreens.filter((a) => a.capsuleId !== CAPSULE_ID)
-            : withScreens;
-          return route.fulfill({ json: { apps } });
+    for (const immediate of [true, false]) {
+      test(`one removal confirmation includes ${immediate ? "Takoserver fees" : "a connected cloud and the grace period"}`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        await withBrowserBilling(page);
+        const stateId = "sv_reviewed";
+        const action = immediate ? "remove-now" : "uninstall";
+        const reviewId = "aer_1800000000000_" + "a".repeat(32) + "_" + "b".repeat(64);
+        let scope: "ready" | "other" | "offline" | "existing" = "other";
+        const preview: { key?: string; body: unknown }[] = [];
+        const writes: { method: string; path: string; approval?: string; key?: string }[] = [];
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const { pathname, search } = new URL(request.url());
+          const headers = request.headers();
+          if (pathname === base && request.method() === "GET") return route.fulfill({ json: {
+            capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: stateId },
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: immediate, customerApprovalRequired: !immediate,
+          } });
+          if (pathname === base + "/app") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName),
+          } });
+          if (pathname === base + "/uninstall-review" && request.method() === "POST") {
+            expect(search).toBe("");
+            expect(headers["x-takosumi-execution-approval"]).toBeUndefined();
+            preview.push({ key: headers["idempotency-key"], body: request.postDataJSON() });
+            if (scope === "offline") return route.fulfill({ status: 503, json: { error: { code: "runner_host_unavailable" } } });
+            if (scope === "existing") return route.fulfill({ json: { existingPlanRunId: "plan_" + "d".repeat(64) } });
+            return route.fulfill({ json: { executionReview: {
+              reviewId, action, capsuleId: scope === "other" ? "cap_someone_else" : CAPSULE_ID,
+              runnerProfileId: "chosen", computeProvider: immediate ? "operator" : "customer",
+              destinationLabel: immediate ? "Takoserver" : "My Cloud",
+            } } });
+          }
+          if (request.method() !== "GET") {
+            writes.push({ method: request.method(), path: pathname + search,
+              key: headers["idempotency-key"], approval: headers["x-takosumi-execution-approval"] });
+            // A changed price must not reopen a second prompt or retry a removal.
+            return route.fulfill({ status: 409, json: { error: { code: "app_execution_review_changed" } } });
+          }
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}#danger`);
+        const panel = page.getByTestId("app-uninstall");
+        if (!immediate) await openScheduledRemovalOptions(panel);
+        const trigger = panel.getByRole("button", {
+          name: immediate ? "Uninstall" : "Schedule removal in 7 days (with data export)", exact: true,
+        });
+        const dialog = page.getByRole("dialog");
+        await trigger.click();
+        await expect(page.getByText(/couldn’t verify the price or destination/i)).toBeVisible();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        expect(preview).toHaveLength(1);
+        expect(preview[0]!.body).toEqual({ action, expectedStateVersionId: stateId,
+          expectedStateGeneration: 1, ...(!immediate ? { graceDays: 7 } : {}) });
+        if (immediate) expect(preview[0]!.key).toBeTruthy();
+        else expect(preview[0]!.key).toBeUndefined();
+        scope = "offline";
+        await trigger.click();
+        await expect.poll(() => preview.length).toBe(2);
+        await expect(page.getByText(/couldn’t verify the price or destination/i)).toBeVisible();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        scope = "ready";
+        await trigger.click();
+        await expect(dialog).toHaveCount(1);
+        await expect(dialog).toContainText(immediate ? "Takoserver" : "My Cloud");
+        await expect(dialog).toContainText(immediate ? "Takoserver agreement" : "7 days");
+        await expect(dialog).toContainText(immediate ? "cannot be undone" : "follow that provider's agreement");
+        if (immediate) {
+          expect(await dialog.innerText()).not.toContain("$0.10");
+          const details = dialog.locator("details");
+          await expect(details).not.toHaveAttribute("open", "");
+          await expect(details.locator("summary")).toHaveText("Price details");
+          await details.locator("summary").click();
+          expect(await dialog.innerText()).toContain("$0.10");
         }
-        if (pathname === `${base}/app`) {
-          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
-            uninstall: {
-              mode: "scheduled",
-              graceDays: 7,
-              impact: {
-                usedBy: [
-                  { requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_mail", name: "Mail" } },
-                  { requirementKey: "empty", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_blank", name: "  " } },
-                ],
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        if (immediate) {
+          scope = "existing";
+          await trigger.click();
+          await expect(page.getByText(/already a removal request/i)).toBeVisible();
+          await expect(dialog).toHaveCount(0);
+          expect(writes).toEqual([]);
+        }
+        scope = "ready";
+        await trigger.click();
+        await expect(dialog).toHaveCount(1);
+        await dialog.getByRole("button", {
+          name: immediate ? "Uninstall" : "Schedule removal", exact: true,
+        }).click();
+        await expect.poll(() => writes.length).toBe(1);
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([{ method: "DELETE", path: base + (immediate ? "?immediate=true" : ""),
+          key: preview.at(-1)!.key, approval: "confirm:" + reviewId }]);
+      });
+    }
+
+    for (const disconnected of [true, false]) {
+      test(`a confirmed pre-dispatch failure can only detach the reviewed app after a lost response (disconnected=${disconnected})`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const errors = pageErrors(page);
+        const shown = { ...PORTABLE_CAPSULES.ws_alpha[0], status: "error", currentStateVersionId: "sv_preserved" };
+        const failure = "run_local_stop";
+        const writes: { route: string; body: unknown }[] = [];
+        let hint: string | undefined;
+        let detached = false;
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const { pathname } = new URL(request.url());
+          if (request.method() !== "GET") {
+            writes.push({ route: request.method() + " " + pathname, body: request.postDataJSON() });
+            if (pathname === base + "/force-remove") detached = true;
+            return route.fulfill({ status: 502, json: { error: "lost_response" } });
+          }
+          if (pathname === base) return route.fulfill({ json: {
+            capsule: detached ? { ...shown, status: "destroyed" } : shown,
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          } });
+          if (pathname === base + "/app") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, detached ? {
+              status: "destroyed", applied: false, state: "uninstalled", primaryAction: "reinstall",
+            } : {
+              status: "error", applied: true, state: "needs_attention", viewerRole: "owner",
+              primaryAction: disconnected ? "fix_connection" : "none",
+              latestRun: { id: failure, type: "destroy_apply", status: "failed", errorCode: "runtime_safety_mismatch",
+                createdAt: "2026-10-28T00:00:00.000Z" },
+              problems: [
+                ...(disconnected ? [
+                  { code: "connection_unavailable", severity: "error", connectionId: "conn_old", provider: "cloudflare", connectionStatus: "revoked" },
+                  { code: "oidc_issuer_mismatch", severity: "error" },
+                ] : []),
+                { code: "run_failed", severity: "error", runId: failure, runType: "destroy_apply", errorCode: "runtime_safety_mismatch" },
+              ],
+              uninstall: { mode: "none", ...(hint ? { undispatchedDestroyRunId: hint } : {}),
+                requiredConnectionIds: ["conn_old"], impact: { usedBy: [] } },
+            }),
+          } });
+          return route.fallback();
+        });
+        const panel = page.getByTestId("app-problems");
+        const detach = panel.getByRole("button", { name: "Remove from Takosumi", exact: true });
+        await page.goto(`/apps/${CAPSULE_ID}#attention`);
+        await expect(panel).toBeVisible();
+        await expect(detach).toHaveCount(0);
+        hint = "some_other_failure";
+        await page.reload();
+        await expect(panel).toBeVisible();
+        await expect(detach).toHaveCount(0);
+        hint = failure;
+        await page.reload();
+        await expect(detach).toBeEnabled();
+        await expect(panel).toContainText("You can stop managing this app");
+        // The refusal sent nothing, so the same removal can be reviewed again.
+        await expect(panel.getByRole("button", { name: /Retry|Try again/ })).toHaveCount(disconnected ? 0 : 1);
+        await detach.click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toContainText("No deletion request will be sent to the cloud");
+        await expect(dialog).toContainText("may still incur charges");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        await detach.click();
+        await dialog.getByRole("button", { name: "Remove from Takosumi", exact: true }).click();
+        await expect(page).toHaveURL(/\/$/u);
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText("Check cloud data and charges with the provider");
+        expect(writes).toEqual([{ route: `POST ${base}/force-remove`, body: {
+          expectedStateVersionId: shown.currentStateVersionId, expectedStateGeneration: shown.currentStateGeneration,
+          expectedInstallConfigId: shown.installConfigId, expectedUpdatedAt: shown.updatedAt,
+          expectedUndispatchedDestroyRunId: failure,
+        } }]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    for (const [entry, lost, failed, concurrentSchedule] of [
+      ["attention", false], ["danger", false], ["attention", true],
+      ["attention", false, "destroy_plan"], ["attention", true, "destroy_apply"],
+      ["attention", true, undefined, true],
+    ] as const) {
+      test(`an owner can remove an app from Takosumi without reconnecting via ${entry}${failed ? " after failed " + failed : ""}${lost ? " after response loss" : ""}${concurrentSchedule ? " with a concurrent reservation" : ""}`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const writes: string[] = [];
+        const shown = { ...PORTABLE_CAPSULES.ws_alpha[0], status: "active", currentStateVersionId: "sv_detach" };
+        const requestedAt = new Date().toISOString();
+        const deleteAfter = new Date(Date.now() + 7 * 86400_000).toISOString();
+        const scheduled = { id: "uninstall_after_detach", phase: "scheduled" as const, requestedAt };
+        let removed = false;
+        const errors = pageErrors(page);
+        await page.route("**/api/v1/**", async (route) => {
+          const request = route.request();
+          const pathname = new URL(request.url()).pathname;
+          if (pathname === base && request.method() === "GET") return route.fulfill({ json: {
+            capsule: removed && concurrentSchedule ? {
+              ...shown, status: "uninstalled", uninstall: {
+                ...scheduled, revision: 1, scheduledDestroyAt: deleteAfter, previousStatus: "active",
               },
-            },
-          }) } });
+            } : removed ? { ...shown, status: "destroyed" } : shown,
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          } });
+          if (pathname === base + "/app" && request.method() === "GET") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, removed && concurrentSchedule ? {
+              status: "uninstalled", state: "uninstall_scheduled", primaryAction: "cancel_uninstall",
+              viewerRole: "owner", applied: true,
+              problems: [{ code: "uninstall_scheduled", severity: "warning" }],
+              uninstall: { mode: "scheduled", graceDays: 7, scheduled: {
+                ...scheduled, deleteAfter, cancellable: true, blocked: false,
+              } },
+            } : removed ? {
+              status: "destroyed", applied: false, state: "uninstalled", primaryAction: "reinstall",
+            } : {
+              state: "needs_attention", primaryAction: failed === "destroy_apply" ? "retry" : "fix_connection", viewerRole: "owner",
+              ...(failed ? {
+                latestRun: { id: "run_failed_remove", type: failed, status: "failed", createdAt: "2026-10-28T00:00:00.000Z" },
+                signInRecovery: { status: "mismatch", currentLoginOrigin: "https://auth.example.test" },
+              } : {}),
+              problems: [{ code: "connection_unavailable", severity: "error", provider: "cloudflare",
+                connectionId: "conn_missing", connectionStatus: failed ? "revoked" : "expired" },
+                ...(failed ? [{ code: "run_failed", severity: "error", runId: "run_failed_remove", runType: failed }] : [])],
+              uninstall: { mode: "scheduled", graceDays: 7, requiredConnectionIds: ["conn_missing"],
+                recoveryConnectionIds: ["conn_missing"], impact: { usedBy: [] } },
+            }),
+          } });
+          if (pathname === base + "/force-remove" && request.method() === "POST") {
+            writes.push(`${request.method()} ${pathname}`);
+            expect(request.postDataJSON()).toEqual({
+              expectedStateVersionId: shown.currentStateVersionId,
+              expectedStateGeneration: shown.currentStateGeneration,
+              expectedInstallConfigId: shown.installConfigId,
+              expectedUpdatedAt: shown.updatedAt,
+            });
+            removed = true;
+            if (lost) return route.fulfill({ status: 502, json: { error: "lost_response" } });
+            return route.fulfill({ json: {
+              capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], status: "destroyed" }, forceRemoved: true,
+            } });
+          }
+          if (request.method() !== "GET") writes.push(`${request.method()} ${pathname}`);
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}#${entry}`);
+        const panel = page.getByTestId(entry === "danger" ? "app-uninstall" : "app-problems");
+        const detach = panel.getByRole("button", { name: "Remove from Takosumi", exact: true });
+        await expect(detach).toBeVisible();
+        await expect(panel.getByRole("button", { name: "Uninstall", exact: true })).toHaveCount(0);
+        if (failed) {
+          await expect(panel.getByRole("heading", { name: "Uninstall didn't finish", exact: true })).toBeVisible();
+          await expect(panel.getByRole("button", { name: "Choose connection for uninstall" })).toBeVisible();
+          await expect(panel).toContainText("No reconnection needed");
+          await expect(panel).toContainText("may still incur charges");
+          const signIn = page.getByTestId("sign-in-recovery-status");
+          await expect(signIn).toBeHidden();
+          const more = panel.locator("details.ap-problem-details");
+          await expect(page.getByTestId("app-header").getByRole("button", { name: /Check connection|Retry|Try again/ })).toHaveCount(0);
+          await more.locator("summary").click();
+          await expect(signIn).toBeVisible();
+          const origin = more.getByTestId("current-sign-in-origin");
+          await expect(origin).toBeVisible();
+          await expect(origin).toContainText("https://auth.example.test");
+          await expect(more.getByTestId("app-removal-alternative")).toBeEnabled();
+          await expect(more.locator("details")).toHaveCount(0);
+          await expect(more.getByRole("button", { name: "Copy app details" })).toBeEnabled();
+          await expect(more.getByTestId("sign-in-support-reference")).toHaveCount(1);
+          await more.locator("summary").click();
+          await expect(signIn).toBeHidden();
+          expect(writes).toEqual([]);
+          await page.setViewportSize({ width: 375, height: 812 });
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
+          await page.getByRole("button", { name: "日本語", exact: true }).click();
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          const remove = panel.getByRole("button", { name: "Takosumi から外す", exact: true });
+          await expect(remove).toHaveCount(1);
+          await expect(remove).toBeInViewport();
+          await expect(panel.getByRole("heading", { name: "アンインストールを完了できませんでした", exact: true })).toBeVisible();
+          await page.screenshot({ path: test.info().outputPath(`failed-${failed}-detachment-ja.png`) });
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          await page.getByRole("button", { name: "English", exact: true }).click();
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
         }
-        if (req.method() === "DELETE" && pathname === base && search === "?immediate=true") {
-          stage = "plan_ready";
-          return route.fulfill({ status: 202, json: { run: planRun("waiting_approval") } });
+        if (entry === "danger") {
+          await expect(page.getByRole("link", { name: "View cloud connections" })).toHaveCount(0);
+          await expect(panel.getByRole("button", { name: "Choose connection for uninstall" })).toBeVisible();
+          await expect(panel).toContainText("No reconnection needed");
+          await expect(page.getByTestId("app-problems")).toBeHidden();
+          await expect(panel).not.toContainText("This removes the app and the cloud resources");
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
+          await page.getByRole("button", { name: "日本語", exact: true }).click();
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          const remove = panel.getByRole("button", { name: "Takosumi から外す", exact: true });
+          await expect(remove).toBeEnabled();
+          await expect(page.getByRole("button", { name: "接続を確認する", exact: true })).toHaveCount(0);
+          await remove.scrollIntoViewIfNeeded();
+          await expect(remove).toBeInViewport();
+          await page.screenshot({ path: test.info().outputPath("remove-disconnected-ja-390.png") });
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          await page.getByRole("button", { name: "English", exact: true }).click();
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
         }
-        if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/approve`) {
-          stage = "approved";
-          return route.fulfill({ json: { run: planRun("succeeded") } });
+        await detach.click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toContainText("Cloud resources remain");
+        await expect(dialog).toContainText("incur charges");
+        await expect(dialog).toContainText("delete resources there if you no longer need them");
+        await expect(dialog).not.toContainText("$0.10");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        await expect(detach).toBeEnabled();
+        await detach.click();
+        await dialog.getByRole("button", { name: "Remove from Takosumi", exact: true }).click();
+        if (concurrentSchedule) {
+          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-state", "uninstall_scheduled");
+          await expect(page.getByTestId("app-state-sentence")).toHaveText("Uninstall is scheduled.");
+          await expect(detach).toHaveCount(0);
+          await expect(page.getByTestId("home-uninstall-toast")).toHaveCount(0);
+          expect(writes).toEqual([`POST ${base}/force-remove`]);
+          expect(errors).toEqual([]);
+          return;
         }
-        if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/apply`) {
-          stage = "applying";
-          return route.fulfill({ status: 201, json: { run: applyRun("running") } });
-        }
-        if (pathname === `/api/v1/runs/${planId}`) {
-          return route.fulfill({ json: { run: planRun(stage === "plan_ready" ? "waiting_approval" : "succeeded") } });
-        }
-        if (pathname === `/api/v1/runs/${applyId}`) {
-          stage = "done";
-          return route.fulfill({ json: { run: applyRun("succeeded") } });
-        }
-        if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
-        if (pathname.endsWith("/logs")) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
-        return route.fallback();
+        await expect(page).toHaveURL(/\/$/u);
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText("Removed");
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText("Check cloud data and charges with the provider");
+        expect(writes).toEqual([`POST ${base}/force-remove`]);
+        expect(errors).toEqual([]);
       });
+    }
 
-      await page.goto("/", { waitUntil: "domcontentloaded" });
-      const officeTile = page.getByTestId("home-app").filter({ hasText: PORTABLE_EXPECTATIONS.appName });
-      const menuBtn = officeTile.getByTestId("home-app-menu-btn");
-      await expect(menuBtn).toBeVisible();
-      const box = await menuBtn.boundingBox();
-      expect(box!.width).toBeGreaterThanOrEqual(44);
-      expect(box!.height).toBeGreaterThanOrEqual(44);
-      await menuBtn.click();
-      const menu = officeTile.getByRole("menu");
-      await expect(menu.getByRole("menuitem", { name: "Open", exact: true })).toBeVisible();
-      await expect(menu.getByRole("menuitem", { name: "Manage & settings", exact: true })).toBeVisible();
-      await menu.getByRole("menuitem", { name: "Uninstall", exact: true }).click();
+    for (const paid of [false, true]) {
+      test(`1-confirm seamless uninstall from Home menu drives destroy pipeline and returns to Home with toast${paid ? " (metered)" : ""}`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        if (paid) await withBrowserBilling(page);
+        const planId = "run_seamless_destroy_plan";
+        const offerId = "aer_1800000000000_" + "d".repeat(32) + "_" + "c".repeat(64);
+        const quotes: string[] = [];
+        const applyId = "run_seamless_destroy_apply";
+        const mutations: string[] = [];
+        let stage: "initial" | "plan_ready" | "approved" | "applying" | "done" = "initial";
+        const planRun = (status: string) => lifecycleRun(planId, "destroy_plan", status, "2026-12-01T00:00:00.000Z", {
+          policyStatus: "pass",
+          requiresApproval: true,
+          summary: { add: 0, change: 0, destroy: 2 },
+        });
+        const applyRun = (status: string) => lifecycleRun(applyId, "destroy_apply", status, "2026-12-01T00:00:05.000Z", {
+          planRunId: planId,
+        });
 
-      // Navigates to #danger, strips ?action=uninstall, and opens ONE clean confirmation dialog.
-      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#danger$`, "u"));
-      const dialog = page.getByRole("dialog");
-      await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText(`Uninstall “${PORTABLE_EXPECTATIONS.appName}”?`);
-      await expect(dialog).toContainText("Mail");
-      await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
+        await page.route("**/api/v1/**", async (route) => {
+          const req = route.request();
+          const { pathname, search } = new URL(req.url());
+          if (paid && pathname === base && req.method() === "GET") {
+            return route.fulfill({ json: { operatorApprovalRequired: true,
+              capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: "sv_before_uninstall" },
+              installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD } } });
+          }
+          if (paid && pathname === base + "/uninstall-review" && req.method() === "POST") {
+            quotes.push(req.headers()["idempotency-key"]!);
+            expect(quotes[0]).toBeTruthy();
+            expect(req.postDataJSON()).toEqual({ action: "remove-now",
+              expectedStateVersionId: "sv_before_uninstall", expectedStateGeneration: 1 });
+            return route.fulfill({ json: { executionReview: {
+              reviewId: offerId, action: "remove-now", capsuleId: CAPSULE_ID,
+              runnerProfileId: "billed", computeProvider: "operator", destinationLabel: "Takoserver",
+            } } });
+          }
+          if (req.method() !== "GET") mutations.push(`${req.method()} ${pathname}${search}`);
+          if (pathname === "/api/v1/apps") {
+            const withScreens = PORTABLE_APPS.map((a) =>
+              a.capsuleId === CAPSULE_ID
+                ? { ...a, screens: [{ interfaceId: "if_home", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }] }
+                : a,
+            );
+            const apps = stage === "done"
+              ? withScreens.filter((a) => a.capsuleId !== CAPSULE_ID)
+              : withScreens;
+            return route.fulfill({ json: { apps } });
+          }
+          if (pathname === `${base}/app`) {
+            return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              uninstall: {
+                mode: "scheduled",
+                graceDays: 7,
+                impact: {
+                  usedBy: [
+                    { requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_mail", name: "Mail" } },
+                    { requirementKey: "empty", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_blank", name: "  " } },
+                  ],
+                },
+              },
+            }) } });
+          }
+          if (req.method() === "DELETE" && pathname === base && search === "?immediate=true") {
+            if (paid) {
+              expect(req.headers()["idempotency-key"]).toBe(quotes[0]);
+              expect(req.headers()["x-takosumi-execution-approval"]).toBe("confirm:" + offerId);
+            } else {
+              expect(req.headers()["x-takosumi-execution-approval"]).toBeUndefined();
+            }
+            stage = "plan_ready";
+            return route.fulfill({ status: 202, json: { run: planRun("waiting_approval") } });
+          }
+          if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/approve`) {
+            stage = "approved";
+            return route.fulfill({ json: { run: planRun("succeeded") } });
+          }
+          if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/apply`) {
+            stage = "applying";
+            return route.fulfill({ status: 201, json: { run: applyRun("running") } });
+          }
+          if (pathname === `/api/v1/runs/${planId}`) {
+            return route.fulfill({ json: { run: planRun(stage === "plan_ready" ? "waiting_approval" : "succeeded") } });
+          }
+          if (pathname === `/api/v1/runs/${applyId}`) {
+            stage = "done";
+            return route.fulfill({ json: { run: applyRun("succeeded") } });
+          }
+          if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+          if (pathname.endsWith("/logs")) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+          return route.fallback();
+        });
 
-      // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.
-      await expect(page).toHaveURL(/\/$/u);
-      await expect(page.getByTestId("home-uninstall-toast")).toContainText(`Uninstalled “${PORTABLE_EXPECTATIONS.appName}”`);
-      expect(mutations).toEqual([
-        `DELETE ${base}?immediate=true`,
-        `POST /api/v1/runs/${planId}/approve`,
-        `POST /api/v1/runs/${planId}/apply`,
-      ]);
-      expect(errors).toEqual([]);
-    });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const officeTile = page.getByTestId("home-app").filter({ hasText: PORTABLE_EXPECTATIONS.appName });
+        const menuBtn = officeTile.getByTestId("home-app-menu-btn");
+        await expect(menuBtn).toBeVisible();
+        const box = await menuBtn.boundingBox();
+        expect(box!.width).toBeGreaterThanOrEqual(44);
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+        await menuBtn.click();
+        const menu = officeTile.getByRole("menu");
+        await expect(menu.getByRole("menuitem", { name: "Open", exact: true })).toBeVisible();
+        await expect(menu.getByRole("menuitem", { name: "Manage & settings", exact: true })).toBeVisible();
+        await menu.getByRole("menuitem", { name: "Uninstall", exact: true }).click();
+
+        // Navigates to #danger, strips ?action=uninstall, and opens ONE clean confirmation dialog.
+        await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#danger$`, "u"));
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText(`Uninstall “${PORTABLE_EXPECTATIONS.appName}”?`);
+        await expect(dialog).toContainText("Mail");
+        expect(mutations).toEqual([]);
+        expect(quotes).toHaveLength(paid ? 1 : 0);
+        if (paid) await expect(dialog).toContainText("Takoserver agreement");
+        await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
+
+        // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.
+        await expect(page).toHaveURL(/\/$/u);
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText(`Uninstalled “${PORTABLE_EXPECTATIONS.appName}”`);
+        expect(mutations).toEqual([
+          `DELETE ${base}?immediate=true`,
+          `POST /api/v1/runs/${planId}/approve`,
+          `POST /api/v1/runs/${planId}/apply`,
+        ]);
+        expect(errors).toEqual([]);
+      });
+    }
 
     test("seamless uninstall fails closed on policy denial without approving or applying", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
@@ -7338,8 +9196,8 @@ function registerPhoneOpenCases() {
       await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
       const problems = page.getByTestId("app-problems");
       await expect(problems.locator(":scope > .ap-problems > article.ap-problem")).toHaveCount(1);
-      await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection needed");
-      await expect(problems.locator('[data-problem="connection_unavailable"]').getByRole("button", { name: "Check connection", exact: true })).toBeVisible();
+      await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Saved cloud connection unavailable");
+      await expect(problems.locator('[data-problem="connection_unavailable"]').getByRole("button", { name: "Set app connection", exact: true })).toBeVisible();
       await expect(page.getByTestId("app-header").getByRole("button", { name: "Check connection", exact: true })).toHaveCount(0);
       await expect(problems).not.toContainText("provider_auth_failed");
       await expect(problems.locator('[data-problem="capsule_error"]')).toHaveCount(0);
@@ -7382,7 +9240,7 @@ function registerPhoneOpenCases() {
 
       empty = true;
       await page.goto("/", { waitUntil: "domcontentloaded" });
-      await expect(page.getByTestId("home-apps")).toContainText("Pick an app from the Store to get started on your own cloud in minutes.");
+      await expect(page.getByTestId("home-apps")).toContainText("Choose an app and a cloud in the Store.");
       expect(errors).toEqual([]);
     });
 
@@ -7557,7 +9415,7 @@ function registerPhoneOpenCases() {
       await showAppOverview(page);
       await openAppPane(page, "version");
       await page.getByTestId("app-update").getByRole("button", { name: "Review changes", exact: true }).click();
-      await expect(page.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       expect(planRunReads).toBe(1);
       await expect(page.getByTestId("app-hidden-review")).toHaveCount(0);
 

@@ -128,6 +128,41 @@ test("only a structured plan denial explains the spending and Runner settings", 
   }
 });
 
+test("app and install failures explain the recovery step without guessing a payer", () => {
+  const previous = locale();
+  try {
+    for (const lang of ["en", "ja"] as const) {
+      setLocale(lang);
+      for (const [code, key] of [
+        ["runtime_safety_mismatch", "runError.runtimeSafetyMismatch"],
+        ["credential_service_unavailable", "run.summary.credentialServiceHint"],
+        ["provider_connection_setup_required", "run.summary.connectionSetupHint"],
+        ["provider_connection_changed", "run.summary.connectionChangedHint"],
+        ["provider_connection_not_ready", "run.summary.connectionVerificationHint"],
+        ["opentofu_plan_failed", "runError.planFailed"],
+        ["opentofu_init_failed", "runError.initFailed"],
+        ["source_build_failed", "runError.sourceBuildFailed"],
+        ["provider_checksum_mismatch", "runError.providerChecksumMismatch"],
+        ["provider_package_unavailable", "runError.providerUnavailable"],
+        ["provider_protocol_mismatch", "runError.providerIncompatible"],
+        ["provider_platform_binary_unavailable", "runError.providerIncompatible"],
+      ] as const) {
+        const hint = runFailureHint(code);
+        expect(hint).toBe(t(key));
+        expect(hint).not.toContain(code);
+        expect(hint).not.toBe(t("run.summary.failedHint"));
+        expect(isPlanBillingDenial(code)).toBe(false);
+      }
+      expect(runFailureHint("opentofu_plan_failed", [{ message: "402 Payment Required" }]))
+        .toBe(t("runError.allowanceExhausted"));
+      expect(runFailureHint("runtime_safety_mismatch", [{ message: "402 Payment Required" }]))
+        .toBe(t("runError.runtimeSafetyMismatch"));
+    }
+  } finally {
+    setLocale(previous);
+  }
+});
+
 test("a resource precondition points to the app's setup and connections", () => {
   const previous = locale();
   const code = "opentofu_resource_precondition_failed";
@@ -166,7 +201,7 @@ test("shared credential setting conflicts explain an explicit new removal review
 
 test("waiting approval exposes technical run details before approval", () => {
   const waitingApproval = source.match(
-    /<Show when=\{current\(\)\.status === "waiting_approval"\}>([\s\S]*?)<\/Show>/,
+    /<Show when=\{current\(\)\.status === "waiting_approval"\}>\s*<div class="iv-action-row">([\s\S]*?)<\/div>\s*<\/Show>/u,
   )?.[1];
 
   expect(waitingApproval).toBeDefined();
@@ -183,6 +218,8 @@ test("waiting approval exposes technical run details before approval", () => {
   );
   expect(details).toContain('t("installStore.runDetails")');
   expect(waitingApproval).toContain('t("installStore.approve")');
+  expect(waitingApproval).toContain("cancellableRecovery(current())");
+  expect(waitingApproval).toContain('t("installStore.cancelRecovery")');
 });
 
 test("readiness read failures stay retryable without swallowing auth or cancellation", () => {
@@ -495,6 +532,28 @@ test("a review refuses contradictory change totals and preserves verified no-op 
   expect(reviewNeedsConfirmation(view(["create"], 1), "install")).toBe(false);
 });
 
+test("a foreground install only continues for a fully known first creation", async () => {
+  const { isInitialCreation } = await import(resolve(root, "dashboard/src/views/new/InstallExecution.tsx"));
+  const resource = { address: "terraform_data.note", type: "terraform_data", actions: ["create"] };
+  const noop = { ...resource, address: "terraform_data.same", actions: ["no-op"] };
+  const plan = { type: "plan", baseStateGeneration: 0,
+    summary: { add: 1, change: 0, destroy: 0 }, planResources: [resource] };
+  expect(isInitialCreation(plan)).toBe(true);
+  expect(isInitialCreation({ ...plan, planResources: [resource, noop] })).toBe(true);
+  expect(isInitialCreation({ ...plan, summary: { ...plan.summary, add: 0 }, planResources: [] })).toBe(true);
+  for (const override of [
+    { type: "destroy_plan" }, { baseStateGeneration: 1 }, { baseStateGeneration: undefined },
+    { origin: { kind: "rollback" } }, { planResources: undefined }, { planResources: [] },
+    { planResources: [resource, resource], summary: { ...plan.summary, add: 2 } },
+    { planResources: [{ ...resource, actions: ["update"] }], summary: { add: 0, change: 1, destroy: 0 } },
+    ...[{ importing: true }, { moved: true }, { unverified: true }, { type: "" }, { address: " " },
+      { actions: ["create", "forget"] }, { actions: ["create", "delete"] }]
+      .map((change) => ({ planResources: [{ ...resource, ...change }] })),
+  ]) {
+    expect(isInitialCreation({ ...plan, ...override })).toBe(false);
+  }
+});
+
 test("a removal always needs the explicit confirmation, and zero deletions on it are unknown", async () => {
   const { reviewNeedsConfirmation, reviewSummary } = await import(
     resolve(root, "dashboard/src/views/new/InstallExecution.tsx")
@@ -525,7 +584,9 @@ test("approving a removal asks first; it is never one click", () => {
 
 test("initial install retries use the shared selector and a fresh app read", () => {
   expect(source).toContain('getCapsule(capsuleId, { cache: "no-store", isCurrent })');
-  expect(source).toContain("retryPlanForRun(previous, capsule, retryApi, isCurrent)");
+  expect(source).toContain("retryPlanForRun(previous, capsule, retryApi, isCurrent, { confirm }, offer)");
+  expect(source).toContain('if (change?.kind === "revision")');
+  expect(source).toContain('if (!id) throw new Error(t("installStore.planMissing"));');
   const billing = source.slice(source.indexOf("<Show when={planBillingDenied()}>"), source.indexOf("<Show when={!planBillingDenied() && !applyRequiresRecovery()"));
   expect(billing).toContain("<DeniedPlanBillingLink run={plan} />");
   const link = source.slice(source.indexOf("function DeniedPlanBillingLink"), source.indexOf("export default function InstallExecution"));

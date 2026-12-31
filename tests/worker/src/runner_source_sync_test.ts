@@ -623,6 +623,7 @@ async function runLocalSourceSync(
   fixtureRoot: string,
   runId: string,
   request: unknown,
+  restoreAfterSync = false,
 ): Promise<JsonRecord> {
   const policyUrl = new URL("../../../runner/lib/policy.ts", import.meta.url).href;
   const sourceUrl = new URL("../../../runner/lib/source_sync.ts", import.meta.url).href;
@@ -631,17 +632,36 @@ async function runLocalSourceSync(
     const policy = await import(${JSON.stringify(policyUrl)});
     const validate = policy.assertResolvedHostNotBlocked;
     const resolveFixtureHost = async (host) =>
-      host === "github.com" ? ["93.184.216.34"] : [];
+      host === "github.com" || host === "other.example" ? ["93.184.216.34"] : [];
     mock.module(${JSON.stringify(policyUrl)}, () => ({
       ...policy,
       assertResolvedHostNotBlocked: (host, label, resolver) =>
         validate(host, label, resolver ?? resolveFixtureHost),
     }));
 
-    const { runId, request } = await Bun.stdin.json();
-    const { runSourceSync } = await import(${JSON.stringify(sourceUrl)});
+    const { runId, request, restoreAfterSync } = await Bun.stdin.json();
+    const { runSourceSync, handleSourceArchiveRestoreRequest, sourceArchivePath } = await import(${JSON.stringify(sourceUrl)});
     try {
-      console.log(JSON.stringify({ result: await runSourceSync(runId, request) }));
+      const result = await runSourceSync(runId, request);
+      let restoreProof;
+      if (restoreAfterSync && result.sourceArchive?.kind === "runner-local") {
+        const { readFile, rm } = await import("node:fs/promises");
+        const { workspaceForRun } = await import(${JSON.stringify(sourceUrl.replace("source_sync.ts", "artifacts.ts"))});
+        const restoreRunId = runId + "_restore";
+        const archive = await readFile(sourceArchivePath(workspaceForRun(runId)));
+        const response = await handleSourceArchiveRestoreRequest(restoreRunId,
+          new Request("http://runner/source-archive", { method: "PUT", body: archive }));
+        const restored = workspaceForRun(restoreRunId).sourceRoot;
+        const { verifyMaterializedRemoteModules } = await import(${JSON.stringify(sourceUrl.replace("source_sync.ts", "remote_modules.ts"))});
+        const { requiredProviderSourcesFromTerraformTree } = await import(${JSON.stringify(sourceUrl.replace("source_sync.ts", "providers.ts"))});
+        restoreProof = { status: response.status, payload: await response.json(),
+          rootLock: Boolean(await verifyMaterializedRemoteModules(restored)),
+          nestedLock: Boolean(await verifyMaterializedRemoteModules(restored, "deploy/other")),
+          rootProviders: (await requiredProviderSourcesFromTerraformTree(restored)).providers,
+          nestedProviders: (await requiredProviderSourcesFromTerraformTree(restored + "/deploy/other")).providers };
+        await rm(workspaceForRun(restoreRunId).root, { recursive: true, force: true });
+      }
+      console.log(JSON.stringify({ result: { ...result, ...(restoreProof ? { restoreProof } : {}) } }));
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       console.log(JSON.stringify({ error: error.message }));
@@ -653,7 +673,7 @@ async function runLocalSourceSync(
       TMPDIR: fixtureRoot,
       TAKOSUMI_OPENTOFU_RUN_ROOT: join(fixtureRoot, "runs"),
     },
-    stdin: new Blob([JSON.stringify({ runId, request })]),
+    stdin: new Blob([JSON.stringify({ runId, request, restoreAfterSync })]),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -814,16 +834,16 @@ test("runSourceSync recomputes module discovery while reusing an unchanged archi
   }
 });
 
-test("runSourceSync rejects a tracked symlink before archive creation or reuse", async () => {
+test("runSourceSync snapshots a tracked in-repository symlink as a regular file", async () => {
   const runId = `source_symlink_${crypto.randomUUID().replace(/-/g, "")}`;
   const fixtureRoot = await mkdtemp(join(tmpdir(), "takosumi-source-symlink-"));
   const workspaceRoot = join(fixtureRoot, "runs", runId);
-  const secretTarget = "tracked symlink target must not enter diagnostics";
+  const targetContents = "tracked symlink target remains replayable";
   try {
     const repositoryRoot = join(fixtureRoot, "repo");
     git(fixtureRoot, ["init", "-b", "main", "repo"]);
     await writeFile(join(repositoryRoot, "main.tf"), "terraform {}\n");
-    await writeFile(join(repositoryRoot, "target.tf"), secretTarget);
+    await writeFile(join(repositoryRoot, "target.tf"), targetContents);
     await symlink("target.tf", join(repositoryRoot, "tracked-link.tf"));
     git(repositoryRoot, ["add", "."]);
     git(repositoryRoot, [
@@ -865,32 +885,137 @@ test("runSourceSync rejects a tracked symlink before archive creation or reuse",
       },
       archiveRef:
         "workspaces/space_1/sources/src_new/snapshots/snap_new/source.tar.zst",
-      // The rejection must also happen before an unchanged archive can be
-      // reused; a legacy snapshot may predate this invariant.
-      reuseSnapshot: {
-        id: "snap_prev",
-        resolvedCommit,
-        archiveRef:
-          "workspaces/space_1/sources/src_prev/snapshots/snap_prev/source.tar.zst",
-        archiveDigest: `sha256:${"b".repeat(64)}`,
-        archiveSizeBytes: 2048,
-      },
     };
+    const result = await runLocalSourceSync(fixtureRoot, runId, request);
+    expect(result).toMatchObject({ status: "succeeded", resolvedCommit,
+      sourceArchive: { kind: "runner-local" } });
+    const archive = join(workspaceRoot, "source.tar.zst");
+    expect((await stat(archive)).isFile()).toBe(true);
+    const replay = join(fixtureRoot, "replay");
+    await mkdir(replay);
+    const unpack = Bun.spawnSync(["tar", "-x", "--zstd", "-f", archive, "-C", replay], {
+      cwd: fixtureRoot, env: commandEnv(), stdout: "pipe", stderr: "pipe",
+    });
+    expect(unpack.exitCode, decoder.decode(unpack.stderr)).toBe(0);
+    expect((await stat(join(replay, "tracked-link.tf"))).isFile()).toBe(true);
+    expect(await readFile(join(replay, "tracked-link.tf"), "utf8")).toBe(targetContents);
+    await writeFile(join(fixtureRoot, "outside-secret"), "not part of the commit");
+    await rm(join(repositoryRoot, "tracked-link.tf"));
+    await symlink("../outside-secret", join(repositoryRoot, "tracked-link.tf"));
+    git(repositoryRoot, ["add", "tracked-link.tf"]);
+    git(repositoryRoot, ["-c", "user.email=test@example.com", "-c", "user.name=Fixture", "commit", "-qm", "escaping link"]);
+    const escapingCommit = git(repositoryRoot, ["rev-parse", "HEAD"]);
+    await expect(runLocalSourceSync(fixtureRoot, `${runId}_escape`, {
+      ...request,
+      source: { ...request.source, ref: escapingCommit },
+      reuseSnapshot: { id: "snap_old", resolvedCommit: escapingCommit,
+        archiveRef: request.archiveRef, archiveDigest: `sha256:${"b".repeat(64)}`,
+        archiveSizeBytes: 2048 },
+    })).rejects.toThrow("source snapshot symlink escapes repository");
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
 
-    let failure: unknown;
-    try {
-      await runLocalSourceSync(fixtureRoot, runId, request);
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBeInstanceOf(Error);
-    const errorText = failure instanceof Error ? failure.message : String(failure);
-    expect(errorText).toBe(
-      "source snapshot contains unsupported tracked symlink",
-    );
-    await expect(stat(join(workspaceRoot, "source.tar.zst"))).rejects.toThrow();
-    expect(errorText).not.toContain(secretTarget);
-    expect(errorText).not.toContain("tracked-link.tf");
+test("runSourceSync imports a pinned foreign-origin Gitlink without forwarding the parent token", async () => {
+  const runId = `source_gitlink_${crypto.randomUUID().replace(/-/g, "")}`;
+  const fixtureRoot = await mkdtemp(join(tmpdir(), "takosumi-source-gitlink-"));
+  try {
+    const parent = join(fixtureRoot, "parent");
+    const child = join(fixtureRoot, "child");
+    git(fixtureRoot, ["init", "-b", "main", "child"]);
+    await writeFile(join(child, "main.tf"), 'terraform { required_providers { null = { source = "hashicorp/null" } } }\n');
+    git(child, ["add", "."]);
+    git(child, ["-c", "user.email=test@example.com", "-c", "user.name=Fixture", "commit", "-qm", "child"]);
+    const childCommit = git(child, ["rev-parse", "HEAD"]);
+    git(fixtureRoot, ["init", "-b", "main", "parent"]);
+    await mkdir(join(parent, "modules", "child"), { recursive: true });
+    await writeFile(join(parent, ".gitmodules"), '[submodule "child"]\n path = modules/child\n url = https://other.example/team/child.git\n');
+    await writeFile(join(parent, "main.tf"),
+      `module "child" { source = "./modules/child" }\nmodule "remote" { source = "git::https://other.example/team/child.git?ref=${childCommit}" }\nmodule "same_origin" { source = "git::https://github.com/acme/child.git?ref=${childCommit}" }\n`);
+    await mkdir(join(parent, "deploy", "other"), { recursive: true });
+    await writeFile(join(parent, "deploy", "other", "main.tf"),
+      `module "remote2" { source = "git::https://other.example/team/child.git?ref=${childCommit}" }\n`);
+    await writeFile(join(parent, "README.md"), "internal link target\n");
+    await symlink("README.md", join(parent, "alias.txt"));
+    git(parent, ["add", ".gitmodules", "main.tf", "deploy/other/main.tf", "README.md", "alias.txt"]);
+    git(parent, ["update-index", "--add", "--cacheinfo", "160000", childCommit, "modules/child"]);
+    git(parent, ["-c", "user.email=test@example.com", "-c", "user.name=Fixture", "commit", "-qm", "parent"]);
+    const parentCommit = git(parent, ["rev-parse", "HEAD"]);
+    const bin = join(fixtureRoot, "bin");
+    await mkdir(bin);
+    const observations = join(fixtureRoot, "git-fetches.txt");
+    await writeFile(join(bin, "git"), [
+      "#!/bin/sh", "set -eu",
+      'if [ "$1" = "fetch" ]; then',
+      '  remote=$(/usr/bin/git remote get-url origin)',
+      `  printf '%s:%s\\n' "$remote" "\${GIT_HTTPS_TOKEN:+token}" >> ${shellQuote(observations)}`,
+      '  case "$remote" in',
+      `    */parent.git) /usr/bin/git remote set-url origin ${shellQuote(parent)} ;;`,
+      `    */child.git) /usr/bin/git remote set-url origin ${shellQuote(child)} ;;`,
+      '    *) exit 9 ;;',
+      '  esac',
+      'fi',
+      '/usr/bin/git "$@"',
+      "",
+    ].join("\n"));
+    await chmod(join(bin, "git"), 0o755);
+    const result = await runLocalSourceSync(fixtureRoot, runId, {
+      action: "source_sync",
+      source: { url: "https://github.com/acme/parent.git", ref: parentCommit, path: "." },
+      archiveRef: "workspaces/space_1/sources/src_gitlink/snapshots/snap_gitlink/source.tar.zst",
+      credentials: { env: { GIT_HTTPS_TOKEN: "DUMMY_SOURCE_TOKEN" }, files: [] },
+    }, true);
+    expect(result).toMatchObject({ status: "succeeded", resolvedCommit: parentCommit,
+      sourceArchive: { kind: "runner-local" },
+      restoreProof: { status: 200, rootLock: true, nestedLock: true,
+        rootProviders: ["registry.opentofu.org/hashicorp/null"],
+        nestedProviders: ["registry.opentofu.org/hashicorp/null"] } });
+    expect((result.restoreProof as { payload: { digest: string } }).payload.digest).toBe(result.archiveDigest);
+    const fetches = (await readFile(observations, "utf8")).trim().split("\n");
+    expect(fetches.some(line => line.startsWith("https://github.com/acme/parent.git:token"))).toBe(true);
+    expect(fetches.some(line => line.startsWith("https://other.example/team/child.git:") && !line.endsWith(":token"))).toBe(true);
+    expect(fetches.some(line => line.startsWith("https://github.com/acme/child.git:") && !line.endsWith(":token"))).toBe(true);
+    const replay = join(fixtureRoot, "replay");
+    await mkdir(replay);
+    const archive = join(fixtureRoot, "runs", runId, "source.tar.zst");
+    const unpack = Bun.spawnSync(["tar", "-x", "--zstd", "-f", archive, "-C", replay], {
+      cwd: fixtureRoot, env: commandEnv(), stdout: "pipe", stderr: "pipe",
+    });
+    expect(unpack.exitCode, decoder.decode(unpack.stderr)).toBe(0);
+    expect((await stat(join(replay, "modules/child/main.tf"))).isFile()).toBe(true);
+    expect((await stat(join(replay, "alias.txt"))).isFile()).toBe(true);
+    const { verifyMaterializedRemoteModules } = await import("../../../runner/lib/remote_modules.ts");
+    const verified = await verifyMaterializedRemoteModules(replay);
+    expect(verified?.remoteModuleDirectories[".\0remote"]).toBe(".terraform/modules/remote");
+    const other = await verifyMaterializedRemoteModules(replay, "deploy/other");
+    expect(other?.remoteModuleDirectories[".\0remote2"]).toBe(".terraform/modules/remote2");
+    const { requiredProviderSourcesFromTerraformTree } = await import("../../../runner/lib/providers.ts");
+    expect((await requiredProviderSourcesFromTerraformTree(replay)).providers)
+      .toContain("registry.opentofu.org/hashicorp/null");
+    expect((await requiredProviderSourcesFromTerraformTree(join(replay, "deploy", "other"))).providers)
+      .toContain("registry.opentofu.org/hashicorp/null");
+    expect(result.repositoryModules).toMatchObject({ status: "ready", scopePath: "." });
+    expect((result.repositoryModules as { modules?: Array<{ path: string }> }).modules?.map(entry => entry.path))
+      .toEqual([".", "deploy/other"]);
+    const priorForeignFetches = fetches.filter(line => line.startsWith("https://other.example/team/child.git:")).length;
+    const reused = await runLocalSourceSync(fixtureRoot, `${runId}_reuse`, {
+      action: "source_sync",
+      source: { url: "https://github.com/acme/parent.git", ref: parentCommit, path: "." },
+      archiveRef: "workspaces/space_1/sources/src_gitlink/snapshots/snap_next/source.tar.zst",
+      credentials: { env: { GIT_HTTPS_TOKEN: "DUMMY_SOURCE_TOKEN" }, files: [] },
+      reuseSnapshot: { id: "snap_gitlink", resolvedCommit: parentCommit,
+        archiveRef: "workspaces/space_1/sources/src_gitlink/snapshots/snap_gitlink/source.tar.zst",
+        archiveDigest: result.archiveDigest, archiveSizeBytes: result.archiveSizeBytes,
+        repositoryModules: result.repositoryModules },
+    });
+    expect(reused).toMatchObject({ archiveDigest: result.archiveDigest,
+      sourceArchive: { kind: "object-storage", reusedFromSnapshotId: "snap_gitlink" },
+      repositoryModules: result.repositoryModules });
+    const nextFetches = (await readFile(observations, "utf8")).trim().split("\n");
+    expect(nextFetches.filter(line => line.startsWith("https://other.example/team/child.git:")).length)
+      .toBe(priorForeignFetches + 1); // Gitlink only; remote OpenTofu module was not resolved again.
+    await expect(stat(join(fixtureRoot, "runs", `${runId}_reuse`, "source.tar.zst"))).rejects.toThrow();
   } finally {
     await rm(fixtureRoot, { recursive: true, force: true });
   }

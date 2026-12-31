@@ -487,6 +487,7 @@ export interface OpenTofuRunner {
    */
   readCapsuleSourceFiles?(
     job: OpenTofuCapsuleSourceFilesJob,
+    control?: RunExecutionControl,
   ): Promise<readonly OpenTofuCapsuleSourceFile[]>;
   /**
    * Whether `resolveStableSourceTag` spawns a Runner container (`true` when
@@ -518,6 +519,15 @@ export interface OpenTofuCapsuleSourceFile {
 export interface OpenTofuCapsuleSourceFilesJob {
   readonly runId: string;
   readonly workspaceId?: string;
+  readonly sourceId?: string;
+  readonly runnerProfileId?: string;
+  readonly runnerProfile?: RunnerProfile;
+  readonly actorAccountId?: string;
+  readonly ownerCapsuleId?: string;
+  readonly ownershipEpoch?: number;
+  readonly appManagementEpoch?: number;
+  readonly installPlanId?: string;
+  readonly sourceArchiveRef?: string;
   readonly sourceSnapshot: SourceSnapshot;
   readonly modulePath?: string;
   readonly requireProviderMirror?: true;
@@ -527,12 +537,15 @@ export interface OpenTofuCapsuleSourceFilesJob {
 export interface OpenTofuStableSourceTagResolutionJob {
   readonly runId: string;
   readonly url: string;
+  readonly currentCommit?: string;
   readonly deadlineAt?: number;
 }
 
 export interface OpenTofuStableSourceTagResolutionResult {
   readonly tag: string;
   readonly commit: string;
+  readonly currentTag?: string;
+  readonly newerThanCurrent?: boolean;
 }
 
 /**
@@ -544,6 +557,12 @@ export interface OpenTofuSourceSyncJob {
   readonly runId: string;
   readonly workspaceId: string;
   readonly sourceId: string;
+  readonly runnerProfileId?: string;
+  readonly actorAccountId?: string;
+  readonly ownerCapsuleId?: string;
+  readonly ownershipEpoch?: number;
+  readonly appManagementEpoch?: number;
+  readonly runnerProfile?: RunnerProfile;
   readonly source: {
     readonly url: string;
     readonly ref: string;
@@ -552,8 +571,9 @@ export interface OpenTofuSourceSyncJob {
   readonly archiveRef: string;
   /**
    * Previous immutable SourceSnapshot for the same Source/ref/path. The runner
-   * still clones the exact commit and recomputes repository observations; when
-   * the commit matches, only these immutable archive bytes may be reused.
+   * still clones the exact commit. A remote module archive reuses its validated
+   * module observation so mutable Registry locations and Git tags are not
+   * resolved again; the host verifies the exact immutable archive bytes.
    */
   readonly reuseSnapshot?: {
     readonly id: string;
@@ -561,6 +581,7 @@ export interface OpenTofuSourceSyncJob {
    readonly archiveRef: string;
    readonly archiveDigest: string;
    readonly archiveSizeBytes: number;
+   readonly repositoryModules?: RepositoryModulesSnapshot;
   };
   readonly credentials?: {
     readonly env: Readonly<Record<string, string>>;

@@ -1,3 +1,4 @@
+import { installActivityTitle } from "./install-activity-title.ts";
 import { batch, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import type { InstallActivityStage, VerifiedInstallActivity } from "./install-activity-feed.ts";
 import { appOwnershipAvailable, ControlApiError } from "./control-api-core.ts";
@@ -21,25 +22,6 @@ const POLL_MS = 8_000;
 const FAST_REFRESHES = 30;
 const SLOW_POLL_MS = 60_000;
 const ACCEPTANCE_CHECK_MS = 60_000;
-
-function repositoryLabel(value: string): string {
-  let path = value.trim();
-  try {
-    path = new URL(path).pathname;
-  } catch {
-    const colon = path.indexOf(":");
-    if (colon >= 0) path = path.slice(colon + 1);
-  }
-  const part = path.split(/[\\/]/u).filter(Boolean).at(-1) ?? "";
-  const safe = part.replace(/\.git$/iu, "").replace(/[^\p{L}\p{N}._ -]/gu, "").trim();
-  return safe.slice(0, 80) || "App";
-}
-
-function humanActivityLabel(capsuleName: string | undefined, repositoryUrl: string): string {
-  const candidate = capsuleName?.trim() ?? "";
-  const looksLikeGeneratedId = /^(?:app[-_])?[a-f0-9]{8}-[a-f0-9-]{20,}$/iu.test(candidate);
-  return candidate && !looksLikeGeneratedId ? candidate : repositoryLabel(repositoryUrl);
-}
 
 // Unknown IDs hold every new install. A slow or failed status read for a
 // previously verified ID can only conflict with that same repository.
@@ -74,6 +56,7 @@ export function followInstallActivity(
       return item.attemptId === next.attemptId && item.workspaceId === next.workspaceId &&
         item.capsuleId === next.capsuleId &&
         item.label === next.label && item.stage === next.stage && item.modulePath === next.modulePath &&
+        item.awaitingInputs === next.awaitingInputs &&
         item.source.url === next.source.url && item.source.path === next.source.path && item.source.ref === next.source.ref;
     }),
   });
@@ -115,6 +98,7 @@ export function followInstallActivity(
       readonly capsuleIds: readonly string[];
       readonly unresolved?: boolean;
       readonly verifiedCompleted?: boolean;
+      readonly completion?: VerifiedInstallActivity;
     }>();
     return {
       scope, ownsScope, sessionIsCurrent, repositories: useTabBrowse(undefined)?.memory.installRepositories,
@@ -188,7 +172,7 @@ export function followInstallActivity(
         done.add(attemptId);
         forgetInstallActivity(scope, attemptId);
       };
-      let completed: string | undefined;
+      let completed: VerifiedInstallActivity | undefined;
       try {
         const result = await getGitInstallPlan(attemptId, {
           signal: controller.signal, isCurrent: isAttemptCurrent, omitReviewSummary: true,
@@ -212,6 +196,21 @@ export function followInstallActivity(
         // A read from Home can overtake the pending PATCH or a reviewed
         // Apply. Do not freeze that older answer as the final decision.
         const fresh = Date.now() - (rememberedAt.get(attemptId) ?? 0) < ACCEPTANCE_CHECK_MS;
+        const activity = (stage: InstallActivityStage): VerifiedInstallActivity => ({
+          attemptId, workspaceId: plan.workspaceId,
+          ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
+          source: { url: plan.source.url, path: plan.source.path, ref: plan.source.ref },
+          ...(plan.installModulePath ?? plan.options.modulePath
+            ? { modulePath: plan.installModulePath ?? plan.options.modulePath }
+            : {}),
+          label: installActivityTitle(plan),
+          stage,
+          ...(stage === "setup" && plan.operation === "install" && !plan.capsuleId && !plan.planRunId &&
+            !plan.source.authConnectionId && !result.backgroundPreparation && !result.backgroundInstall &&
+            plan.phase === "awaiting_input" && result.userAction.kind === "provide_inputs"
+            ? { awaitingInputs: true as const } : {}),
+          href: `/new?installPlan=${encodeURIComponent(attemptId)}`,
+        });
         const stage = result.backgroundInstall?.stage;
         let verifiedStage: InstallActivityStage | undefined;
         if (result.backgroundInstall) {
@@ -225,7 +224,7 @@ export function followInstallActivity(
           }
           if (stage === "complete") {
             remove();
-            completed = plan.capsuleId;
+            completed = activity("refreshing");
             return;
           }
           if (stage === "failed") {
@@ -238,7 +237,7 @@ export function followInstallActivity(
                 if (app.capsuleId === plan.capsuleId && app.workspaceId === plan.workspaceId) {
                   if (app.applied && app.state === "installed") {
                     remove();
-                    completed = app.capsuleId;
+                    completed = activity("refreshing");
                     return;
                   }
                   if (app.state === "installing") {
@@ -270,7 +269,7 @@ export function followInstallActivity(
           if (!isAttemptCurrent() || app.capsuleId !== plan.capsuleId || app.workspaceId !== plan.workspaceId) return;
           if (app.applied && app.state === "installed") {
             remove();
-            completed = app.capsuleId;
+            completed = activity("refreshing");
             return;
           }
           const latest = app.progress.run ?? app.latestRun;
@@ -289,9 +288,28 @@ export function followInstallActivity(
             if (run.type !== "apply" || run.planRunId !== plan.planRunId) return;
             if (app.state === "installing") verifiedStage = "installing";
           }
+        } else if (result.backgroundPreparation && plan.operation === "install" &&
+          plan.runnerComputeProvider === "operator" && result.totalInstallMaximumMicros === 200_000 &&
+          !plan.planRunId) {
+          // The owner may already be at its internal, zero-input handoff.
+          // While it still holds the job, do not offer a second action.
+          verifiedStage = result.backgroundPreparation === "paused" ? "setup"
+            : result.backgroundPreparation === "active" ? "preparing" : "checking";
+          if (result.backgroundPreparation === "paused") done.add(attemptId);
+        } else if (plan.operation === "install" && !plan.planRunId &&
+          plan.runnerComputeProvider === "operator" && result.totalInstallMaximumMicros === 200_000 &&
+          (plan.phase === "syncing_source" || plan.phase === "compiling_install" ||
+            plan.phase === "analyzing_compatibility")) {
+          // A declined or paused background handoff is still the same paid
+          // attempt, including when the person returns on another day.
+          verifiedStage = "setup";
         } else if (plan.phase === "awaiting_input" &&
           (result.userAction.kind === "choose_module" || result.userAction.kind === "provide_inputs")) {
-          verifiedStage = fresh ? "checking" : "review";
+          // A paused setup has no submitted Plan to review. New clicks can
+          // still be advancing in their original tab, so keep polling briefly.
+          const needsApproval = !plan.planRunId &&
+            (plan.runnerComputeProvider === "operator" || plan.customerApprovalRequired);
+          verifiedStage = fresh && !needsApproval ? "checking" : "setup";
         } else if (plan.phase === "creating_capsule" || plan.phase === "planning") {
           if (fresh) verifiedStage = "checking";
           else {
@@ -306,19 +324,10 @@ export function followInstallActivity(
           }
           return;
         }
-        if ((verifiedStage === "review" && !fresh) || verifiedStage === "failed") done.add(attemptId);
+        if (((verifiedStage === "review" || verifiedStage === "setup") && !fresh) ||
+          verifiedStage === "failed") done.add(attemptId);
         rememberInstallRepository(repositories, scope, { attemptId, at }, plan, active.sessionIsCurrent);
-        resolved.set(attemptId, {
-          attemptId, workspaceId: plan.workspaceId,
-          ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
-          source: { url: plan.source.url, path: plan.source.path, ref: plan.source.ref },
-          ...(plan.installModulePath ?? plan.options.modulePath
-            ? { modulePath: plan.installModulePath ?? plan.options.modulePath }
-            : {}),
-          label: humanActivityLabel(plan.capsule.name, plan.source.url),
-          stage: verifiedStage,
-          href: `/new?installPlan=${encodeURIComponent(attemptId)}`,
-        });
+        resolved.set(attemptId, activity(verifiedStage));
       } catch (failure) {
         // A transient failure is not evidence that the attempt ended.
         if (!isAttemptCurrent()) return;
@@ -331,7 +340,9 @@ export function followInstallActivity(
       } finally {
         if (current()) batch(() => {
           publish();
-          if (completed) active.notifyInventory({ capsuleIds: [completed], verifiedCompleted: true });
+          if (completed?.capsuleId) {
+            active.notifyInventory({ capsuleIds: [completed.capsuleId], verifiedCompleted: true, completion: completed });
+          }
         });
       }
     };

@@ -66,14 +66,21 @@ interface GitInstallPlanD1Row {
 export class D1GitInstallPlanStore implements GitInstallPlanStore {
   readonly durable = true;
   readonly #db: GitInstallPlanD1Database;
+  #runnerPreferencesInstalled = false;
 
   constructor(db: GitInstallPlanD1Database) {
     this.#db = db;
   }
 
   async supportsRunnerPreferences(): Promise<boolean> {
+    // The migration is additive. Recheck an absent table on the next call.
+    // Never cache the actor's choice. If a restore drops the table, the live
+    // read or save must fail, not silently use a different execution target.
+    if (this.#runnerPreferencesInstalled) return true;
     const row = await this.#db.prepare("select name from sqlite_master where type = 'table' and name = 'install_runner_preferences'").first<{ name: string }>();
-    return row !== null;
+    if (row?.name !== "install_runner_preferences") return false;
+    this.#runnerPreferencesInstalled = true;
+    return true;
   }
 
   async readRunnerPreference(actorSubject: string, workspaceId?: string): Promise<RunnerPreference> {
@@ -581,17 +588,18 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
     const scope = [
       ...(input.workspaceId === undefined ? [] : ["workspace_id = ?"]),
       ...(input.actorSubject === undefined ? [] : ["actor_subject = ?"]),
+      ...(input.after === undefined ? [] : ["(updated_at < ? or (updated_at = ? and id > ?))"]),
     ];
     const result = await this.#db
       .prepare(
         `select * from git_install_plans
           where ${scope.join(" and ")}
-            and phase not in ('failed', 'discarded')
             and json_valid(record_json) = 1
             and coalesce(json_extract(record_json, '$.operation'), 'install') = 'install'
             and (
               (
-                json_extract(record_json, '$.mode') = 'attempt'
+                phase not in ('failed', 'discarded')
+                and json_extract(record_json, '$.mode') = 'attempt'
                 and (
                   phase <> 'reviewable'
                   or exists (
@@ -604,11 +612,13 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
                 )
               )
               or (
-                json_extract(record_json, '$.mode') is not 'attempt'
+                phase not in ('failed', 'discarded')
+                and json_extract(record_json, '$.mode') is not 'attempt'
                 and phase in ('syncing_source', 'compiling_install',
                   'analyzing_compatibility', 'creating_capsule')
                 and json_extract(record_json, '$.capsuleId') is null
               )
+              ${input.includeFailed === true ? "or phase = 'failed'" : ""}
             )
           order by updated_at desc, id asc
           limit ?`,
@@ -616,6 +626,7 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
       .bind(
         ...(input.workspaceId === undefined ? [] : [input.workspaceId]),
         ...(input.actorSubject === undefined ? [] : [input.actorSubject]),
+        ...(input.after === undefined ? [] : [input.after.updatedAt, input.after.updatedAt, input.after.id]),
         limit,
       )
       .all<GitInstallPlanD1Row>();

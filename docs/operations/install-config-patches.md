@@ -143,6 +143,31 @@ reconcile step.
    re-adoption endpoint never runs provider infrastructure and never consumes
    or rewrites an existing Plan.
 
+### Changing an app's protected inputs
+
+Use the [reviewed input context](../reference/api.md) for the selected
+revision. For a change on the running version use `target=current`. Only
+the current app owner may replace these values. An ordinary update can
+retain a compatible generation while the same owner and management epochs
+remain active. Keep new values out of logs, URLs, public variable mappings
+and support tickets.
+
+Saving replacement values seals a new generation atomically with the app's
+configuration change. To retry after losing the response, submit the exact
+same request with the same key. Check the destination and review the Plan
+before applying. If a provider uses a public change token alongside a
+write-only argument, check that it changes in the Plan. A missing or
+unchanged token can leave the old value active on the provider.
+
+When removing the app, Takosumi follows the StateVersion to its applied
+Plan and uses the corresponding generation, including when a replacement
+has been saved but has yet to be applied. The private declaration metadata
+survives retirement of the Plan's transient input bundle. This avoids a
+second billable inspection on teardown. A mismatched profile, missing
+generation or uncertain State requires recovery before destruction.
+
+### When a re-adoption can proceed
+
 Normally, re-adoption is allowed only when `runtimeSafety` is `safe` or absent
 (there is no decisive candidate). Unsafe or ambiguous Apply/Destroy/Restore
 Runs and `queued`/`running` Plan or Apply work return 409. A computed reviewable

@@ -38,7 +38,6 @@ import {
   Switch,
 } from "solid-js";
 import { useLocation } from "@solidjs/router";
-import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import { ArrowLeft, ChevronRight, Plug, Plus, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
 import { credentialRecipePresentationText } from "../../account/lib/recipe-presentation-text.ts";
@@ -102,7 +101,6 @@ import type {
 } from "../connections/connection-row-actions.ts";
 
 type InstallReturnContextModule = typeof import("../../../lib/install-return-context.ts");
-type ConnectionUsageSummaryModule = typeof import("../../../lib/connection-usage-summary.ts");
 type UninstallReplacementReadyModule = typeof import("../../../lib/uninstall-replacement-ready.ts");
 
 const loadErrorsMessages = () => ensurePageMessages("errors");
@@ -116,9 +114,6 @@ const loadRowActions = routeModule(
   () => import("../connections/connection-row-actions.ts"),
 );
 const loadConnectionUsageModule = routeModule(() => import("../../../lib/connection-usage.ts"));
-const loadConnectionUsageSummaryModule = routeModule(
-  () => import("../../../lib/connection-usage-summary.ts"),
-);
 const loadInstallReturnContextModule = routeModule(
   () => import("../../../lib/install-return-context.ts"),
 );
@@ -127,7 +122,6 @@ const loadUninstallReplacementReadyModule = routeModule(
 );
 
 let cachedInstallReturnContextModule: InstallReturnContextModule | undefined;
-let cachedConnectionUsageSummaryModule: ConnectionUsageSummaryModule | undefined;
 let cachedUninstallReplacementReadyModule: UninstallReplacementReadyModule | undefined;
 
 const preloadCreateForm = () => {
@@ -146,7 +140,6 @@ const INSTALL_RETURN_QUERY_PARAM = "return";
 const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_AUTO_CONNECTION_USAGE_READS = 12;
 const MIN_CONNECTIONS_FOR_SEARCH = 6;
 
 function expiringSoonDays(connection: ProviderConnection): number | undefined {
@@ -187,6 +180,11 @@ function providerConnectionLabels(
     entry.id === binding.id && entry.secretPartition === binding.secretPartition &&
     (entry.terraformSource === "*" || entry.terraformSource.includes(connection.providerSource)));
   const provider = recipe?.displayName ?? readableProviderSourceLabel(connection.providerSource);
+  if (connection.scope === "personal" && binding?.id === "takoform-v1" &&
+    binding.authMode === "direct_login" &&
+    connection.scopeHints?.providerSettings?.autoConnectOrigin === "federated-preset-v1") {
+    return { provider, method: t("conn.host.linkedSession") };
+  }
   const method = credentialRecipePresentationText(
     binding ? recipe?.authModes[binding.authMode]?.presentation?.displayName : undefined,
     language,
@@ -825,10 +823,6 @@ export default function ConnectionsTab(props: {
   };
 
   // Provider-reported live usage/headroom keyed by connection id (non-embedded only).
-  const [usageSummaryModule, setUsageSummaryModule] =
-    createSignal<ConnectionUsageSummaryModule | undefined>(
-      cachedConnectionUsageSummaryModule,
-    );
   const [providerUsageById, setProviderUsageById] = createSignal<
     Record<string, ConnectionUsageSummary | undefined>
   >({});
@@ -845,13 +839,14 @@ export default function ConnectionsTab(props: {
   const refreshProviderUsageForConnection = (
     connection: ProviderConnection,
     retryButton?: HTMLButtonElement,
+    force = false,
   ) => {
     if (props.embedded || connection.scope === "operator" || connection.status !== "verified") {
       return;
     }
     const revision = providerUsageRevision(connection);
-    if (providerUsageReadState(connection)?.status === "loading") return;
-    if (!retryButton && fetchedUsageRevision.get(connection.id) === revision) return;
+    if (providerUsageReadState(connection)?.status === "loading" && !force) return;
+    if (!retryButton && !force && fetchedUsageRevision.get(connection.id) === revision) return;
     fetchedUsageRevision.set(connection.id, revision);
     const workspaceId = connectionListWorkspaceId();
     const requestId = Symbol(connection.id);
@@ -881,16 +876,6 @@ export default function ConnectionsTab(props: {
     })
       .then(async (summary) => {
         if (requests.signal.aborted || !isCurrent()) return;
-        if (summary.status === "available" && !usageSummaryModule()) {
-          try {
-            const mod = await loadConnectionUsageSummaryModule();
-            cachedConnectionUsageSummaryModule = mod;
-            if (requests.signal.aborted || !isCurrent()) return;
-            setUsageSummaryModule(() => mod);
-          } catch {
-            if (requests.signal.aborted || !isCurrent()) return;
-          }
-        }
         providerUsageRequestById.delete(connection.id);
         // Move focus only if the retry control that will disappear still owns it.
         if (
@@ -949,31 +934,14 @@ export default function ConnectionsTab(props: {
     }
   });
 
-  // A usage read can involve a live provider call. Only prefetch the badges
-  // that are on screen or about to enter it. Opening any row still reads now.
-  const autoUsageIds = createMemo(() => {
-    const rows = providerConnectionRows();
-    const eligible = rows.filter(
-      (row) => row.scope !== "operator" && row.status === "verified",
-    );
-    return new Set(eligible.slice(0, MAX_AUTO_CONNECTION_USAGE_READS).map((row) => row.id));
-  });
-  const observeUsage = props.embedded ? undefined : createVisibleUsageObserver();
+  // Re-read a changed connection only while its detail is open. Closed rows
+  // never call the live provider usage API.
   const watchUsage = (details: HTMLDetailsElement, id: string) => {
     if (props.embedded) return;
     createEffect(() => {
       const row = connectionById().get(id);
       if (!row) return;
-      if (details.open) {
-        if (details !== openingReturn) refreshProviderUsageForConnection(row);
-        return;
-      }
-      if (!autoUsageIds().has(id)) return;
-      observeUsage?.(details, () => {
-        if (disposed || !currentConnectionList()) return;
-        const current = connectionById().get(id);
-        if (current && autoUsageIds().has(id)) refreshProviderUsageForConnection(current);
-      });
+      if (details.open && details !== openingReturn) refreshProviderUsageForConnection(row);
     });
   };
 
@@ -1094,6 +1062,8 @@ export default function ConnectionsTab(props: {
       (!providerConnectionForConnectionId(id) &&
         !(lastCreatedConnectionId() === id && lastCreatedConnectionName()))) return;
     const isCurrent = currentConnectionOwner();
+    const prior = providerConnectionForConnectionId(id);
+    const checkedRevision = prior && providerUsageRevision(prior);
     const fromUninstall = inUninstallReturnContext();
     setTestBusy(id, true);
     setTestError(id, null);
@@ -1124,6 +1094,16 @@ export default function ConnectionsTab(props: {
         setLastCreatedVerifiedHint,
         bumpConnectionListRequest: () => { connectionListRequest += 1; },
         refreshConnections,
+        refreshProviderUsage: () => {
+          const connection = providerConnectionForConnectionId(id);
+          // An open row reads a new revision after the list refresh.
+          if (connection?.status !== "verified" || providerUsageRevision(connection) !== checkedRevision) return;
+          const readState = providerUsageReadState(connection);
+          const usage = providerUsageById()[connection.id];
+          if (readState || usage?.status === "unavailable") {
+            refreshProviderUsageForConnection(connection, undefined, true);
+          }
+        },
       });
     } catch (e) {
       if (!isCurrent()) return;
@@ -1411,8 +1391,7 @@ export default function ConnectionsTab(props: {
                     if (!isOpen && returnOpenConnectionId() === id) {
                       setReturnOpenConnectionId(undefined);
                     }
-                    // A restore is not a fresh request for provider usage.
-                    // Leave badge prefetch to the visible-row observer.
+                    // A list return restores focus without refreshing provider usage.
                     if (event.currentTarget === openingReturn) { openingReturn = undefined; return; }
                     if (isOpen && !props.embedded) void loadUsage();
                     if (isOpen && !props.embedded) refreshProviderUsageForConnection(connection());
@@ -1431,13 +1410,6 @@ export default function ConnectionsTab(props: {
                         </Show>
                       </span>
                       <span class="conn-summary-badges">
-                        <Show when={usageSummaryModule()?.connectionUsageInlineSummary(providerUsageById()[id])}>
-                          {(summaryText) => (
-                            <span class="conn-usage-inline-pill" data-testid="conn-usage-inline">
-                              {summaryText()}
-                            </span>
-                          )}
-                        </Show>
                         <Show when={expiringSoonDays(connection()) !== undefined}>
                           <Badge tone="warn" data-testid="conn-expiring-badge">
                             {expiringSoonDays(connection()) === 0
@@ -1474,6 +1446,7 @@ export default function ConnectionsTab(props: {
                             expiringSoon={expiringSoonDays(connection()) !== undefined}
                             usageSummary={providerUsageById()[id]}
                             usageReadState={providerUsageReadState(connection())}
+                            restored={returnOpenConnectionId() === id}
                             onRefreshProviderUsage={refreshProviderUsageForConnection}
                             priorityReturnApp={priorityReturnAppFor(id)}
                             appsUsing={appsUsing}

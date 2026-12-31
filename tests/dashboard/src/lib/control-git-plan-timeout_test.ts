@@ -139,6 +139,38 @@ test("revision recovery shares one read deadline, even between reads", async () 
   expect(jest.getTimerCount()).toBe(0);
 });
 
+test("an accepted revision remains read-only after the overall wait expires", async () => {
+  const calls: string[] = [];
+  const reconciled = deferred<void>();
+  const pending = () => Response.json({
+    nextAction: "reconcile",
+    revisionPlan: { id: "revision_1", capsuleId: "cap_1", operation: "revision",
+      phase: "analyzing_compatibility", revision: { targetRef: "main" } },
+  });
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const path = String(input);
+    calls.push(`${method} ${path}`);
+    if (path.endsWith("/reconcile")) reconciled.resolve();
+    return pending();
+  }) as typeof fetch;
+  const outcome = observe(createReviewableGitRevisionPlan("cap_1", { ref: "main" }, {
+    timeoutMs: 25,
+    pollCadence: { wait: async () => await new Promise<void>(() => {}) },
+  }));
+  await reconciled.promise;
+  jest.advanceTimersByTime(25);
+  await flushContinuations();
+  expect(outcome()).toMatchObject({ error: { code: "revision_plan_preparing",
+    revisionPlanId: "revision_1", capsuleId: "cap_1" } });
+  expect(calls).toEqual([
+    "POST /api/v1/capsules/cap_1/revision-plans",
+    "POST /api/v1/revision-plans/revision_1/reconcile",
+    "GET /api/v1/revision-plans/revision_1",
+  ]);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
 // The install coordinator is followed by the install page itself (TASK-0115
 // Phase 3b); only the revision coordinator keeps the bounded client loop.
 for (const kind of ["revision"] as const) {

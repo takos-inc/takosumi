@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test";
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { CapsuleAppView } from "takosumi-contract/capsules";
+import type { Capsule } from "takosumi-contract/install-configs";
 import type { CapsuleRequiredInterface, Interface, InterfaceLink } from "takosumi-contract/interfaces";
 import { TAKOSUMI_API_VERSION } from "takosumi-contract/capabilities";
 import type { ListRunsResponse } from "takosumi-contract/runs";
+import { RUN_EXECUTION_EVIDENCE_CONTRACT } from "takosumi-contract/runs";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
 import { handleAuthenticatedControlRoute, handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
-import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
+import { InMemoryAccountsStore, type OidcClientRecord } from "../../../../accounts/service/src/store.ts";
 import { createTakosumiService } from "../../../../core/bootstrap.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import type { CapsuleInterfaceMaterializationFailure } from "../../../../core/domains/interfaces/materialization_intent_failures.ts";
@@ -16,6 +18,7 @@ import { SCHEDULED_DESTROY_BLOCKED_REASONS } from "../../../../core/domains/caps
 import { createInMemoryInterfaceStores, type InterfaceService } from "../../../../core/domains/interfaces/mod.ts";
 import {
   FIXTURE_CLOUDFLARE_PROVIDER,
+  FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
   seedCapsuleModel,
   transitionProviderBindingSetForFixture,
 } from "../../../helpers/deploy-control/model_fixture.ts";
@@ -49,6 +52,7 @@ async function fixture(options: {
   readonly requiredInterfaces?: readonly CapsuleRequiredInterface[];
   readonly trustedNativeClients?: readonly TrustedNativeClient[];
   readonly issuer?: string;
+  readonly appSignInIssuer?: string;
 } = {}) {
   const ledger = new InMemoryOpenTofuControlStore();
   const seeded = await seedCapsuleModel(ledger, {
@@ -108,6 +112,7 @@ async function fixture(options: {
       operations,
       ...(options.trustedNativeClients ? { trustedNativeClients: options.trustedNativeClients } : {}),
       ...(options.issuer ? { issuer: options.issuer } : {}),
+      ...(options.appSignInIssuer ? { appSignInIssuer: options.appSignInIssuer } : {}),
     });
     expect(response).toBeDefined();
     return response!;
@@ -117,7 +122,48 @@ async function fixture(options: {
     expect(response.status).toBe(200);
     return ((await response.json()) as { app: CapsuleAppView }).app;
   }
-  return { ledger, core, seeded, request, app, owner, stranger, interfaceStores, accounts, operations };
+  async function storeState() {
+    const url = new URL(`${ORIGIN}/api/v1/apps?projection=installed`);
+    const response = await handleControlRoute({
+      request: new Request(url, { headers: { cookie: owner } }), url, store: accounts, operations,
+    });
+    expect(response?.status).toBe(200);
+    const body = await response!.json() as { installedApps: { capsuleId: string; state: string }[] };
+    return body.installedApps.find((item) => item.capsuleId === CAPSULE)?.state;
+  }
+  return { ledger, core, seeded, request, app, storeState, owner, stranger, interfaceStores, accounts, operations };
+}
+
+async function configureManagedOidc(
+  h: Awaited<ReturnType<typeof fixture>>,
+  issuerUrl: string,
+  capsuleId = CAPSULE,
+): Promise<OidcClientRecord> {
+  await h.ledger.putInstallConfig({
+    ...h.seeded.installConfig,
+    installExperience: {
+      projections: [{
+        kind: "oidc_client",
+        variables: { issuerUrl: "TAKOSUMI_ACCOUNTS_ISSUER" },
+        callbackPath: "/auth/oidc/callback",
+        scopes: ["openid", "profile"],
+      }],
+    },
+  });
+  const registration: OidcClientRecord = {
+    clientId: "tko_app_route_oidc",
+    capsuleId,
+    namespacePath: "identity.oidc",
+    issuerUrl,
+    redirectUris: [`https://app.example.test/auth/oidc/callback`],
+    allowedScopes: ["openid", "profile"],
+    subjectMode: "pairwise",
+    tokenEndpointAuthMethod: "none",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  h.accounts.saveOidcClient(registration);
+  return registration;
 }
 
 test("app detail projects the authorized browser role without reading the account app list", async () => {
@@ -169,7 +215,243 @@ test("app detail projects the authorized browser role without reading the accoun
   expect(listReads).toBe(0);
 });
 
-test("Capsule GET uses the App name for a direct Git install with a generated technical name", async () => {
+test("only an owner sees the private-settings hint and no secret inventory", async () => {
+  const h = await fixture();
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  expect((await h.app()).hasModuleSecrets).toBeUndefined();
+  const config = h.core.capsules.getInstallConfig.bind(h.core.capsules);
+  h.core.capsules.getInstallConfig = async (id) => ({
+    ...await config(id), workspaceId: WORKSPACE,
+    moduleSecretNames: ["private_fixture_setting"],
+    moduleSecretGeneration: "opaque-test-revision",
+  });
+  const owner = await h.app();
+  expect(owner.hasModuleSecrets).toBe(true);
+  expect(JSON.stringify(owner)).not.toContain("private_fixture_setting");
+  expect(JSON.stringify(owner)).not.toContain("opaque-test-revision");
+  const now = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: now, updatedAt: now,
+  });
+  const member = await h.app(h.stranger);
+  expect(member.viewerRole).toBe("member");
+  expect(member.hasModuleSecrets).toBeUndefined();
+  expect(JSON.stringify(member)).not.toContain("private_fixture_setting");
+  const app = await h.core.capsules.getCapsule(CAPSULE);
+  await h.ledger.putCapsule({ ...app, status: "destroyed" });
+  expect((await h.app()).hasModuleSecrets).toBeUndefined();
+});
+
+test("a mismatched managed OIDC issuer is reported value-free on app and Home reads", async () => {
+  const expectedIssuer = "https://auth.example.test";
+  const oldIssuer = "https://app.example.test";
+  const h = await fixture({ appSignInIssuer: expectedIssuer });
+  await configureManagedOidc(h, oldIssuer);
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+
+  const appResponse = await h.request("/app");
+  expect(appResponse.status).toBe(200);
+  const appBody = await appResponse.text();
+  expect(appBody).toContain('"code":"oidc_issuer_mismatch"');
+  expect(appBody).toContain('"signInRecovery":{"status":"mismatch","currentLoginOrigin":"https://auth.example.test"}');
+  expect(appBody).not.toContain(oldIssuer);
+  expect(appBody).not.toContain("tko_app_route_oidc");
+
+  const url = new URL(`${ORIGIN}/api/v1/apps?projection=home`);
+  const homeResponse = await handleControlRoute({
+    request: new Request(url, { headers: { cookie: h.owner } }),
+    url,
+    store: h.accounts,
+    operations: h.operations,
+    appSignInIssuer: expectedIssuer,
+  });
+  expect(homeResponse?.status).toBe(200);
+  const homeBody = await homeResponse!.text();
+  expect(homeBody).toContain('"signInIssue":"issuer_changed"');
+  expect(homeBody).not.toContain(oldIssuer);
+  expect(homeBody).not.toContain(expectedIssuer);
+  expect(homeBody).not.toContain("tko_app_route_oidc");
+});
+
+test("the trusted dedicated app-login issuer avoids request-origin false positives and ignores absent registration", async () => {
+  const expectedIssuer = "https://auth.example.test";
+  const h = await fixture({ appSignInIssuer: expectedIssuer });
+  // The Control request is served at ORIGIN, while the same dedicated issuer
+  // is what the managed OIDC client actually uses.
+  await configureManagedOidc(h, expectedIssuer);
+  expect((await h.app()).problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+
+  const missing = await fixture({ appSignInIssuer: expectedIssuer });
+  await missing.ledger.putInstallConfig({
+    ...missing.seeded.installConfig,
+    installExperience: {
+      projections: [{
+        kind: "oidc_client",
+        variables: { issuerUrl: "TAKOSUMI_ACCOUNTS_ISSUER" },
+        callbackPath: "/auth/oidc/callback",
+        scopes: ["openid", "profile"],
+      }],
+    },
+  });
+  const app = await missing.app();
+  expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+  expect(app.incomplete ?? []).not.toContain("identity");
+  expect(app.signInRecovery).toBeUndefined();
+});
+
+test("sign-in recovery shows only the trusted public origin to an app owner and keeps uncertain reads separate", async () => {
+  const issuer = "https://auth.example.test/tenant/private-path";
+  const h = await fixture({ appSignInIssuer: issuer });
+  await configureManagedOidc(h, "https://retired.example.test/old-path");
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const owner = await h.app();
+  expect(owner.signInRecovery).toEqual({ status: "mismatch", currentLoginOrigin: "https://auth.example.test" });
+  expect(JSON.stringify(owner)).not.toContain("private-path");
+  expect(JSON.stringify(owner)).not.toContain("retired.example.test");
+  expect(JSON.stringify(owner)).not.toContain("tko_app_route_oidc");
+  expect((await h.request("/app", h.stranger)).status).toBe(403);
+  const now = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: now, updatedAt: now,
+  });
+  expect((await h.app(h.stranger)).signInRecovery).toBeUndefined();
+  const capsule = await h.ledger.getCapsule(CAPSULE);
+  await h.ledger.putCapsule({ ...capsule!, status: "error" });
+  const erroredWithOldIssuer = await h.app();
+  expect(erroredWithOldIssuer.state).toBe("needs_attention");
+  expect(erroredWithOldIssuer.signInRecovery?.status).toBe("mismatch");
+  expect(erroredWithOldIssuer.problems.some((problem) => problem.code === "capsule_error")).toBe(true);
+  expect(erroredWithOldIssuer.problems.some((problem) => problem.code === "oidc_issuer_mismatch")).toBe(false);
+  await h.ledger.putCapsule(capsule!);
+
+  h.accounts.revokeOidcClient("tko_app_route_oidc");
+  const uncertain = await h.app();
+  expect(uncertain.signInRecovery).toEqual({ status: "unverified" });
+  expect(uncertain.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+  await h.ledger.putCapsule({ ...capsule!, status: "error", currentStateGeneration: 2 });
+  const errored = await h.app();
+  expect(errored.state).toBe("needs_attention");
+  expect(errored.signInRecovery?.status).toBe("unverified");
+  await h.ledger.putCapsule({
+    ...capsule!, status: "error", currentStateGeneration: 1, currentOutputId: undefined,
+  });
+  expect((await h.app()).signInRecovery).toBeUndefined();
+  expect(errored.problems.some((problem) => problem.code === "capsule_error")).toBe(true);
+});
+
+test("OIDC registration read failure is incomplete only for a declared live managed OIDC app", async () => {
+  const h = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  await h.ledger.putInstallConfig({
+    ...h.seeded.installConfig,
+    installExperience: {
+      projections: [{
+        kind: "oidc_client",
+        variables: { issuerUrl: "TAKOSUMI_ACCOUNTS_ISSUER" },
+        callbackPath: "/auth/oidc/callback",
+        scopes: ["openid", "profile"],
+      }],
+    },
+  });
+  h.accounts.findOidcClientForCapsule = () => { throw new Error("accounts lookup failed"); };
+  const app = await h.app();
+  expect(app.incomplete).toContain("identity");
+  expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+  expect(app.primaryAction).toBe("view_resources");
+
+  const noManagedOidc = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  let lookups = 0;
+  noManagedOidc.accounts.findOidcClientForCapsule = () => {
+    lookups += 1;
+    throw new Error("must not inspect non-OIDC apps");
+  };
+  expect((await noManagedOidc.app()).incomplete ?? []).not.toContain("identity");
+  expect(lookups).toBe(0);
+});
+
+test("a binding-only managed app checks its issuer only after access and explicit issuer selection", async () => {
+  const h = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  const registered = await configureManagedOidc(h, "https://old.example.test");
+  await h.ledger.putInstallConfig({
+    ...h.seeded.installConfig,
+    runtimeBindingMaterialization: {
+      contract: "takosumi.runtime-binding-profile/v2",
+      oidcClient: {
+        issuerBinding: "ISSUER", clientIdBinding: "CLIENT", ownerSubjectBinding: "OWNER",
+        redirectUriBinding: "REDIRECT", callbackPath: "/auth/oidc/callback",
+      },
+    },
+  });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  let lookups = 0;
+  h.accounts.findOidcClientForCapsule = () => { lookups++; return registered; };
+  expect((await h.request("/app", h.stranger)).status).toBe(403);
+  expect(lookups).toBe(0);
+  expect((await h.app()).problems.map((p) => p.code)).toContain("oidc_issuer_mismatch");
+  expect(lookups).toBe(1);
+  const local = await fixture({ issuer: "https://platform.example.test" });
+  await configureManagedOidc(local, "https://external.example.test");
+  local.accounts.findOidcClientForCapsule = () => { throw new Error("unrelated issuer"); };
+  const view = await local.app();
+  expect(view.incomplete ?? []).not.toContain("identity");
+  expect(view.problems.map((p) => p.code)).not.toContain("oidc_issuer_mismatch");
+});
+
+test("malformed or misbound OIDC registration evidence stays incomplete instead of becoming a mismatch", async () => {
+  const h = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  const registered = await configureManagedOidc(h, "https://old-auth.example.test");
+  h.accounts.findOidcClientForCapsule = () => ({ ...registered, capsuleId: "cap_someone_else" });
+  const app = await h.app();
+  expect(app.incomplete).toContain("identity");
+  expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+});
+
+test("owner details distinguish a configured module from the Git checkout without sharing it", async () => {
+  const h = await fixture({
+    currentStateVersionId: "sv_module",
+    overrides: {
+      getCapsuleAdoptedSourceRevision: async () => ({
+        sourceSnapshotId: "snap_app_route", ref: "main", path: ".", resolvedCommit: "a".repeat(40),
+      }),
+    },
+  });
+  const config = { ...h.seeded.installConfig, sourceSelector: { url: h.seeded.source.url, path: "." },
+    modulePath: "examples/opentofu-basic" };
+  await h.ledger.putInstallConfig(config);
+  expect((await h.app()).configuredModulePath).toBeUndefined();
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const app = await h.app();
+  expect(app.primaryAction).toBe("view_resources");
+  expect(app.version.current?.path).toBe(".");
+  expect(app.configuredModulePath).toBe(config.modulePath);
+  const at = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: at, updatedAt: at,
+  });
+  expect((await h.app(h.stranger)).configuredModulePath).toBeUndefined();
+  for (const modulePath of [".", "../other", "/absolute", "unsafe?query", "line\nbreak"]) {
+    await h.ledger.putInstallConfig({ ...config, modulePath });
+    expect((await h.app()).configuredModulePath).toBeUndefined();
+  }
+  await h.ledger.putInstallConfig({ ...config, sourceSelector: { ...config.sourceSelector, path: "elsewhere" } });
+  expect((await h.app()).configuredModulePath).toBeUndefined();
+});
+
+test("Capsule GET identifies a Git example without exposing its folder or changing its deployment name", async () => {
   const url = "https://github.com/tako0614/takosumi.git";
   const path = "examples/opentofu-basic";
   const h = await fixture({ sourceUrl: url });
@@ -191,7 +473,7 @@ test("Capsule GET uses the App name for a direct Git install with a generated te
   const response = await h.request("");
   expect(response.status).toBe(200);
   const body = await response.json();
-  const name = { ja: "takosumi", en: "takosumi" };
+  const name = { ja: "takosumi のサンプル", en: "takosumi example" };
   expect(body.capsule).toMatchObject({ id: CAPSULE, name: rawName, displayName: name });
   expect(body.capsule).not.toHaveProperty("autoUpdateAttemptSourceSnapshotId");
   expect(body.capsule).not.toHaveProperty("autoUpdateAttemptPlanRunId");
@@ -427,6 +709,150 @@ function applyRun(id: string, planRunId: string, createdAt: number, over: Partia
   };
 }
 
+test("only the owner detail offers a proven pre-dispatch destroy detachment", async () => {
+  const h = await fixture({
+    currentStateVersionId: "sv_undispatched_destroy",
+    requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER],
+    appSignInIssuer: "https://auth.current.example.test",
+  });
+  await configureManagedOidc(h, "https://auth.previous.example.test");
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const now = Date.now();
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error" });
+  await h.ledger.putPlanRun(planRun("destroy_review_detach", now - 2_000, { operation: "destroy" }));
+  await h.ledger.putApplyRun(applyRun("destroy_failed_detach", "destroy_review_detach", now - 1_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 500,
+    diagnostics: [{ severity: "error", code: "runtime_safety_mismatch", message: "Stopped before dispatch" }],
+  }));
+  let checks = 0;
+  Object.assign(h.operations.capsules, {
+    canDetachUndispatchedDestroy: async (candidate: Capsule, runId: string) => {
+      checks++;
+      return candidate.id === CAPSULE && runId === "destroy_failed_detach";
+    },
+  });
+  const owner = await h.app();
+  expect(owner).toMatchObject({
+    viewerRole: "owner", status: "error", state: "needs_attention", primaryAction: "fix_connection",
+    latestRun: { id: "destroy_failed_detach", type: "destroy_apply", status: "failed",
+      errorCode: "runtime_safety_mismatch" },
+    signInRecovery: { status: "mismatch", currentLoginOrigin: "https://auth.current.example.test" },
+    uninstall: { undispatchedDestroyRunId: "destroy_failed_detach" },
+  });
+  expect(owner.problems.map((problem) => problem.code)).toEqual(["connection_unavailable", "run_failed"]);
+  expect(checks).toBe(1);
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", addedBy: OWNER,
+    createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
+  });
+  expect((await h.app(h.stranger)).uninstall.undispatchedDestroyRunId).toBeUndefined();
+  expect(checks).toBe(1);
+  await h.storeState();
+  expect(checks).toBe(1);
+  Object.assign(h.operations.capsules, {
+    canDetachUndispatchedDestroy: async () => { throw new Error("read unavailable"); },
+  });
+  expect((await h.app()).uninstall.undispatchedDestroyRunId).toBeUndefined();
+});
+
+test("a safety refusal stops blocking removal once the doubt it reported is settled", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_settled_doubt" });
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("applied_review", now - 9_000));
+  await h.ledger.putApplyRun(applyRun("applied", "applied_review", now - 8_000, { finishedAt: now - 7_000 }));
+  await h.ledger.putPlanRun(planRun("first_removal_review", now - 6_000, { operation: "destroy" }));
+  const attempt = (code: string) => applyRun("first_removal", "first_removal_review", now - 5_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 4_000,
+    diagnostics: [{ severity: "error", code, message: "Refused" }],
+    auditEvents: [{ id: "failed", type: "destroy.failed", at: now - 4_000, data: { providerDispatched: true } }] as never,
+  });
+  await h.ledger.putApplyRun(attempt("runner_failed"));
+  await h.ledger.putPlanRun(planRun("second_removal_review", now - 3_000, { operation: "destroy" }));
+  await h.ledger.putApplyRun(applyRun("second_removal", "second_removal_review", now - 2_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 1_000,
+    diagnostics: [{ severity: "error", code: "runtime_safety_mismatch", message: "Stopped before dispatch" }],
+  }));
+  expect((await h.app()).latestRun?.errorCode).toBe("runtime_safety_mismatch");
+  // The earlier attempt is now proven never to have reached the provider.
+  await h.ledger.putApplyRun(attempt("runner_mutation_not_dispatched"));
+  const settled = await h.app();
+  expect(settled.latestRun).toMatchObject({ id: "second_removal", status: "failed" });
+  expect(JSON.stringify(settled)).not.toContain("runtime_safety_mismatch");
+  expect(settled.uninstall.mode).not.toBe("none");
+  Object.assign(h.operations.capsules, {
+    runtimeSafetyConfirmed: async () => { throw new Error("read unavailable"); },
+  });
+  expect((await h.app()).latestRun?.errorCode).toBe("runtime_safety_mismatch");
+});
+
+test("force removal passes the exact reviewed destroy ID only through a current owner session", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_detach_post" });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error" });
+  const current = (await h.ledger.getCapsule(CAPSULE))!;
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("destroy_review_post", now - 2_000, { operation: "destroy" }));
+  await h.ledger.putApplyRun(applyRun("destroy_failed_current", "destroy_review_post", now - 1_000, {
+    operation: "destroy", status: "failed", finishedAt: now - 500,
+    diagnostics: [{ severity: "error", code: "runtime_safety_mismatch", message: "Stopped before dispatch" }],
+  }));
+  const body = {
+    expectedStateVersionId: current.currentStateVersionId,
+    expectedStateGeneration: current.currentStateGeneration,
+    expectedInstallConfigId: current.installConfigId,
+    expectedUpdatedAt: current.updatedAt,
+    expectedUndispatchedDestroyRunId: "destroy_failed_current",
+  };
+  let proofs = 0;
+  const reviewed: unknown[] = [];
+  Object.assign(h.operations.capsules, {
+    canDetachUndispatchedDestroy: async (_candidate: Capsule, runId: string) => {
+      proofs++;
+      return runId === body.expectedUndispatchedDestroyRunId;
+    },
+    forceRemoveCapsule: async (_id: string, _reason: string, _authority: unknown, value: unknown) => {
+      reviewed.push(value);
+      return { ...current, status: "destroyed" as const };
+    },
+  });
+  const ok = await h.request("/force-remove", h.owner, "POST", body);
+  expect(ok.status).toBe(200);
+  expect((await ok.json()).forceRemoved).toBe(true);
+  expect(reviewed).toHaveLength(1);
+  expect(reviewed[0]).toMatchObject({ expectedUndispatchedDestroyRunId: body.expectedUndispatchedDestroyRunId });
+  expect(proofs).toBe(1);
+
+  const missing = await h.request("/force-remove", h.owner, "POST", {
+    ...body, expectedUndispatchedDestroyRunId: "",
+  });
+  expect(missing.status).toBe(400);
+  expect((await h.request("/force-remove", h.owner, "POST", {
+    ...body, expectedUndispatchedDestroyRunId: "destroy_other",
+  })).status).toBe(409);
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", addedBy: OWNER,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+  expect((await h.request("/force-remove", h.stranger, "POST", body)).status).toBe(403);
+  Object.assign(h.operations.capsules, { canDetachUndispatchedDestroy: undefined });
+  expect((await h.request("/force-remove", h.owner, "POST", body)).status).toBe(409);
+  expect(reviewed).toHaveLength(1);
+
+  await h.ledger.putCapsule({ ...current, status: "destroyed" });
+  expect((await h.request("/force-remove", h.owner, "POST", body)).status).toBe(409);
+  const old = await h.request("/force-remove", h.owner, "POST");
+  expect(old.status).toBe(200);
+  expect((await old.json()).alreadyDeleted).toBe(true);
+});
+
 test("an installed app reports its state, uninstall grace before scheduling and its repository", async () => {
   const h = await fixture({
     sourceUrl: "https://reader:hunter2@git.example.com/example/app.git?token=abc#frag",
@@ -490,6 +916,97 @@ test("scheduling an uninstall turns the app into a cancellable grace period with
   expect(JSON.stringify(app)).not.toContain("requester");
 });
 
+test("a completed removal with an inconsistent app status preserves history and never suggests a second operation", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_teardown" });
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error", currentStateGeneration: 2 });
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("destroy_review", now - 2_000, {
+    operation: "destroy", appliedApplyRunId: "removed",
+  }));
+  await h.ledger.putApplyRun(applyRun("removed", "destroy_review", now - 1_000, {
+    operation: "destroy", stateVersionId: "sv_teardown",
+  }));
+  const app = await h.app();
+  expect(app).toMatchObject({
+    status: "error", state: "needs_attention", primaryAction: "none",
+    latestRun: { id: "removed", type: "destroy_apply", status: "succeeded" },
+    problems: [{ code: "capsule_error", severity: "error", errorCode: "uninstall_state_mismatch", runId: "removed" }],
+    uninstall: { mode: "none" },
+  });
+  expect(app.progress.review).toBeUndefined();
+  expect(await h.ledger.getCapsule(CAPSULE)).toMatchObject({ status: "error", currentStateGeneration: 2 });
+  await h.ledger.putCapsule({ ...capsule, status: "destroyed", currentStateGeneration: 2 });
+  expect(await h.app()).toMatchObject({ state: "uninstalled", primaryAction: "reinstall", problems: [] });
+});
+
+test("an uncertain first Apply is not a discardable draft even before a state was saved", async () => {
+  for (const code of ["runner_mutation_indeterminate", "runtime_safety_mismatch", "runner_mutation_not_dispatched"]) {
+    const h = await fixture();
+    await h.ledger.putCapsule({ ...h.seeded.capsule, status: "pending", currentStateGeneration: 0 });
+    const now = Date.now();
+    await h.ledger.putPlanRun(planRun("create_review", now - 2_000, { operation: "create" }));
+    await h.ledger.putApplyRun(applyRun("create_attempt", "create_review", now - 1_000, {
+      operation: "create", status: "failed",
+      diagnostics: [{ severity: "error", code, message: "internal diagnostic" }],
+    }));
+    const stopped = code === "runner_mutation_not_dispatched";
+    const app = await h.app();
+    expect(app).toMatchObject({
+      applied: false, state: "needs_attention", primaryAction: stopped ? "retry" : "none",
+      latestRun: { status: "failed", errorCode: code },
+      uninstall: { mode: stopped ? "discard" : "none" },
+    });
+    expect(JSON.stringify(app)).not.toContain("internal diagnostic");
+  }
+});
+
+test("a dispatched first Apply still blocks discard and review after a newer Plan hides it", async () => {
+  const h = await fixture();
+  const now = Date.now();
+  await h.ledger.putCapsule({ ...h.seeded.capsule, status: "pending", currentStateGeneration: 0 });
+  await h.ledger.putPlanRun(planRun("first", now - 4_000, { operation: "create" }));
+  const mutation = {
+    ...providerFailedApply("uncertain", "first", now - 3_000, "update"),
+    operation: "create" as const,
+    diagnostics: [],
+  };
+  await h.ledger.putApplyRun(mutation);
+  const issue = {
+    code: "capsule_error", errorCode: "runtime_safety_mismatch", severity: "error",
+    runType: "apply", runId: mutation.id,
+  };
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", applied: false, primaryAction: "none", problems: [issue],
+    uninstall: { mode: "none" }, latestRun: { id: mutation.id, status: "failed" },
+  });
+  await h.ledger.putPlanRun(planRun("new_plan", now - 1_000, { operation: "create", status: "waiting_approval" }));
+  const app = await h.app();
+  expect(app).toMatchObject({
+    state: "needs_attention", applied: false, primaryAction: "none", problems: [issue],
+    uninstall: { mode: "none" }, latestRun: { id: "new_plan", status: "waiting_approval" },
+  });
+  expect(app.progress.review).toBeUndefined();
+  expect(JSON.stringify(app)).not.toContain("providerDispatched");
+  expect(JSON.stringify(app)).not.toContain("statePersistence");
+});
+
+test("a proven pre-provider stop leaves a draft discardable despite a runner dispatch", async () => {
+  const h = await fixture();
+  const now = Date.now();
+  await h.ledger.putCapsule({ ...h.seeded.capsule, status: "pending", currentStateGeneration: 0 });
+  await h.ledger.putPlanRun(planRun("first", now - 2_000, { operation: "create" }));
+  await h.ledger.putApplyRun({
+    ...providerFailedApply("stopped", "first", now - 1_000, "update"),
+    operation: "create",
+    diagnostics: [{ severity: "error", code: "runner_mutation_not_dispatched", message: "stopped" }],
+  });
+  expect(await h.app()).toMatchObject({
+    primaryAction: "retry", uninstall: { mode: "discard" },
+    problems: [{ code: "run_failed", errorCode: "runner_mutation_not_dispatched" }],
+  });
+});
+
 test("a failed newest lifecycle Run needs attention and names the Run to retry", async () => {
   const h = await fixture();
   await h.ledger.putPlanRun(planRun("plan_ok", Date.now() - 3_000));
@@ -515,6 +1032,89 @@ test("a failed newest lifecycle Run needs attention and names the Run to retry",
   ]);
   expect(app.latestRun).toMatchObject({ id: "apply_failed", type: "apply", status: "failed" });
   expect(JSON.stringify(app)).not.toContain("boom");
+});
+
+test("cancelled recovery Plan leaves the current State's failed first Apply available to retry", async () => {
+  const stateId = "state_partial_initial";
+  const firstApplyId = "apply_partial_initial";
+  const firstPlanId = "plan_partial_initial";
+  const retryPlanId = "plan_cancelled_retry";
+  const h = await fixture({ currentStateVersionId: stateId });
+  const now = Date.now();
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error", compatibilityReportId: "caprep_partial" });
+  const planDigest = `sha256:${"a".repeat(64)}`;
+  const artifactDigest = `sha256:${"b".repeat(64)}`;
+  await h.ledger.putPlanRun(planRun(firstPlanId, now - 3_000, {
+    status: "succeeded", operation: "create", baseStateGeneration: 0,
+    capsuleCurrentStateVersionId: null, appliedApplyRunId: firstApplyId,
+    sourceSnapshotId: "snap_app_route", compatibilityReportId: "caprep_partial",
+    planDigest, planArtifact: { ref: "fixture-plan", digest: artifactDigest },
+    createdBy: OWNER,
+  }));
+  const cancelledAt = now - 500;
+  await h.ledger.putPlanRun(planRun(retryPlanId, now - 1_000, {
+    status: "cancelled", operation: "update", baseStateGeneration: 1,
+    capsuleCurrentStateVersionId: stateId, sourceSnapshotId: "snap_app_route",
+    compatibilityReportId: "caprep_partial", createdBy: OWNER,
+    origin: { kind: "rollback", stateVersionId: stateId }, finishedAt: cancelledAt,
+    auditEvents: [{ id: `${retryPlanId}:plan.cancelled:${cancelledAt}`,
+      type: "plan.cancelled", at: cancelledAt }],
+  }));
+  await h.ledger.putStateVersion({
+    id: stateId, workspaceId: WORKSPACE, capsuleId: CAPSULE,
+    environment: capsule.environment, generation: 1, stateRef: "fixture-state",
+    digest: `sha256:${"c".repeat(64)}`, createdByRunId: firstApplyId,
+    createdAt: new Date(now - 2_000).toISOString(),
+  });
+  const originalGetRun = h.operations.getRun.bind(h.operations);
+  h.operations.getRun = async (id) => id === firstApplyId ? {
+    id, type: "apply", status: "failed", workspaceId: WORKSPACE, capsuleId: CAPSULE,
+    planRunId: firstPlanId, createdBy: OWNER, createdAt: new Date(now - 2_000).toISOString(),
+    sourceSnapshotId: "snap_app_route", compatibilityReportId: "caprep_partial",
+    errorCode: "provider_apply_failed",
+    executionEvidence: {
+      format: RUN_EXECUTION_EVIDENCE_CONTRACT, runId: firstApplyId, planRunId: firstPlanId,
+      action: "apply", outcome: "provider_failed_state_persisted",
+      authority: { ...FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+        runnerProfileId: "opentofu-default", executorId: "fixture-executor", providerArtifacts: [] },
+      plan: { digest: planDigest, artifactDigest },
+      commit: { stateVersionId: stateId },
+      receipt: { operationId: firstApplyId, version: 1, fence: 1 },
+      committedAt: new Date(now - 2_000).toISOString(),
+    },
+  } as never : originalGetRun(id);
+  const app = await h.app();
+  expect(app).toMatchObject({
+    state: "needs_attention", primaryAction: "retry", applied: true,
+    latestRun: { id: retryPlanId, type: "plan", status: "cancelled" },
+    problems: [{ code: "run_failed", runId: firstApplyId, runType: "apply" }],
+  });
+  expect(await h.storeState()).toBe(app.state);
+  await h.ledger.putPlanRun({ ...(await h.ledger.getPlanRun(retryPlanId))!,
+    auditEvents: [] });
+  const unsafe = await h.app();
+  expect(unsafe.problems.some((problem) => problem.runId === firstApplyId)).toBe(false);
+  const failedAt = now + 1_000;
+  const failureMessage = "runner failure (runner_rejected)";
+  const failedRetry = { ...(await h.ledger.getPlanRun(retryPlanId))!, status: "failed" as const,
+    finishedAt: failedAt, planDigest: undefined, planArtifact: undefined,
+    diagnostics: [{ code: "runner_rejected", severity: "error" as const,
+      message: failureMessage }],
+    auditEvents: [{ id: `${retryPlanId}:plan.failed:${failedAt}`, type: "plan.failed",
+      at: failedAt, data: { message: failureMessage } }] };
+  await h.ledger.putPlanRun(failedRetry);
+  const observedFailed = (await h.operations.getPlanRun(retryPlanId)).planRun;
+  expect(observedFailed).toMatchObject({ id: retryPlanId, status: "failed",
+    diagnostics: [{ code: "runner_rejected" }] });
+  const failed = await h.app();
+  expect(failed).toMatchObject({
+    latestRun: { id: retryPlanId, type: "plan", status: "failed", errorCode: "runner_rejected" },
+    problems: [{ code: "run_failed", runId: firstApplyId, runType: "apply" }],
+  });
+  await h.ledger.putPlanRun({ ...failedRetry, diagnostics: [{ ...failedRetry.diagnostics[0],
+    code: "plan_failed" }] });
+  expect((await h.app()).problems.some((problem) => problem.runId === firstApplyId)).toBe(false);
 });
 
 test("a policy-denied plan warns on a healthy running app, asks for review on an unapplied install, and the Run list projects structured reasons", async () => {
@@ -620,6 +1220,122 @@ async function putAppliedCloudflarePlan(h: Awaited<ReturnType<typeof fixture>>, 
   });
   return { applied, requirement, now };
 }
+
+test("Home marks incomplete removal only for its owner, not an ordinary connection problem or a member", async () => {
+  const stateVersionId = "sv_home_removal_issue";
+  const h = await fixture({ requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER], currentStateVersionId: stateVersionId });
+  const { now } = await putAppliedCloudflarePlan(h, stateVersionId);
+  const bindings = await h.ledger.getProviderBindingSetByCapsule(CAPSULE, h.seeded.capsule.environment);
+  const connectionId = bindings!.bindings[0]!.connectionId;
+  await h.ledger.putConnection({
+    id: connectionId,
+    workspaceId: WORKSPACE,
+    scope: "workspace",
+    provider: FIXTURE_CLOUDFLARE_PROVIDER,
+    providerSource: FIXTURE_CLOUDFLARE_PROVIDER,
+    status: "verified",
+    materialization: "secret",
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: new Date(now - 120_000).toISOString(),
+    updatedAt: new Date(now - 90_000).toISOString(),
+    expiresAt: new Date(now - 60_000).toISOString(),
+  });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const memberAt = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: memberAt, updatedAt: memberAt,
+  });
+  const home = async (cookie: string, projection: "home" | null = "home") => {
+    const url = new URL(`${ORIGIN}/api/v1/apps${projection ? `?projection=${projection}` : ""}`);
+    const response = await handleControlRoute({
+      request: new Request(url, { headers: { cookie } }), url,
+      store: h.accounts, operations: h.operations,
+    });
+    expect(response?.status).toBe(200);
+    return (await response!.json() as { apps: { capsuleId: string; role: string; removalIssue?: string }[] }).apps[0]!;
+  };
+
+  expect(await h.app()).toMatchObject({ state: "needs_attention", primaryAction: "fix_connection" });
+  expect(await home(h.owner)).not.toHaveProperty("removalIssue");
+  expect((await home(h.stranger)).role).toBe("member");
+  expect(await home(h.stranger)).not.toHaveProperty("removalIssue");
+
+  const failedAt = Date.now() - 1_000;
+  await h.ledger.putPlanRun(planRun("home_update_plan", failedAt - 1));
+  await h.ledger.putApplyRun(providerFailedApply("home_update_apply", "home_update_plan", failedAt, "update"));
+  expect((await h.request("", h.owner, "DELETE")).status).toBe(202);
+  await advanceUninstall(h, { phase: "destroying", destroyStartedAt: new Date().toISOString() });
+  await advanceUninstall(h, { blockedReason: SCHEDULED_DESTROY_BLOCKED_REASONS.applyRefused });
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", primaryAction: "fix_connection",
+    problems: [{ code: "connection_unavailable" }, { code: "uninstall_blocked" }],
+  });
+  expect(await home(h.owner)).toMatchObject({ role: "owner", removalIssue: "incomplete" });
+  expect(await home(h.stranger)).not.toHaveProperty("removalIssue");
+  expect(await home(h.owner, null)).not.toHaveProperty("removalIssue");
+
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error" });
+  const destroyAt = Date.now() + 1;
+  await h.ledger.putPlanRun(planRun("home_teardown_plan", destroyAt, { operation: "destroy" }));
+  await h.ledger.putApplyRun(providerFailedApply("home_teardown_apply", "home_teardown_plan", destroyAt + 1, "destroy"));
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", primaryAction: "fix_connection",
+    problems: [{ code: "connection_unavailable" }, { code: "uninstall_failed", runType: "destroy_apply" }],
+  });
+  expect(await home(h.owner)).toMatchObject({ removalIssue: "incomplete" });
+  expect(await home(h.stranger)).not.toHaveProperty("removalIssue");
+});
+
+test("Home distinguishes a failed destroy Apply from a failed update when a connection is unavailable", async () => {
+  const stateVersionId = "sv_home_failed_destroy";
+  const h = await fixture({ requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER], currentStateVersionId: stateVersionId });
+  const { now } = await putAppliedCloudflarePlan(h, stateVersionId);
+  const bindings = await h.ledger.getProviderBindingSetByCapsule(CAPSULE, h.seeded.capsule.environment);
+  await h.ledger.putConnection({
+    id: bindings!.bindings[0]!.connectionId,
+    workspaceId: WORKSPACE,
+    scope: "workspace",
+    provider: FIXTURE_CLOUDFLARE_PROVIDER,
+    providerSource: FIXTURE_CLOUDFLARE_PROVIDER,
+    status: "revoked",
+    materialization: "secret",
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: new Date(now - 120_000).toISOString(),
+    updatedAt: new Date(now - 90_000).toISOString(),
+  });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const home = async () => {
+    const url = new URL(`${ORIGIN}/api/v1/apps?projection=home`);
+    const response = await handleControlRoute({
+      request: new Request(url, { headers: { cookie: h.owner } }), url,
+      store: h.accounts, operations: h.operations,
+    });
+    expect(response?.status).toBe(200);
+    return (await response!.json() as { apps: { removalIssue?: string }[] }).apps[0]!;
+  };
+
+  const base = Date.now() - 1_000;
+  await h.ledger.putPlanRun(planRun("home_update_failed_plan", base - 2));
+  await h.ledger.putApplyRun(providerFailedApply("home_update_failed_apply", "home_update_failed_plan", base - 1, "update"));
+  expect(await h.app()).toMatchObject({ state: "needs_attention", primaryAction: "fix_connection" });
+  expect(await home()).not.toHaveProperty("removalIssue");
+
+  await h.ledger.putPlanRun(planRun("home_destroy_failed_plan", base, { operation: "destroy" }));
+  await h.ledger.putApplyRun(providerFailedApply("home_destroy_failed_apply", "home_destroy_failed_plan", base + 1, "destroy"));
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", primaryAction: "fix_connection",
+    latestRun: { type: "destroy_apply", status: "failed" },
+    problems: [{ code: "connection_unavailable" }, { code: "run_failed", runType: "destroy_apply" }],
+  });
+  expect(await home()).toMatchObject({ removalIssue: "incomplete" });
+});
 
 test("a scheduled uninstall exposes an expired bound connection before any Destroy Run", async () => {
   const provider = FIXTURE_CLOUDFLARE_PROVIDER;
@@ -844,6 +1560,60 @@ test("every authorized screen is listed in display order with only display data 
   expect(JSON.stringify(app)).not.toContain("secret-value");
   // The stranger is refused before any screen is read.
   expect((await h.request("/app", h.stranger)).status).toBe(403);
+});
+
+test("app display name uses one verified launcher title and stays ambiguous when launchers disagree", async () => {
+  const sourceUrl = "https://github.com/example/hello-worker.git";
+  const h = await fixture({ sourceUrl });
+  const capsule = await h.core.capsules.getCapsule(CAPSULE);
+  await h.ledger.putCapsule({ ...capsule, name: "hello-worker", slug: "hello-worker" });
+  const getConfig = h.operations.capsules.getInstallConfig.bind(h.operations.capsules);
+  h.operations.capsules.getInstallConfig = async (id) => ({
+    ...await getConfig(id),
+    sourceSelector: { url: sourceUrl, path: "." },
+  });
+  const interfaces = (h.core as unknown as {
+    interfaces: {
+      create(input: unknown): Promise<{ metadata: { id: string } }>;
+      createBinding(id: string, input: unknown): Promise<unknown>;
+    };
+  }).interfaces;
+  const addLauncher = async (name: string, title: string) => {
+    const created = await interfaces.create({
+      workspaceId: WORKSPACE,
+      name,
+      ownerRef: { kind: "Capsule", id: CAPSULE },
+      spec: {
+        type: "interface.ui.surface",
+        version: "1",
+        document: { launcher: true, display: { title } },
+        inputs: { url: { source: "literal", value: `https://${name}.example.test/` } },
+        access: { visibility: "workspace" },
+      },
+    });
+    await interfaces.createBinding(created.metadata.id, {
+      subjectRef: { kind: "Principal", id: OWNER },
+      permissions: ["ui.open"],
+      delivery: { type: "none" },
+    });
+  };
+  await addLauncher("hello-worker", "Hello Worker");
+  expect((await h.app()).displayName).toEqual({ en: "Hello Worker", ja: "Hello Worker" });
+  // The run page reads the app itself; it must not name it by its repository.
+  await h.ledger.putInstallConfig({
+    ...await getConfig(capsule.installConfigId), sourceSelector: { url: sourceUrl, path: "." },
+  });
+  const named = async () => (await (await h.request("")).json()).capsule.displayName;
+  expect(await named()).toEqual({ en: "Hello Worker", ja: "Hello Worker" });
+  await h.ledger.putCapsule({ ...capsule, name: "cost-probe", slug: "cost-probe" });
+  expect(await named()).toBeUndefined();
+  expect((await h.app()).displayName).toBeUndefined();
+  await h.ledger.putCapsule({ ...capsule, name: "hello-worker", slug: "hello-worker" });
+
+  await addLauncher("settings", "Settings");
+  const ambiguous = await h.app();
+  expect(ambiguous.displayName).toBeUndefined();
+  expect(ambiguous.name).toBe("hello-worker");
 });
 
 async function createScreens(
@@ -1195,6 +1965,99 @@ test("version facts compare the adopted commit with the newest snapshot of the s
     autoUpdate: true,
   });
   expect(app.incomplete).toBeUndefined();
+});
+
+test("public stable lookup needs explicit metadata-only capability and exact public HTTPS commit provenance", async () => {
+  const commit = "a".repeat(40);
+  const makeApp = async (options: {
+    readonly sourceUrl?: string;
+    readonly capability?: boolean;
+    readonly ref?: string;
+    readonly authConnectionId?: string;
+    readonly sourceStatus?: "active" | "disabled" | "error";
+    readonly sourceOwnerCapsuleId?: string;
+    readonly sourceWorkspaceId?: string;
+    readonly capsuleStatus?: "active" | "stale";
+    readonly oldIssuer?: boolean;
+    readonly inFlight?: boolean;
+    readonly awaitingReview?: boolean;
+  } = {}) => {
+    const ref = options.ref ?? commit;
+    const h = await fixture({
+      sourceUrl: options.sourceUrl ?? "https://git.example.com/example/app.git",
+      ...(options.oldIssuer ? { appSignInIssuer: "https://auth.example.test" } : {}),
+      currentStateVersionId: "sv_app_route",
+      overrides: {
+        canReadStableSourceTagWithoutRun: () => options.capability === true,
+        getCapsuleAdoptedSourceRevision: async () => ({
+          sourceSnapshotId: "snap_app_route", ref, path: ".", resolvedCommit: commit,
+        }),
+      },
+    });
+    const getSource = h.operations.getSource.bind(h.operations);
+    h.operations.getSource = async (id) => {
+      const result = await getSource(id);
+      if (id !== h.seeded.capsule.sourceId) return result;
+      return { source: {
+        ...result.source,
+        ownerCapsuleId: options.sourceOwnerCapsuleId ?? CAPSULE,
+        ...(options.authConnectionId ? { authConnectionId: options.authConnectionId } : {}),
+        ...(options.sourceStatus ? { status: options.sourceStatus } : {}),
+        ...(options.sourceWorkspaceId ? { workspaceId: options.sourceWorkspaceId } : {}),
+      } };
+    };
+    if (options.oldIssuer) await configureManagedOidc(h, "https://app.example.test");
+    const currentSnapshot = await h.ledger.getSourceSnapshot("snap_app_route");
+    await h.ledger.putSourceSnapshot({ ...currentSnapshot!, ref, resolvedCommit: commit });
+    if (options.capsuleStatus === "stale") {
+      const capsule = await h.ledger.getCapsule(CAPSULE);
+      await h.ledger.putCapsule({ ...capsule!, status: "stale" });
+    }
+    if (options.inFlight || options.awaitingReview) {
+      await h.ledger.putPlanRun(planRun("stable_lookup_pending", Date.now(), {
+        status: options.awaitingReview ? "waiting_approval" : "running",
+      }));
+    }
+    return await h.app();
+  };
+
+  const eligible = await makeApp({ capability: true, capsuleStatus: "stale" });
+  expect(eligible.version.repository).toMatchObject({
+    url: "https://git.example.com/example/app.git",
+    publicStableLookup: true,
+  });
+
+  for (const ref of ["v2.0.0", "refs/tags/2.0.0"]) {
+    const tagged = await makeApp({ capability: true, ref });
+    expect(tagged.version.repository?.publicStableLookup).toBe(true);
+  }
+  const old = await makeApp({ capability: true, oldIssuer: true });
+  expect(old.problems.map((p) => p.code)).toContain("oidc_issuer_mismatch");
+  expect(old.version.repository?.publicStableLookup).toBe(true);
+
+  for (const app of [
+    await makeApp(),
+    await makeApp({ capability: false }),
+    await makeApp({ capability: true, ref: "refs/heads/v2.0.0" }),
+    await makeApp({ capability: true, ref: "v2.0.0-beta.1" }),
+    await makeApp({ capability: true, ref: "b".repeat(40) }),
+    await makeApp({ capability: true, ref: "main" }),
+    await makeApp({ capability: true, authConnectionId: "source_git_private" }),
+    await makeApp({ capability: true, sourceStatus: "disabled" }),
+    await makeApp({ capability: true, sourceOwnerCapsuleId: "cap_other" }),
+    await makeApp({ capability: true, sourceWorkspaceId: "ws_other" }),
+    await makeApp({ capability: true, sourceUrl: "https://user:secret@git.example.com/example/app.git?token=x#fragment" }),
+    await makeApp({ capability: true, sourceUrl: "https://Git.example.com/example/app.git" }),
+    await makeApp({ capability: true, inFlight: true }),
+    await makeApp({ capability: true, awaitingReview: true }),
+  ]) {
+    expect(app.version.repository).not.toHaveProperty("publicStableLookup");
+  }
+  const unsafeUrl = await makeApp({
+    capability: true,
+    sourceUrl: "https://user:secret@git.example.com/example/app.git?token=x#fragment",
+  });
+  expect(unsafeUrl.version.repository?.url).toBe("https://git.example.com/example/app.git");
 });
 
 test("a supporting read that fails is reported as incomplete instead of silently empty", async () => {
@@ -1634,6 +2497,7 @@ test("a scheduled uninstall the finalizer blocked before teardown needs the pers
       scheduled: { phase: "scheduled", blocked: true, cancellable: true },
     },
   });
+  expect(await h.storeState()).toBe(app.state);
   // The view's "cancellable" is the cancel command's own answer.
   expect((await h.request("/cancel-uninstall", h.owner, "POST")).status).toBe(200);
   expect((await h.app()).state).toBe("installed");
@@ -1924,6 +2788,39 @@ test("an install attempt that stopped moving offers continue_install through tha
     problems: [{ code: "install_incomplete", severity: "warning" }],
     progress: { revisionPreparing: false, installPlanId: "ip_app_route" },
   });
+});
+
+test("the app reopens a pending recovery review without charging for another Plan", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_partial" });
+  const partial = { ...(await h.ledger.getCapsule(CAPSULE))!, status: "error" as const };
+  await h.ledger.putCapsule(partial);
+  const id = "plan_partial";
+  const saved = planRun(id, Date.now(), {
+    origin: { kind: "rollback", stateVersionId: "sv_partial" },
+    baseStateGeneration: 1, capsuleCurrentStateVersionId: "sv_partial",
+    planDigest: "sha256:plan", planArtifact: { ref: "fixture-plan", digest: "sha256:artifact" },
+    requiresApproval: true, summary: { add: 10, change: 0, destroy: 5 },
+  });
+  await h.ledger.putPlanRun(saved);
+  const expected = {
+    state: "needs_attention", status: "error", applied: true, primaryAction: "review",
+    progress: { review: { runId: id, runType: "plan" } },
+  };
+  expect(await h.app()).toMatchObject(expected);
+  const reopened = await h.app();
+  expect(reopened).toMatchObject(expected);
+  expect(reopened.problems.map(p => p.code)).not.toContain("capsule_error");
+  // A stale state or an unrelated rollback cannot inherit this action.
+  await h.ledger.putCapsule({ ...partial, currentStateVersionId: "sv_other", currentStateGeneration: 2 });
+  expect((await h.app()).primaryAction).not.toBe("review");
+  await h.ledger.putCapsule(partial);
+  for (const change of [
+    { origin: { kind: "rollback" as const, stateVersionId: "sv_history" } },
+    { baseStateGeneration: 0 }, { planArtifact: undefined },
+  ]) {
+    await h.ledger.putPlanRun({ ...saved, ...change });
+    expect((await h.app()).primaryAction).not.toBe("review");
+  }
 });
 
 test("an outdated Plan stays in the app's history without holding the current app review", async () => {

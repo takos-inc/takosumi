@@ -16,6 +16,18 @@ import {
 } from "../../../../dashboard/src/lib/error-copy.ts";
 import { runFailureHint } from "../../../../dashboard/src/lib/run-errors.ts";
 
+test("a lost or stale execution confirmation has a localized next step", () => {
+  for (const [code, key] of [
+    ["app_execution_review_required", "controlError.executionReviewRequired"],
+    ["app_execution_review_changed", "controlError.executionReviewChanged"],
+    ["execution_read_only", "common.executionReadOnly"],
+  ] as const) {
+    const error = new ControlApiError(409, code, "untranslated server explanation");
+    expect(friendlyError(error, k => ja[k]).message).toBe(ja[key]);
+    expect(friendlyError(error, k => en[k]).message).toBe(en[key]);
+  }
+});
+
 test("both stale state guards explain that another change was applied first", () => {
   for (const reason of ["state_version_mismatch", "state_generation_mismatch"]) {
     const error = new ControlApiError(409, "failed_precondition", "Internal StateVersion validation detail", {
@@ -24,6 +36,17 @@ test("both stale state guards explain that another change was applied first", ()
     expect(friendlyError(error, key => en[key]).message).toBe(en["controlError.stateGenerationMismatch"]);
     expect(friendlyError(error, key => ja[key]).message).toBe(ja["controlError.stateGenerationMismatch"]);
     expect(runFailureHint(reason)).toBe(runFailureHint("state_generation_mismatch"));
+  }
+});
+
+test("a safety refusal sends the owner to history and resources without leaking control identifiers", () => {
+  const error = new ControlApiError(409, "failed_precondition", "Capsule private_id does not permit ApplyRun private_run", {
+    error: { details: { reason: "runtime_safety_mismatch" } },
+  });
+  for (const dictionary of [en, ja]) {
+    const hint = friendlyError(error, (key) => dictionary[key]).message;
+    expect(hint).toBe(dictionary["runError.runtimeSafetyMismatch"]);
+    expect(hint).not.toContain("private_");
   }
 });
 
@@ -112,6 +135,11 @@ describe("friendlyError for dashboard-raised 4xx errors", () => {
         ),
         "runError.sourceSyncFailed",
       ],
+      [new ControlApiError(409, "source_sync_runner_rejected", "internal"), "runError.runnerRejected"],
+      [new ControlApiError(409, "source_sync_runner_unavailable", "internal"), "runError.runnerHostUnavailable"],
+      [new ControlApiError(409, "source_sync_revision_unavailable", "internal"), "runError.sourceRefNotFound"],
+      [new ControlApiError(409, "customer_execution_consent_expired", "internal"), "runError.revisionReviewExpired"],
+      [new ControlApiError(409, "customer_execution_consent_changed", "internal"), "runError.runnerUnverified"],
       // A plan diagnostic carries its code, not a reason.
       [
         new ControlApiError(409, "slot_limit_reached", "Slot limit reached."),
@@ -139,6 +167,19 @@ describe("friendlyError for a version change refused while another is prepared",
     expect(friendlyError(error, (k) => en[k]).message).toBe(en["controlError.revisionInProgress"]);
     expect(friendlyError(error, (k) => en[k]).message).not.toBe(message);
   });
+});
+
+test("a held update is explained the same way as an error reason and as a revision diagnostic", () => {
+  const message = "This version change is on hold.";
+  for (const error of [
+    new ControlApiError(409, "failed_precondition", message, {
+      error: { code: "failed_precondition", message, details: { reason: "capsule_update_held" } },
+    }),
+    new ControlApiError(409, "capsule_update_held", message),
+  ]) {
+    expect(friendlyError(error, (k) => ja[k]).message).toBe(ja["controlError.updateHeld"]);
+    expect(friendlyError(error, (k) => en[k]).message).toBe(en["controlError.updateHeld"]);
+  }
 });
 
 describe("friendlyError for a Plan blocked by retired app links", () => {

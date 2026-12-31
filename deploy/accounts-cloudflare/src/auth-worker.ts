@@ -143,6 +143,7 @@ export function createAuthWorker(dependencies: {
       instance = createCloudflareWorker<AuthEnv>({
         controlPlaneOperations: controlOperations,
         hostedAppAuthorizationClientId: target.hostedClient.clientId,
+        firstPartyIdentityConsent: target.firstPartyIdentityConsent,
         loginCancellation: {
           clientId: target.hostedClient.clientId,
           redirectUri: target.hostedClient.redirectUris[0],

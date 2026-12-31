@@ -39,6 +39,24 @@ test("PostgresAccountsStore hashes OAuth credentials before writing", async () =
   expect(client.calls[0].args[0]).not.toEqual("plain-code");
 });
 
+test("Capsule grants keep the issuer on Postgres even at identity generation zero", async () => {
+  const client = new RecordingPostgresClient();
+  const store = new PostgresAccountsStore(client);
+  const issuer = "https://accounts.example.test";
+  const record = {
+    clientId: "client-active", capsuleId: "cap-active", subject: "pairwise-member",
+    scope: "openid profile offline_access", expiresAt: 10_000, issuer,
+  };
+  await store.saveAuthorizationCode("example-code", { ...record, redirectUri: "https://app.example.test/callback" });
+  await store.saveAccessToken("example-access", record);
+  await store.saveRefreshToken("example-refresh", record);
+  expect(client.calls).toHaveLength(3);
+  for (const call of client.calls) {
+    expect(call.sql).toContain("hosted_metadata");
+    expect(JSON.parse(String(call.args.at(-1)))).toEqual({ issuer });
+  }
+});
+
 test("PostgresAccountsStore looks up uninstall grants by indexed nonsecret keys", async () => {
   const client = new RecordingPostgresClient();
   const store = new PostgresAccountsStore(client);

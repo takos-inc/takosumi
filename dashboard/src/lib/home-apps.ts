@@ -1,14 +1,80 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
-import { homeAttention, sortHomeApps, type HomeAttention } from "./home-launcher.ts";
-import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
+import { homeAttention, homeSummaryAttention, sortHomeApps, type HomeAttention } from "./home-launcher.ts";
+import { ControlApiError, listAccessibleAppsPage, listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
 import { safeInstalledAppIcon } from "./safe-app-icon.ts";
 import { routeModule } from "./route-module.ts";
 import type { CapsuleAppReadOptions } from "./control-api-app-view.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
 import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";
+import type { UnfinishedOwnerAttempt } from "./home-install-attempts.ts";
 
 const loadAppViewApi = routeModule(() => import("./control-api-app-view.ts"));
+
+export type UnfinishedInstall = UnfinishedOwnerAttempt | {
+  readonly kind: "app";
+  readonly id: string;
+  readonly name: string;
+  readonly state: "installing" | "needs_attention";
+};
+
+export interface UnfinishedInstallRead {
+  readonly rows: readonly UnfinishedInstall[];
+  readonly incomplete: boolean;
+}
+
+/** Explicit Manage read. The launcher projection never supplies these rows. */
+export async function readUnfinishedInstalls(
+  subject: string, signal: AbortSignal, isCurrent: () => boolean,
+): Promise<UnfinishedInstallRead> {
+  const candidates: AccessibleApp[] = [];
+  const ids = new Set<string>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  let complete = false;
+  for (let pageNumber = 0; pageNumber < 100 && isCurrent(); pageNumber += 1) {
+    const page = await listAccessibleAppsPage(cursor, signal, "", { cache: "no-store", isCurrent });
+    if (!isCurrent()) return { rows: [], incomplete: false };
+    if (!page) throw new Error("Account app history is unavailable");
+    for (const app of page.apps) {
+      // A changing cursor must not turn one app into two apparent attempts.
+      if (ids.has(app.capsuleId)) throw new Error("Account app history changed while reading");
+      ids.add(app.capsuleId);
+      if (app.role === "owner" && app.applied === false &&
+        (app.state === "installing" || app.state === "needs_attention")) candidates.push(app);
+    }
+    if (!page.nextCursor) { complete = true; break; }
+    if (cursors.has(page.nextCursor)) throw new Error("Account app history cursor repeated");
+    cursors.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+  if (!isCurrent()) return { rows: [], incomplete: false };
+  if (!complete) throw new Error("Account app history did not finish");
+  const [{ getCapsuleApp }, { readOwnerUnfinishedAttempts, checkedRecoveries }] = await Promise.all([
+    loadAppViewApi(), import("./home-install-attempts.ts"),
+  ]);
+  const appsRead = checkedRecoveries(candidates, isCurrent, async (app): Promise<UnfinishedInstall | undefined> => {
+    let view;
+    try {
+      view = await getCapsuleApp(app.capsuleId, { signal, isCurrent, cache: "no-store" });
+    } catch (cause) {
+      // Membership can disappear between the account page and the app read.
+      if (cause instanceof ControlApiError && (cause.status === 403 || cause.status === 404)) return;
+      throw cause;
+    }
+    if (!isCurrent() || view.capsuleId !== app.capsuleId || view.viewerRole !== "owner" || view.applied !== false ||
+      (view.state !== "installing" && view.state !== "needs_attention")) return;
+    const display = view.displayName;
+    const name = (typeof display === "string" ? display : display?.[locale()] ?? display?.ja ?? display?.en)?.trim() || view.name;
+    return { kind: "app", id: view.capsuleId, name, state: view.state };
+  });
+  const attemptsRead = readOwnerUnfinishedAttempts(subject, signal, isCurrent);
+  const [appsResult, attemptsResult] = await Promise.allSettled([appsRead, attemptsRead]);
+  if (!isCurrent()) return { rows: [], incomplete: false };
+  if (appsResult.status === "rejected") throw appsResult.reason;
+  if (attemptsResult.status === "rejected") throw attemptsResult.reason;
+  return { rows: [...appsResult.value, ...attemptsResult.value.attempts], incomplete: attemptsResult.value.incomplete };
+}
 
 /** Home read model and compatibility adapter for older Takosumi servers. */
 export interface HomeApp {
@@ -20,12 +86,18 @@ export interface HomeApp {
   readonly role?: AccessibleApp["role"];
   readonly ownerDisplayName?: string;
   readonly state: AppState;
+  readonly primaryAction?: AccessibleApp["primaryAction"];
   readonly attention?: HomeAttention;
   /** True when teardown is scheduled for later rather than actively running. */
   readonly uninstallScheduled?: boolean;
   readonly surfaces: ReturnType<typeof openableScreens>;
   readonly needsScreenRead?: boolean;
+  /** Missing launcher metadata, distinct from optional attention enrichment. */
+  readonly needsLaunchRead?: boolean;
   readonly screensFailed?: boolean;
+  /** Raw authorized registration count, before client-side URL filtering. */
+  readonly registeredScreenCount?: number;
+  readonly screenReadComplete?: boolean;
 }
 
 // Null records a known legacy draft. An absent id alone may be on a later page.
@@ -54,7 +126,7 @@ interface HomePage extends HomeRows {
 }
 
 interface ScreenRead {
-  readonly detail?: Pick<HomeApp, "surfaces" | "attention" | "state" | "uninstallScheduled" | "iconUrl" | "category">;
+  readonly detail?: Pick<HomeApp, "surfaces" | "attention" | "state" | "primaryAction" | "uninstallScheduled" | "iconUrl" | "category" | "registeredScreenCount" | "screenReadComplete">;
   readonly failed: boolean;
 }
 
@@ -71,14 +143,20 @@ function homeState(state: AccessibleApp["state"]): AppState {
 
 function fromSummary(entry: AccessibleApp): HomeApp {
   const state = homeState(entry.state);
+  const attention = homeSummaryAttention(entry);
+  const needsLaunchRead = entry.screens === undefined &&
+    (state === "ready" || state === "update_available");
   return {
     id: entry.capsuleId, name: entry.name ?? entry.capsuleId, displayName: entry.displayName, iconUrl: entry.iconUrl,
-    role: entry.role, ownerDisplayName: entry.ownerDisplayName, state,
+    role: entry.role, ownerDisplayName: entry.ownerDisplayName, state, primaryAction: entry.primaryAction,
+    ...(attention ? { attention } : {}),
     ...(entry.state === "uninstall_scheduled" ? { uninstallScheduled: true } : {}),
     surfaces: openableScreens(entry.screens ?? []), category: entry.screens?.[0]?.category,
+    ...(entry.screens !== undefined ? { registeredScreenCount: entry.screens.length } : {}),
+    screenReadComplete: entry.screens !== undefined && !entry.incomplete?.includes("screens"),
     screensFailed: entry.incomplete?.includes("screens"),
-    needsScreenRead: state === "needs_attention" ||
-      (entry.screens === undefined && (state === "ready" || state === "update_available")),
+    needsLaunchRead,
+    needsScreenRead: (state === "needs_attention" && !attention) || needsLaunchRead,
   };
 }
 
@@ -170,9 +248,12 @@ async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead
   return {
     detail: {
       state,
+      primaryAction: view.primaryAction,
       attention: homeAttention(view),
       uninstallScheduled: view.state === "uninstall_scheduled",
       surfaces,
+      registeredScreenCount: view.screens.length,
+      screenReadComplete: !view.incomplete?.includes("screens"),
       iconUrl: app.iconUrl ?? view.iconUrl,
       category: view.screens[0]?.category,
     },
@@ -392,32 +473,53 @@ export function createHomeLibrary(initialQuery = "") {
         (term() && firstPage()?.appliedQuery === undefined))) void untrack(loadNext);
   });
 
+  // Grouping can move a tile while another tile's detail is in flight. Keep
+  // reads for those exact rows, but never carry a read to a replacement row.
+  const reading = new Map<HomeApp, AbortController>();
+  let pending: HomeApp[] = [];
+  let frame: number | undefined;
+  function fillScreenReads() {
+    while (reading.size < SCREEN_READS_IN_FLIGHT && pending.length) {
+      const app = pending.shift()!;
+      const controller = new AbortController();
+      reading.set(app, controller);
+      // A detail read used only to classify attention cannot turn an
+      // already complete Home screen list into a launcher outage.
+      void readScreen(app, controller.signal)
+        .catch(() => ({ failed: app.needsLaunchRead === true }))
+        .then((result) => {
+          if (controller.signal.aborted || reading.get(app) !== controller) return;
+          reading.delete(app);
+          retrying.delete(app.id);
+          setScreens((previous) => new Map(previous).set(app.id, result));
+          fillScreenReads();
+        });
+    }
+  }
+  function clearScreenReads() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    pending = [];
+    for (const controller of reading.values()) controller.abort();
+    reading.clear();
+  }
+  onCleanup(clearScreenReads);
   createEffect(() => {
     retryScreens();
     const shown = visible();
-    // Keep successful projections across pages, but cancel work
-    // for icons that leave the view. No late response can change the layout's order.
-    const pending = untrack(() => shown.filter((app) => app.needsScreenRead && (!screens().has(app.id) || retrying.has(app.id))));
-    const controller = new AbortController();
-    const { signal } = controller;
-    onCleanup(() => controller.abort());
-    let index = 0;
-    async function worker() {
-      while (index < pending.length && !signal.aborted) {
-        const app = pending[index++]!;
-        const result = await readScreen(app, signal).catch(() => ({ failed: true }));
-        if (!signal.aborted) {
-          retrying.delete(app.id);
-          setScreens((previous) => new Map(previous).set(app.id, result));
-        }
-      }
+    if (!shown.length) { clearScreenReads(); return; }
+    const current = new Set(shown);
+    for (const [app, controller] of reading) {
+      if (current.has(app)) continue;
+      controller.abort();
+      reading.delete(app);
     }
+    pending = untrack(() => shown.filter((app) => app.needsScreenRead && !reading.has(app) &&
+      (!screens().has(app.id) || retrying.has(app.id))));
     // Let the summary paint before kicking off the first detail batch.
-    if (pending.length === 0) return;
-    const timer = requestAnimationFrame(() => {
-      for (let i = 0; i < Math.min(SCREEN_READS_IN_FLIGHT, pending.length); i++) void worker();
-    });
-    onCleanup(() => cancelAnimationFrame(timer));
+    if (frame === undefined && pending.length) {
+      frame = requestAnimationFrame(() => { frame = undefined; fillScreenReads(); });
+    }
   });
 
   const failedScreens = () => visible().some((app) => app.screensFailed || screens().get(app.id)?.failed);

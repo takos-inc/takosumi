@@ -30,6 +30,7 @@ import type {
   GitInstallPlanVariablePresentation,
   JsonValue,
 } from "takosumi-contract";
+import { executionProblem } from "../../lib/run-errors.ts";
 import type { MessageKey } from "../../i18n/index.ts";
 import type { ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
@@ -71,6 +72,10 @@ export interface InstallCandidate {
   readonly environment?: string;
   readonly authConnectionId?: string;
   readonly runnerProfileId?: string;
+  /** One explicit operator execution approval for this attempt only. */
+  readonly executionReview?: CreateGitInstallAttemptRequest["executionReview"];
+  /** One explicit customer execution approval for this attempt only. */
+  readonly customerExecutionConsent?: CreateGitInstallAttemptRequest["customerExecutionConsent"];
 }
 
 /** The value-free body that starts one attempt. */
@@ -106,6 +111,8 @@ export function attemptCreateRequest(
           ...(candidate.runnerProfileId ? { runnerProfileId: candidate.runnerProfileId } : {}),
         } }
       : {}),
+    ...(candidate.executionReview ? { executionReview: candidate.executionReview } : {}),
+    ...(candidate.customerExecutionConsent ? { customerExecutionConsent: candidate.customerExecutionConsent } : {}),
   };
 }
 
@@ -655,13 +662,49 @@ export function prepareReplanRequest(
 
 // --- Following the coordinator -----------------------------------------------------
 
+/** Only the current server response may link a second-stage quote to the
+ * amount accepted earlier. A cached choice or matching cap alone is insufficient. */
+export function planIncludedInInstall(response: GitInstallPlanResponse | undefined): boolean {
+  return response?.installPlan.runnerComputeProvider === "operator" &&
+    response.userAction.kind === "provide_inputs" && !response.invalidated &&
+    response.totalInstallMaximumMicros === 200_000 &&
+    response.planExecutionPreapproved === true && response.planExecutionReview?.status === "ready";
+}
+
+/** A server-issued, single prepared creation review. It is never approval by itself. */
+export function preparedCreateReview(response: GitInstallPlanResponse | undefined, drafts: VariableDrafts): string | undefined {
+  if (!response || response.invalidated || response.userAction.kind !== "provide_inputs" ||
+    response.installPlan.runnerComputeProvider !== "operator" ||
+    response.planExecutionReview?.status !== "ready" ||
+    response.canInstallInBackground !== true || response.canCreateInBackground === true ||
+    response.planExecutionPreapproved === true || response.totalInstallMaximumMicros !== undefined ||
+    !/^pcr_[0-9a-f]{64}$/.test(response.preparedCreateReviewId ?? "") ||
+    response.userAction.interfaces.length > 0 || response.userAction.missing.length > 0 ||
+    response.userAction.name.conflict || response.userAction.resubmitVariables !== undefined ||
+    response.userAction.connections.some((row) => selectedCandidate(row)?.status !== "verified")) return undefined;
+  const values = continueVariables(response.userAction, drafts);
+  return values.ok && Object.keys(values.variables).length === 0
+    ? response.preparedCreateReviewId : undefined;
+}
+
+/** User-supplied configuration is reviewed separately from an unchanged release. */
+export function canHandOffInstall(response: GitInstallPlanResponse | undefined, drafts: VariableDrafts): boolean {
+  if (!response?.canInstallInBackground || response.invalidated ||
+    response.userAction.kind !== "provide_inputs") return false;
+  if (response.installPlan.runnerComputeProvider !== "operator") return true;
+  if (response.canCreateInBackground !== true || !planIncludedInInstall(response)) return false;
+  const payload = continueVariables(response.userAction, drafts);
+  return payload.ok && Object.keys(payload.variables).length === 0;
+}
+
 /**
  * Whether the page may send the reconcile command now: the coordinator is
  * working on its own (`wait`), or a step could not be confirmed and the
  * contract says to call reconcile again (`retry` without `restart`).
  */
 export function canAdvance(response: GitInstallPlanResponse): boolean {
-  if (response.invalidated) return false;
+  if (response.invalidated || response.backgroundPreparation === "active" ||
+    response.backgroundPreparation === "unknown") return false;
   const action = response.userAction;
   return action.kind === "wait" || (action.kind === "retry" && !action.restart);
 }
@@ -759,6 +802,8 @@ export type ApplyBlock =
   | "settings"
   /** A setting or the app name is not valid. */
   | "invalid"
+  /** The next paid task needs a separate, explicit spending decision. */
+  | "approval"
   /** The Plan is being made (or about to be). */
   | "checking"
   /** A field is being typed in; it counts once it is left. */
@@ -850,6 +895,21 @@ const NOTHING: Pick<
   InstallView,
   "missingConnections" | "missingInterfaces" | "missingVariables" | "invalidVariables" | "readyToConfirm"
 > = { missingConnections: [], missingInterfaces: [], missingVariables: [], invalidVariables: [], readyToConfirm: false };
+
+/** Match the coordinator's reported phase. A pending POST or page restore
+ * alone is not evidence that a download has started. */
+export function preparationStatusKey(phase: GitInstallPlan["phase"] | undefined) {
+  switch (phase) {
+    case "syncing_source":
+      return "installStore.progress.fetchingApp";
+    case "compiling_install":
+      return "installStore.progress.checkingSettings";
+    case "analyzing_compatibility":
+      return "installStore.progress.checkingCompatibility";
+    default:
+      return "installStore.progress.preparingHuman";
+  }
+}
 
 function workingProgress(phase: GitInstallPlan["phase"]): InstallProgress {
   switch (phase) {
@@ -1024,6 +1084,12 @@ export function deriveInstallView(
         return { ...view, applyBlock: autoResolvingOnly ? "checking" : "settings" };
       }
       if (view.invalidVariables.length > 0 || view.nameProblem) return { ...view, applyBlock: "invalid" };
+      // Continue cannot supply the cost approval required by these destinations.
+      if (!local.confirming && response?.installPlan.runnerComputeProvider === "operator") {
+        return response.planExecutionReview?.status === "ready" && !planIncludedInInstall(response)
+          ? { ...view, applyBlock: "approval" } : view;
+      }
+      if (!local.confirming && response?.installPlan.customerApprovalRequired) return view;
       // A supported sheet needs a deliberate Install tap, not an automatic
       // preview. Keep the usable primary action in place while editing.
       if (response?.canInstallInBackground && !local.confirming) return view;
@@ -1041,7 +1107,17 @@ export function deriveInstallView(
 
 /** What happened, for a failed or invalidated attempt's code. */
 export function attemptProblemKey(code: string | undefined): MessageKey {
+  const problem = executionProblem(code);
+  if (problem) return problem.key;
   switch (code) {
+    case "paid_execution_review_required":
+    case "paid_execution_review_changed":
+    case "paid_plan_review_required":
+    case "paid_install_budget_changed":
+    case "paid_plan_review_changed":
+    case "paid_plan_review_not_applicable":
+    case "runner_preference_conflict":
+      return "installStore.executionReviewChanged";
     case "install_attempt_expired":
       return "installStore.problem.expired";
     case "workspace_management_changed":
@@ -1057,8 +1133,6 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "insufficient_allowance":
     case "credit_limit_exceeded":
       return "runError.allowanceExhausted";
-    case "takoserver_connection_required":
-    case "runner_connection_unavailable":
     case "runner_settings_unavailable":
     case "runner_profile_unavailable":
     case "runner_capability_missing":

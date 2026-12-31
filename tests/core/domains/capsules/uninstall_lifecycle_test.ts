@@ -586,6 +586,12 @@ const nativeUninstallTemplate = closedD1Template("uninstall-native", async (dire
     activeNativeHandles.delete(handle);
   }
 });
+// Migrate and close the empty baseline before the first ownership race.
+// Each case still opens its own copy and must pass the same live D1 checks.
+beforeAll(async () => {
+  const initial = await nativeUninstallTemplate.open();
+  await initial.close();
+}, 30_000);
 afterAll(() => nativeUninstallTemplate.close());
 
 async function openNativeUninstallStore() {
@@ -1149,6 +1155,19 @@ test("an uninstalled Capsule refuses every operation except its teardown", async
   expect(destroyPlan.planRun.status).toBe("waiting_approval");
   expect(h.destroyJobs).toHaveLength(0);
 });
+
+for (const flag of [{ moved: true }, { unverified: true }] as const) {
+  test(`scheduled removal stops at a ${Object.keys(flag)[0]} resource`, async () => {
+    const h = await appliedCapsule();
+    h.destroyPlanChanges = [{
+      address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["delete"], ...flag,
+    }];
+    await h.capsules.scheduleCapsuleUninstall(h.capsuleId, { requester: { subject: "user_test" } });
+    await jumpToDue(h);
+    expect(await h.finalize()).toMatchObject({ blocked: 1, destroysStarted: 0 });
+    expect(h.destroyJobs).toHaveLength(0);
+  });
+}
 
 test("a teardown Plan that is not delete-only is left for the owner", async () => {
   const h = await appliedCapsule();
@@ -2121,4 +2140,86 @@ test("destroy-plan retry attempts honor 15m -> 60m backoff before blocking at at
     destroyAttempts: 3,
     blockedReason: "destroy_plan_failed",
   });
+});
+
+test("one app execution review permits only one scheduled destroy Plan attempt", async () => {
+  const h = await appliedCapsule();
+  const capsule = (await h.store.getCapsule(h.capsuleId))!;
+  const ownership = (await h.appOwnership.getOwnership(h.capsuleId))!;
+  const management = (await h.store.getWorkspaceManagement(capsule.workspaceId))!;
+  const approval: import("takosumi-contract/capsules").AppExecutionApproval = {
+    reviewId: `aer_1798330000000_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "uninstall", operation: "destroy", actor: "user_test",
+    workspaceId: capsule.workspaceId, workspaceManagementEpoch: management.managementEpoch,
+    capsuleId: capsule.id, ownershipEpoch: ownership.ownershipEpoch,
+    appManagementEpoch: ownership.managementEpoch, runnerProfileId: "default",
+    baseStateGeneration: capsule.currentStateGeneration,
+    currentStateVersionId: capsule.currentStateVersionId ?? null,
+    computeProvider: "operator", priceReviewId: "price_review_1",
+  };
+  await h.capsules.scheduleCapsuleUninstall(h.capsuleId, {
+    requester: { subject: "user_test", appExecutionApproval: approval },
+  });
+  await jumpToDue(h);
+  const ids: string[] = [];
+  const failingPlanController = {
+    createCapsuleDestroyPlan: async (_capsuleId: string, _context: { readonly actor?: string },
+      internal: { readonly planRunId?: string; readonly appExecutionApproval?: typeof approval }) => {
+      expect(internal.appExecutionApproval).toEqual(approval);
+      ids.push(internal.planRunId ?? "");
+      const plan = { id: internal.planRunId, workspaceId: capsule.workspaceId,
+        capsuleId: capsule.id, operation: "destroy", status: "failed",
+        runnerProfileId: approval.runnerProfileId, baseStateGeneration: capsule.currentStateGeneration,
+        source: { kind: "git", url: "https://example.test/app.git", ref: "main" },
+        sourceDigest: "sha256:" + "1".repeat(64), variablesDigest: "sha256:" + "2".repeat(64),
+        requiredProviders: [], policy: { status: "passed", checkedAt: h.clock.ms, reasons: [] },
+        policyDecisionDigest: "sha256:" + "3".repeat(64), auditEvents: [],
+        createdAt: h.clock.ms, updatedAt: h.clock.ms, finishedAt: h.clock.ms,
+      } as unknown as import("@takosumi/internal/deploy-control-api").PlanRun;
+      await h.store.putPlanRun(plan);
+      return { planRun: plan };
+    },
+    approveRun: (id: string, input: { approvedBy?: string; reason?: string }) =>
+      h.controller.approveRun(id, input),
+    createApplyRun: () => Promise.reject(new Error("unused")),
+  };
+  expect(await h.finalize({ controller: failingPlanController })).toMatchObject({
+    destroyPlansCreated: 1, blocked: 1,
+  });
+  expect(ids).toEqual([`plan_${"b".repeat(64)}`]);
+  h.clock.ms += 16 * 60 * 1000;
+  expect(await h.finalize({ controller: failingPlanController })).toMatchObject({ scanned: 0 });
+  expect(ids).toHaveLength(1);
+  expect((await h.store.getCapsule(h.capsuleId))?.uninstall).toMatchObject({
+    blockedReason: "destroy_plan_failed", destroyAttempts: 1,
+  });
+});
+
+test("reviewed scheduled uninstall keeps approval private through destroy Runner dispatch", async () => {
+  const h = await appliedCapsule();
+  const capsule = (await h.store.getCapsule(h.capsuleId))!;
+  const ownership = (await h.appOwnership.getOwnership(h.capsuleId))!;
+  const management = (await h.store.getWorkspaceManagement(capsule.workspaceId))!;
+  const approval: import("takosumi-contract/capsules").AppExecutionApproval = {
+    reviewId: `aer_1798330000000_${"a".repeat(32)}_${"d".repeat(64)}`,
+    action: "uninstall", operation: "destroy", actor: "user_test",
+    workspaceId: capsule.workspaceId, workspaceManagementEpoch: management.managementEpoch,
+    capsuleId: capsule.id, ownershipEpoch: ownership.ownershipEpoch,
+    appManagementEpoch: ownership.managementEpoch,
+    runnerProfileId: "uninstall-test-runner", baseStateGeneration: capsule.currentStateGeneration,
+    currentStateVersionId: capsule.currentStateVersionId ?? null,
+    computeProvider: "operator", priceReviewId: "price_review_1",
+  };
+  await h.capsules.scheduleCapsuleUninstall(h.capsuleId, {
+    requester: { subject: "user_test", appExecutionApproval: approval },
+  });
+  await jumpToDue(h);
+  const result = await h.finalize();
+  expect((await h.store.getCapsule(h.capsuleId))?.uninstall?.blockedReason).toBeUndefined();
+  expect(result).toMatchObject({ destroyPlansCreated: 1, destroysStarted: 1,
+    blocked: 0 });
+  const planId = `plan_${"d".repeat(64)}`;
+  expect((await h.store.getPlanRun(planId))?.runnerAssignment?.appExecutionApproval).toEqual(approval);
+  expect(h.destroyJobs).toHaveLength(1);
+  expect(JSON.stringify(h.destroyJobs[0])).not.toContain(approval.reviewId);
 });

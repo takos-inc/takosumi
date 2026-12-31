@@ -15,6 +15,8 @@ import {
   listCapsules,
 } from "./control-api-core.ts";
 import { getCapsuleProviderBindingSet } from "./control-api-apps-read.ts";
+import { locale, t } from "../i18n/index.ts";
+import { readableAppTitle } from "./workspace-labels.ts";
 
 export interface ConnectionUsageReadOptions {
   readonly signal?: AbortSignal;
@@ -63,8 +65,51 @@ const DEFAULT_DEPS: Deps = {
   getBindingSet: getCapsuleProviderBindingSet,
 };
 
-function appName(capsule: Capsule): string {
-  return capsule.name?.trim() || capsule.slug || capsule.id;
+function appTitle(
+  id: string,
+  name: string | undefined,
+  displayName: string | { readonly ja?: string; readonly en?: string } | undefined,
+): string | undefined {
+  const language = locale();
+  const localized = typeof displayName === "string"
+    ? displayName
+    : displayName?.[language] || displayName?.ja || displayName?.en;
+  return readableAppTitle(localized, id) ?? readableAppTitle(name, id);
+}
+
+interface CandidateAppRef extends ConnectionAppRef {
+  readonly disambiguator?: string;
+}
+
+function uniqueAppNames(apps: readonly CandidateAppRef[]): ConnectionAppRef[] {
+  const byName = new Map<string, CandidateAppRef[]>();
+  for (const app of apps) {
+    const group = byName.get(app.name) ?? [];
+    group.push(app);
+    byName.set(app.name, group);
+  }
+  const uniqueNames = new Map<string, string>();
+  for (const group of byName.values()) {
+    if (group.length === 1) continue;
+    const disambiguators = group.map((app) => app.disambiguator);
+    const distinctHumanNames = disambiguators.every((name): name is string => Boolean(name)) &&
+      new Set(disambiguators).size === group.length;
+    const sorted = [...group].sort((a, b) => a.capsuleId.localeCompare(b.capsuleId));
+    sorted.forEach((app, index) => {
+      uniqueNames.set(
+        app.capsuleId,
+        distinctHumanNames
+          ? `${app.name} · ${app.disambiguator}`
+          : `${app.name} (${index + 1})`,
+      );
+    });
+  }
+  // Preserve the API's source order so the bounded first page covers the same
+  // owner apps as before; only labels are derived from the stable IDs above.
+  return apps.map((app) => ({
+    capsuleId: app.capsuleId,
+    name: uniqueNames.get(app.capsuleId) ?? app.name,
+  }));
 }
 
 export async function loadConnectionUsage(
@@ -94,16 +139,19 @@ export async function loadConnectionUsage(
     capsules = (await deps.listCapsules(workspaceId)).filter(
       (capsule) => capsule.status !== "destroyed",
     );
-    ownerApps = capsules.map((capsule) => ({
+    ownerApps = uniqueAppNames(capsules.map((capsule) => ({
       capsuleId: capsule.id,
-      name: appName(capsule),
-    }));
+      name: appTitle(capsule.id, capsule.name, capsule.displayName) ??
+        readableAppTitle(capsule.slug, capsule.id) ?? t("conn.apps.unnamed"),
+      disambiguator: readableAppTitle(capsule.name, capsule.id) ??
+        readableAppTitle(capsule.slug, capsule.id),
+    })));
   } else {
     // Members do not receive the owner's connection inventory; never include
     // their apps in the connection-impact read either.
-    ownerApps = accessibleApps
+    ownerApps = uniqueAppNames(accessibleApps
       .filter((app) => app.role === "owner")
-      .map(accessibleAppRef);
+      .map(accessibleAppRef));
   }
   const firstPage = ownerApps.slice(0, CONNECTION_USAGE_APP_LIMIT);
   const priorityApp = options.priority && ownerApps.find(
@@ -154,9 +202,10 @@ export async function loadConnectionUsage(
   return { appsByConnection: apps, incomplete };
 }
 
-function accessibleAppRef(app: AccessibleApp): ConnectionAppRef {
+function accessibleAppRef(app: AccessibleApp): CandidateAppRef {
   return {
     capsuleId: app.capsuleId,
-    name: app.name.trim() || app.capsuleId,
+    name: appTitle(app.capsuleId, app.name, app.displayName) ?? t("conn.apps.unnamed"),
+    disambiguator: readableAppTitle(app.name, app.capsuleId),
   };
 }

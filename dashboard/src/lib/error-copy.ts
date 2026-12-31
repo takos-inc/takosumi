@@ -42,6 +42,9 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   // 409 failed_precondition while the operator pauses member/transfer writes.
   app_ownership_mutations_frozen: "controlError.appOwnershipMutationsFrozen",
   destroy_connection_recovery_unproven: "app.uninstall.replacementUnproven",
+  runtime_safety_mismatch: "runError.runtimeSafetyMismatch",
+  previous_removal_settling: "runError.removalUnconfirmed",
+  capsule_runtime_state_present: "runError.runtimeSafetyMismatch",
   state_generation_mismatch: "controlError.stateGenerationMismatch",
   state_version_mismatch: "controlError.stateGenerationMismatch",
   capsule_configuration_identity_conflict: "controlError.compatibilityStale",
@@ -81,14 +84,20 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   credit_limit_exceeded: "runError.allowanceExhausted",
   capsule_not_found: "controlError.capsuleNotFound",
   install_config_not_found: "controlError.configNotFound",
+  // An update that could lock the app's Takosumi accounts out.
+  capsule_update_held: "controlError.updateHeld",
   // A second version change while one is still being prepared (409).
   revision_in_progress: "controlError.revisionInProgress",
   // A version check whose target is exactly the applied revision.
   revision_already_current: "controlError.revisionAlreadyCurrent",
+  revision_release_unverifiable: "controlError.revisionReleaseUnverifiable",
 };
 
 const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {
   app_access_denied: "controlError.appAccessDenied",
+  app_execution_review_required: "controlError.executionReviewRequired",
+  app_execution_review_changed: "controlError.executionReviewChanged",
+  execution_read_only: "common.executionReadOnly",
   app_owner_only: "controlError.appOwnerOnly",
   connection_not_owned_by_app_owner: "controlError.connectionNotOwned",
   ownership_transfer_pending: "controlError.ownershipTransferPending",
@@ -101,6 +110,11 @@ const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {
   // status, which friendlyError would otherwise pass straight to the screen.
   source_sync_required: "controlError.sourceSyncPending",
   source_sync_failed: "runError.sourceSyncFailed",
+  source_sync_runner_rejected: "runError.runnerRejected",
+  source_sync_runner_unavailable: "runError.runnerHostUnavailable",
+  source_sync_revision_unavailable: "runError.sourceRefNotFound",
+  customer_execution_consent_changed: "runError.runnerUnverified",
+  customer_execution_consent_expired: "runError.revisionReviewExpired",
   install_plan_failed: "controlError.planFailed",
   revision_plan_failed: "controlError.planFailed",
   run_quota_concurrency_exceeded: "controlError.runQuotaConcurrency",

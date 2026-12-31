@@ -38,6 +38,7 @@ test("runner image copies the whole runtime import closure", async () => {
     "contract/repository-manifest.ts",
     "contract/sources.ts",
     "core/shared/app_source_archive_roots.ts",
+    "core/shared/git_semver_tags.ts",
     "core/shared/open-tofu-state-metadata.ts",
     "core/shared/private_run_file_refresh.ts",
     "lib/opentofu-configuration/src/mod.ts",
@@ -51,6 +52,28 @@ test("runner image copies the whole runtime import closure", async () => {
   // that true so the closure above stays meaningful.
   expect(dockerfile).toContain("COPY runner/entrypoint.ts ./runner/entrypoint.ts");
   expect(dockerfile).toContain("COPY runner/lib/ ./runner/lib/");
+});
+
+test("both default runner Dockerfiles use direct provider installation without baked mirror files", async () => {
+  const tofuRc = await readFile(resolve(ROOT, "runner/tofu.rc"), "utf8");
+  expect(tofuRc).toContain("provider_installation {");
+  expect(tofuRc).toContain("direct {}");
+  expect(tofuRc).not.toContain("filesystem_mirror");
+
+  for (const path of [
+    resolve(ROOT, "runner/Dockerfile"),
+    resolve(ROOT, "runner/Dockerfile.hosted-metered"),
+  ]) {
+    const dockerfile = await readFile(path, "utf8");
+    expect(dockerfile).toContain(
+      "COPY runner/tofu.rc ${TF_CLI_CONFIG_FILE}",
+    );
+    expect(dockerfile).not.toContain("OPENTOFU_PROVIDER_MIRROR");
+    expect(dockerfile).not.toContain("provider-mirror");
+    expect(dockerfile).not.toContain("providers mirror");
+    expect(dockerfile).not.toContain("mirror-providers.tf");
+    expect(dockerfile).not.toContain("mirror-edge-v2.tf");
+  }
 });
 
 interface RuntimeImportClosure {

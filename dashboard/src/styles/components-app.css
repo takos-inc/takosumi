@@ -574,6 +574,15 @@ a.wordmark {
   overflow-wrap: anywhere;
 }
 .install-status-notice .tg-btn { min-height: 44px; }
+.install-status-notice.install-recovery p {
+  flex-basis: 100%;
+  text-wrap: pretty;
+}
+.install-status-notice.install-recovery p[role="alert"] {
+  font-weight: 600;
+  color: var(--tg-fg);
+}
+.install-status-notice.install-recovery .tg-btn { max-width: 100%; }
 
 /* ===== Synchronous confirmation modal fallback (AppShell) ===== */
 .tg-modal-backdrop {

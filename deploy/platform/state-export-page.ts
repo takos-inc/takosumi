@@ -69,12 +69,14 @@ ${button("cancel", t("取り消す", "Cancel"), true)}</form>`);
       `<p>${t("保存済みの Plan と Provider 固定情報を確認してください。State のみの取得も選択できます。", "Check the saved Plan and provider lockfile. You can also request State alone.")}</p>${back}`, 409),
     invalidKey: () => page(t("公開鍵を確認してください", "Check the recipient key"),
       `<p>${t("age1 で始まる62文字の公開鍵を入力してください。", "Enter the 62-character public key beginning with age1.")}</p>${back}`, 400),
-    active: () => page(t("まだ書き込みが可能です", "Workspace writes are still enabled"),
-      `<p>${t("実行中の処理を完了し、ワークスペースの書き込みを停止してから、もう一度お試しください。この画面では稼働中のアプリや管理を停止しません。", "Finish outstanding runs and freeze the workspace before exporting. This page leaves your app and workspace running.")}</p>${back}`, 409),
+    active: (capsuleId: string) => page(t("State を持ち出す前に", "Before you export State"),
+      `<p>${t("Takosumi の運営者に、ワークスペースへの書き込み停止を依頼してください。停止後にこのページを開くと、受取先を指定できます。", "Ask your Takosumi operator to freeze workspace writes. Return here after the freeze to enter the recipient key.")}</p>
+<p>${t("公開中のアプリはそのまま使えます。", "Your deployed app stays online.")}</p>
+<p><a href="/apps/${escape(encodeURIComponent(capsuleId))}#version">${t("アプリに戻る", "Back to the app")}</a></p>`, 409),
     limited: () => page(t("少し待ってからお試しください", "Please try again shortly"), back, 429),
     cancelled: () => page(t("取り消しました", "Export cancelled"), back),
     unavailable: () => page(t("手続きを続けられません", "Export unavailable"),
-      `<p>${t("ログイン、アプリの所有権、書き込みの停止状態を確認してください。期限切れや取得済みの場合は最初からやり直してください。", "Check your login, app ownership and workspace freeze. Start again if the approval expired or was used.")}</p>${back}`, 403),
+      `<p>${t("ログイン、アプリの所有権、書き込みの停止状態を確認してください。期限切れや取得済みの場合は最初からやり直してください。", "Check your login, app ownership and workspace freeze. Start again if the approval expired or was used.")}</p><p><a href="/">${t("ホームに戻る", "Back to home")}</a></p>`, 403),
     busy: () => page(t("確認中の手続きがあります", "An export is pending"),
       `<p>${t("前の手続きを開いて取り消すか、有効期限が切れるまでお待ちください。", "Resume and cancel the existing export or wait until it expires.")}</p><form method="post">${button("resume", t("手続きを開く", "Resume export"))}</form>`, 409),
   };

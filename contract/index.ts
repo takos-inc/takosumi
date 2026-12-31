@@ -42,6 +42,7 @@ export {
 export * from "./native-client-identity.ts";
 export * from "./sources.ts";
 export * from "./install-plans.ts";
+export * from "./runner-registrations.ts";
 export * from "./installed-apps.ts";
 export * from "./repository-manifest.ts";
 export * from "./redaction.ts";
@@ -190,6 +191,7 @@ export * from "./security.ts";
 // compatibility seam owns a separate status union for its private execution
 // records. The public Run status union is reachable via the
 // `takosumi-contract/runs` subpath.
+export { runApplyRequiresRecovery, runFailureMayAffectRuntime, runRequiresStateCheck } from "./runs.ts";
 export type {
   ArtifactRecord,
   PublicRun as Run,

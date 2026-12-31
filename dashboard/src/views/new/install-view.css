@@ -10,11 +10,30 @@
 .iv-section-head { display: grid; gap: var(--tg-s-1); margin-bottom: var(--tg-s-5); }
 .iv-workbench > .tg-btn:last-child { justify-self: start; margin-top: var(--tg-s-5); white-space: nowrap; }
 .iv-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-3); margin-top: var(--tg-s-5); }
+.iv-preparation-retry { margin-top: var(--tg-s-4); }
+.iv-preparation-retry p { margin: 0; line-height: 1.6; color: var(--tg-fg-muted); overflow-wrap: anywhere; }
+.iv-preparation-retry strong { color: var(--tg-fg); }
+.iv-preparation-retry p[role="alert"], .iv-preparation-retry .iv-action-row { margin-top: var(--tg-s-2); }
+.iv-preparation-retry + .iv-action-row { margin-top: var(--tg-s-2); }
+.iv-preparation-retry summary { flex-wrap: wrap; font-weight: 400; }
+.iv-retry-cost { display: inline-flex; align-items: center; gap: var(--tg-s-1); font-weight: 600; color: var(--tg-fg); }
+.iv-preparation-retry details[open] .iv-retry-cost svg { transform: rotate(180deg); }
+.iv-preparation-retry details[open] { padding-bottom: var(--tg-s-2); }
+.iv-workbench .iv-plan-failure-help { margin-block: var(--tg-s-3); }
+.iv-plan-failure-help { display: grid; gap: var(--tg-s-2); min-width: 0; max-width: 100%; font-size: var(--tg-fs-sm); font-weight: 400; overflow-wrap: anywhere; }
+.iv-plan-failure-help p { margin: 0; }
+.iv-plan-run-link { min-width: 0; }
+.iv-plan-run-link .tg-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.iv-plan-failure-actions { display: flex; flex-wrap: wrap; gap: var(--tg-s-2); min-width: 0; }
+.iv-plan-failure-actions .tg-btn { min-width: 0; max-width: 100%; margin: 0; white-space: normal; overflow-wrap: anywhere; }
 
 @media (max-width: 39.99rem) {
   .iv-workbench { padding: var(--tg-s-4); }
   .iv-action-row { align-items: stretch; flex-direction: column; }
   .iv-action-row .tg-btn { width: 100%; justify-content: center; }
+  .iv-plan-failure-actions { flex-direction: column; }
+  .iv-plan-run-link .tg-btn { width: 100%; }
+  .iv-plan-failure-actions .tg-btn { width: 100%; }
 }
 
 /* One app before it is installed: its identity, provenance and one Install. */
@@ -26,6 +45,7 @@
 .iv-handoff-fallback > .iv-muted { margin: 0; }
 .iv-handoff-fallback-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tg-s-2) var(--tg-s-3); min-width: 0; }
 .iv-handoff-host { flex: 1 1 14rem; min-width: 0; font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); color: var(--tg-fg); overflow-wrap: anywhere; }
+.iv-recover-settings > button.tg-btn-ghost { min-width: 44px; min-height: 44px; padding-inline: var(--tg-s-2); }
 .iv-start-hint { margin: var(--tg-s-3) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
 .iv-configure-page .iv-workbench > .tg-btn { width: 100%; min-height: 3.25rem; justify-content: center; }
 
@@ -197,6 +217,11 @@
   border-radius: var(--tg-r-lg);
   background: var(--tg-bg-subtle);
 }
+.iv-version-modes.iv-with-candidate { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.iv-version-modes.iv-with-candidate .tg-btn { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 360px) {
+  .iv-version-modes.iv-with-candidate { grid-template-columns: minmax(0, 1fr); }
+}
 .iv-version-modes .tg-btn {
   min-width: 0;
   min-height: 44px;
@@ -319,6 +344,30 @@
 .iv-existing-apps .iv-action-row > .tg-btn-secondary {
   border-radius: var(--tg-r-full);
 }
+.iv-separate-install-toggle {
+  display: flex;
+  justify-self: start;
+  width: fit-content;
+  margin-inline-end: auto;
+  margin-top: var(--tg-s-2);
+  max-width: 100%;
+  min-height: 44px;
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--tg-fg-muted);
+  white-space: normal;
+  text-align: start;
+}
+.iv-separate-install-toggle:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--tg-fg);
+  text-decoration: underline;
+}
+.iv-separate-install-toggle:focus-visible { outline-offset: 2px; }
+.iv-separate-install-toggle svg { transition: transform 0.2s ease; }
+.iv-separate-install-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 @media (min-width: 40rem) {
   .iv-app-head + .iv-start {
     padding-inline-start: calc(var(--iv-icon-size) + var(--tg-s-4));
@@ -345,6 +394,112 @@
 @media (max-width: 24rem) {
   .iv-meta-strip-item { padding-inline: var(--tg-s-1); }
   .iv-meta-strip-item dd { font-size: var(--tg-fs-xs); }
+}
+
+/* Keep the primary install action separate from optional settings. */
+.iv-app-surface > .iv-start > .iv-execution-consent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  align-items: start;
+  gap: var(--tg-s-2);
+  max-width: 36rem;
+}
+.iv-app-surface > .iv-start > .iv-execution-consent > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary {
+  white-space: normal;
+  min-height: 44px;
+}
+
+.iv-candidate-note {
+  display: grid;
+  gap: var(--tg-s-1);
+}
+.iv-candidate-note p, .iv-execution-consent p { text-wrap: pretty; }
+.iv-destination-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--tg-s-3);
+}
+.iv-destination-row h3 { margin: 0; }
+.iv-install-facts { margin: 0; }
+.iv-install-facts > div {
+  display: grid;
+  grid-template-columns: minmax(5.5rem, 26%) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--tg-s-3);
+  padding: var(--tg-s-2) 0;
+  border-top: 1px solid var(--tg-line);
+  overflow-wrap: anywhere;
+}
+.iv-install-facts dt { font-weight: 500; }
+.iv-install-facts dd { margin: 0; }
+.iv-install-facts dd span { display: block; text-wrap: pretty; }
+.iv-install-facts dd > :not(:first-child) { font-size: var(--tg-fs-sm); }
+@media (max-width: 420px) {
+  .iv-install-facts > div { grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-1); }
+}
+.iv-destination-switch {
+  color: var(--tg-accent-text);
+  border: none;
+  background: none;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+  font-size: var(--tg-fs-sm);
+}
+.iv-destination-switch:focus-visible { outline: 2px solid currentColor; }
+
+/* Large text and short mobile viewports cannot fit the full execution-cost
+   explanation and the next action above navigation. Keep the complete
+   explanation in normal reading order and pin only the action above the tabs;
+   the extra scroll room lets every line of the explanation clear the action. */
+@container dashboard-shell (width <= max(880px, 55rem)) {
+  /* Reserve space after the last interactive item, including policy links.
+     Padding the app surface alone leaves those links behind Install. */
+  .app-shell-content:has(.iv-app-surface > .iv-start:not([hidden])) + .app-shell-footer {
+    padding-block-end: calc(5rem + var(--tg-s-4));
+  }
+  .app-shell-content:has(.iv-app-surface > .iv-start:not([hidden])) :focus-visible,
+  .app-shell-content:has(.iv-app-surface > .iv-start:not([hidden])) + .app-shell-footer :focus-visible {
+    scroll-margin-block-end: calc(5rem + var(--tg-mobile-tab-h) + var(--tg-s-4) + env(safe-area-inset-bottom, 0px));
+  }
+  .iv-app-surface > .iv-start:not(:has(> .iv-execution-consent, > .iv-execution-blocked, > .iv-runner-settings-required)) .iv-decision .iv-action-row,
+  .iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary,
+  .iv-app-surface > .iv-start > .iv-execution-blocked .install-recovery:not(.iv-recover-settings) > .tg-btn-primary {
+    position: fixed;
+    z-index: calc(var(--tg-z-nav) - 1);
+    inset-block-end: calc(var(--tg-mobile-tab-h) + env(safe-area-inset-bottom, 0px) + var(--tg-s-2));
+    inset-inline-start: 50%;
+    width: min(calc(100vw - 2 * var(--tg-content-pad)), 46rem);
+    transform: translateX(-50%);
+    margin: 0;
+    padding: var(--tg-s-2);
+    border-radius: var(--tg-r-lg);
+    box-shadow: var(--tg-shadow-md);
+  }
+  .iv-app-surface > .iv-start .iv-decision .iv-action-row {
+    border: 1px solid var(--tg-line);
+    background: var(--tg-bg-elev);
+  }
+  .iv-app-surface > .iv-start .iv-decision .iv-action-row > .tg-btn-primary {
+    width: 100%;
+  }
+  .iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary,
+  .iv-app-surface > .iv-start > .iv-execution-blocked .install-recovery > .tg-btn-primary {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+    min-height: max(44px, var(--tg-control-height));
+  }
 }
 
 /* Reserve room for the actual name when text grows relative to the screen. */

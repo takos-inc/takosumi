@@ -54,8 +54,7 @@ function installWindow() {
 }
 
 function installDocument() {
-  const doc = new EventTarget() as EventTarget & { hidden: boolean };
-  doc.hidden = false;
+  const doc = Object.assign(new EventTarget(), { hidden: false, documentElement: { lang: "" } });
   Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
   return doc;
 }
@@ -201,7 +200,7 @@ describe("install activity pointers", () => {
       new Response(child.stderr).text(),
     ]);
     expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
-    expect(stderr).toContain("7 pass");
+    expect(stderr).toContain("8 pass");
     expect(stderr).toContain("0 fail");
   }, 10_000);
 });
@@ -290,6 +289,53 @@ describe("install activity pointers", () => {
     resetAppOwnershipCache();
   });
 
+  test("the Store follows the original paid setup through tab closure, handoff and manual recovery", async () => {
+    for (const [phase, status, stage] of [
+      ["syncing_source", "active", "preparing"],
+      ["awaiting_input", "active", "preparing"],
+      ["analyzing_compatibility", "unknown", "checking"],
+      ["compiling_install", undefined, "setup"],
+      ["awaiting_input", undefined, "setup"],
+    ] as const) {
+      installWindow();
+      installDocument();
+      resetAppOwnershipCache();
+      const at = originalNow();
+      Date.now = () => at;
+      rememberInstallActivity(owner, ATTEMPT_ID);
+      // A later visit cannot infer that the earlier work failed just
+      // because the original fast acceptance-polling window has elapsed.
+      Date.now = () => at + 120_000;
+      const commands: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "https://dashboard.test");
+        if (init?.method && init.method !== "GET") commands.push(init.method);
+        if (url.pathname.endsWith("/apps")) return Response.json({ projection: "home", apps: [] });
+        if (url.pathname.includes("/install-plans/" + ATTEMPT_ID)) {
+          return Response.json({
+            installPlan: { ...failedPlanResponse().installPlan, phase, capsuleId: undefined,
+              planRunId: undefined, runnerComputeProvider: "operator" },
+            backgroundPreparation: status, totalInstallMaximumMicros: 200_000,
+            nextAction: phase === "awaiting_input" ? "none" : "reconcile",
+            userAction: { kind: phase === "awaiting_input" ? "provide_inputs" : "wait" },
+          });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch;
+      await solid.createRoot(async (dispose: () => void) => {
+        const reader = followInstallActivity(() => owner, () => () => true);
+        try {
+          await settle(50);
+          expect(reader.activities()[0]).toMatchObject({ attemptId: ATTEMPT_ID, stage });
+          expect(readInstallActivityIds(owner)).toEqual([ATTEMPT_ID]);
+          expect(commands).toEqual([]);
+        } finally {
+          dispose();
+        }
+      });
+    }
+  });
+
   test("clears superseded failed receipt and notifies inventory when retry installed the app", async () => {
     installWindow();
     installDocument();
@@ -301,7 +347,15 @@ describe("install activity pointers", () => {
         await settle(50);
         expect(reader.activities()).toEqual([]);
         expect(readInstallActivityIds(owner)).toEqual([]);
-        expect(reader.inventoryChange()).toEqual({ capsuleIds: [CAPSULE_ID], verifiedCompleted: true });
+        expect(reader.inventoryChange()).toEqual({
+          capsuleIds: [CAPSULE_ID],
+          verifiedCompleted: true,
+          completion: {
+            attemptId: ATTEMPT_ID, workspaceId: owner.workspaceId, capsuleId: CAPSULE_ID,
+            source: { url: "https://example.test/team/notes.git", path: ".", ref: "HEAD" },
+            label: "notes", stage: "refreshing", href: `/new?installPlan=${ATTEMPT_ID}`,
+          },
+        });
       } finally {
         dispose();
       }

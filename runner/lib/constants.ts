@@ -18,7 +18,6 @@ export const DEFAULT_PROVIDER_MIRROR_PATH = "/opt/opentofu/provider-mirror";
 export const PROVIDER_PLUGIN_CACHE_DIR_ENV =
   "TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR";
 export const SOURCE_BUILD_CACHE_DIR_ENV = "TAKOSUMI_SOURCE_BUILD_CACHE_DIR";
-export const RUNNER_START_SERVER_ENV = "TAKOSUMI_RUNNER_START_SERVER";
 export const LOCAL_MUTATION_RESERVATION_TIMEOUT_MS = 30_000;
 export const LOCAL_MUTATION_RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
 /**
@@ -44,10 +43,8 @@ export const BASE_COMMAND_ENV_NAMES = [
   "SSL_CERT_DIR",
   "GIT_SSL_CAINFO",
   "REQUESTS_CA_BUNDLE",
-  // Baked CLI config pointing at the offline provider filesystem mirror (see
-  // runner/tofu.rc). Plan/apply/compatibility phases replace it with a
-  // generated config that may use a run-local cache or the operator-configured
-  // provider plugin cache for provider binaries only.
+  // Provider-neutral fallback only. Each init receives a generated direct
+  // or explicitly offline CLI config independent of the source checkout.
   "TF_CLI_CONFIG_FILE",
 ] as const;
 // Default cap for the produced source archive when the runner profile does not

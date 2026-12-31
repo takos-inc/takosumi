@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { GitInstallPlanReviewSummary } from "takosumi-contract";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS,
   PORTABLE_SOURCE_COMMIT,
 } from "./fixture-data.ts";
@@ -32,6 +33,7 @@ const binding = (connectionId: string) => ({ provider, moduleLocalName: "cloudfl
 async function publicUrlFixture(page: Page, options: { alsoOfferConnectionB?: boolean; marker?: boolean } = {}) {
   const connections = options.alsoOfferConnectionB ? [connectionA, connectionB] : [connectionA];
   const attempts = createInstallAttemptFixture({
+    ...PORTABLE_CUSTOMER_EXECUTION,
     capsuleId, planRunId: planId,
     requirements: [{ provider, moduleLocalName: "cloudflare" }],
     connections: () => connections,
@@ -159,6 +161,14 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
 
     test("shows the standard URL without editors and preserves a custom URL after a deployment name change", async ({ page }, info) => {
       const fixture = await publicUrlFixture(page, { marker: true });
+      let ownershipProbes = 0;
+      page.on("request", (request) => {
+        if (request.method() !== "GET") return;
+        const url = new URL(request.url());
+        if (url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home" && url.searchParams.get("limit") === "1") {
+          ownershipProbes++;
+        }
+      });
       const traffic = monitorDashboardTraffic(page, mode);
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(fixture.href);
@@ -168,7 +178,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       const output = url.locator(`output[data-variable-name="${urlVariable}"]`);
       await expect(output).toHaveText(standardUrl(originalName));
       const appTitle = page.getByRole("heading", { level: 1 });
-      await expect(appTitle).toHaveText("public-url-fixture");
+      await expect(appTitle).toHaveText(originalName);
       expect(fixture.mutations).toEqual([]);
       expect(fixture.metadataReads).toContain(connectionA.id);
 
@@ -176,6 +186,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       const nameSettings = page.getByTestId("install-customization");
       const summary = nameSettings.locator(":scope > summary");
       const appName = nameSettings.getByTestId("install-app-name");
+      const probesBeforeEditing = ownershipProbes;
       await expect(appName).not.toBeVisible();
       await expect(custom).not.toBeVisible();
       await details.locator(":scope > summary").press("Enter");
@@ -185,7 +196,8 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       await summary.press("Enter");
       await details.locator(":scope > summary").press("Enter");
       await expect(output).toHaveText(standardUrl("renamed-app"));
-      await expect(appTitle).toHaveText("public-url-fixture");
+      await expect(appTitle).toHaveText("renamed-app");
+      expect(ownershipProbes).toBe(probesBeforeEditing);
       expect(fixture.continues()).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
       await page.screenshot({ path: info.outputPath("standard-url-mobile.png"), fullPage: true, animations: "disabled" });
@@ -204,6 +216,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       await expect.poll(() => fixture.attempts.latest()?.capsule.name).toBe("renamed-again");
       await expect(customInput).toHaveValue(customUrl);
       await expect(output).toHaveCount(0);
+      expect(ownershipProbes).toBe(probesBeforeEditing);
 
       const welcome = page.getByRole("textbox", { name: /^Welcome note/u });
       await welcome.fill("hello");
@@ -215,6 +228,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       const target = page.getByTestId("install-plan-target");
       await expect(target).toContainText(customUrl);
       await expect(target).not.toContainText("hello");
+      expect(ownershipProbes).toBe(probesBeforeEditing);
       const prepared = [...fixture.mutations];
       const attemptUrl = page.url();
       await page.reload();

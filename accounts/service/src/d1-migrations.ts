@@ -654,15 +654,13 @@ export async function readD1AccountsMigrationState(
         })
       ),
     );
-    const objects = Object.freeze(
-      objectRows.map((row) => Object.freeze(normalizedSchemaObject(row))),
-    );
     // Raw SQL bytes matter for the reuse key even when schema normalization
     // happens to produce the same closure value.
     const objectSnapshot = JSON.stringify(objectRows);
-    const tables = new Set(
-      objects.filter((row) => row.type === "table").map((row) => row.name),
+    const normalizedObjects = Object.freeze(
+      objectRows.map((row) => Object.freeze(normalizedSchemaObject(row))),
     );
+    const tables = new Set(normalizedObjects.filter((row) => row.type === "table").map((row) => row.name));
     let columns: readonly SqliteColumnRow[] = [];
     if (tables.has(D1_ACCOUNTS_MIGRATIONS_TABLE)) {
       const prior = verifiedLedgerColumns.get(database);
@@ -683,93 +681,46 @@ export async function readD1AccountsMigrationState(
     } else {
       verifiedLedgerColumns.delete(database);
     }
-    const ledgerShape = classifyLedgerShape(tables, columns);
-    let rows: readonly LedgerReadRow[] = [];
-    if (ledgerShape === "legacy") {
+    const observedLedgerShape = classifyLedgerShape(tables, columns);
+    let ledgerRows: readonly LedgerReadRow[] = [];
+    if (observedLedgerShape === "legacy") {
       const result = await database
         .prepare(
           `SELECT version, name FROM ${D1_ACCOUNTS_MIGRATIONS_TABLE} ORDER BY version`,
         )
         .all<LedgerReadRow>();
       assertReadResult(result);
-      rows = detachedLedgerRows(result.results ?? []);
-    } else if (ledgerShape === "checksummed") {
+      ledgerRows = detachedLedgerRows(result.results ?? []);
+    } else if (observedLedgerShape === "checksummed") {
       const result = await database
         .prepare(
           `SELECT version, name, checksum FROM ${D1_ACCOUNTS_MIGRATIONS_TABLE} ORDER BY version`,
         )
         .all<LedgerReadRow>();
       assertReadResult(result);
-      rows = detachedLedgerRows(result.results ?? []);
+      ledgerRows = detachedLedgerRows(result.results ?? []);
     }
-
-    const ledgerIssues: string[] = [];
-    const exactPrefixLength = exactCatalogPrefixLength(
-      rows,
-      ledgerShape,
-      catalog,
-      ledgerIssues,
-    );
-    const headVersion =
-      exactPrefixLength === null || exactPrefixLength === 0
-        ? null
-        : exactPrefixLength - 1;
-    const issues = [...ledgerIssues];
-    if (headVersion !== null) {
-      const expectedClosure = catalog.schemaClosures.find(
-        (closure) => closure.headVersion === headVersion,
-      );
-      if (
-        !expectedClosure ||
-        expectedClosure.ledgerShape !== ledgerShape ||
-        JSON.stringify(expectedClosure.objects) !== JSON.stringify(objects)
-      ) {
-        issues.push("schema_closure_mismatch");
-      }
-    }
-
-    let missingActivationDigestCount: number | null = null;
+    let observedMissingActivationDigestCount: number | string | null | undefined;
     if (tables.has("takosumi_accounts_documents")) {
       const missingResult = await database
         .prepare(
           "SELECT COUNT(*) AS count FROM takosumi_accounts_documents WHERE bucket = 'oidc_clients' AND json_type(document, '$.activationDigest') IS NULL",
         )
         .first<{ readonly count: number | string }>();
-      const count = normalizedCount(missingResult?.count);
-      if (count === null) {
-        issues.push("activation_digest_count_invalid");
-      } else {
-        missingActivationDigestCount = count;
-      }
+      observedMissingActivationDigestCount = missingResult?.count ?? null;
     }
-    if (ledgerShape === "checksummed" && exactPrefixLength !== null && exactPrefixLength >= 5) {
-      if (missingActivationDigestCount !== 0) {
-        issues.push("activation_digest_backfill_incomplete");
-      }
-    }
-
-    const state: D1AccountsMigrationState = {
-      ledgerShape,
-      headVersion,
-      exactPrefixLength,
-      ledgerDigest: await digestD1AccountsValue(
-        rows.map((row) => ({
-          version: row.version,
-          name: row.name,
-          ...(ledgerShape === "checksummed" ? { checksum: row.checksum } : {}),
-        })),
-      ),
-      schemaDigest: await digestD1AccountsValue({
-        objects,
-      }),
-      missingActivationDigestCount,
-      issues,
-    };
+    const state = await accountsMigrationStateFromObservations({
+      catalog,
+      objectRows,
+      columns,
+      ledgerRows,
+      missingActivationDigestCount: observedMissingActivationDigestCount,
+    });
     if (
-      (ledgerShape === "legacy" || ledgerShape === "checksummed") &&
-      headVersion !== null &&
-      missingActivationDigestCount === 0 &&
-      issues.length === 0
+      (state.ledgerShape === "legacy" || state.ledgerShape === "checksummed") &&
+      state.headVersion !== null &&
+      state.missingActivationDigestCount === 0 &&
+      state.issues.length === 0
     ) {
       if (ledgerColumnReadGeneration.get(database) === readGeneration) {
         verifiedLedgerColumns.set(
@@ -786,6 +737,118 @@ export async function readD1AccountsMigrationState(
     if (error instanceof D1AccountsMigrationError) throw error;
     throw new D1AccountsMigrationError("state_read_failed");
   }
+}
+
+/**
+ * Read the same Accounts schema evidence in one read-only D1 batch for the
+ * request-time v5 issuer gate. The general migration reader above deliberately
+ * keeps its conditional v3/v4/v5 behavior; this fast path is only for callers
+ * that fail closed on any batch error and require the v5 schema.
+ *
+ * The migration ledger query is intentionally unconditional. If the ledger or
+ * one of the v5 tables is missing, D1 rejects the batch and the issuer caller
+ * denies the request. No schema, grant, or authorization decision is cached.
+ */
+export async function readD1AccountsV5WorkerMigrationStateBatch(
+  database: D1AccountsMigrationDatabase,
+  catalog: D1AccountsMigrationCatalog,
+): Promise<D1AccountsMigrationState> {
+  const objectNames = [
+    ...new Set(catalog.schemaClosures.flatMap((closure) =>
+      closure.objects.map((object) => object.name))),
+  ];
+  const objectQuery =
+    `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name IN (${objectNames.map(() => "?").join(", ")}) ORDER BY type, name`;
+  const statements = [
+    database.prepare(objectQuery).bind(...objectNames),
+    database.prepare(
+      `PRAGMA table_info('${D1_ACCOUNTS_MIGRATIONS_TABLE}')`,
+    ),
+    database.prepare(
+      `SELECT version, name, checksum FROM ${D1_ACCOUNTS_MIGRATIONS_TABLE} ORDER BY version`,
+    ),
+    database.prepare(
+      "SELECT COUNT(*) AS count FROM takosumi_accounts_documents WHERE bucket = 'oidc_clients' AND json_type(document, '$.activationDigest') IS NULL",
+    ),
+  ];
+
+  let results: readonly D1AccountsMigrationResult[];
+  try {
+    results = await database.batch(statements);
+  } catch {
+    throw new D1AccountsMigrationError("state_read_failed");
+  }
+  if (results.length !== statements.length) {
+    throw new D1AccountsMigrationError("state_read_failed");
+  }
+  for (const result of results) assertReadResult(result);
+
+  const objectResult = results[0] as D1AccountsMigrationResult<SqliteObjectRow>;
+  const columnResult = results[1] as D1AccountsMigrationResult<SqliteColumnRow>;
+  const ledgerResult = results[2] as D1AccountsMigrationResult<LedgerReadRow>;
+  const missingResult = results[3] as D1AccountsMigrationResult<{ readonly count: number | string }>;
+  const objectRows = Object.freeze((objectResult.results ?? []).map((row) => Object.freeze({
+    type: row.type,
+    name: row.name,
+    tbl_name: row.tbl_name,
+    sql: row.sql,
+  })));
+  const columns = detachedLedgerColumns(columnResult.results ?? []);
+  return accountsMigrationStateFromObservations({
+    catalog,
+    objectRows,
+    columns,
+    ledgerRows: ledgerResult.results ?? [],
+    missingActivationDigestCount: missingResult.results?.[0]?.count,
+  });
+}
+
+async function accountsMigrationStateFromObservations(input: {
+  readonly catalog: D1AccountsMigrationCatalog;
+  readonly objectRows: readonly SqliteObjectRow[];
+  readonly columns: readonly SqliteColumnRow[];
+  readonly ledgerRows: readonly LedgerReadRow[];
+  /** undefined means the documents table was absent in the serial reader. */
+  readonly missingActivationDigestCount: unknown;
+}): Promise<D1AccountsMigrationState> {
+  const { catalog, objectRows } = input;
+  const objects = Object.freeze(objectRows.map((row) => Object.freeze(normalizedSchemaObject(row))));
+  const tables = new Set(objects.filter((row) => row.type === "table").map((row) => row.name));
+  const ledgerShape = classifyLedgerShape(tables, input.columns);
+  const rows = ledgerShape === "legacy" || ledgerShape === "checksummed"
+    ? detachedLedgerRows(input.ledgerRows)
+    : Object.freeze([] as LedgerReadRow[]);
+  const issues: string[] = [];
+  const exactPrefixLength = exactCatalogPrefixLength(rows, ledgerShape, catalog, issues);
+  const headVersion = exactPrefixLength === null || exactPrefixLength === 0 ? null : exactPrefixLength - 1;
+  if (headVersion !== null) {
+    const expectedClosure = catalog.schemaClosures.find((closure) => closure.headVersion === headVersion);
+    if (!expectedClosure || expectedClosure.ledgerShape !== ledgerShape ||
+      JSON.stringify(expectedClosure.objects) !== JSON.stringify(objects)) {
+      issues.push("schema_closure_mismatch");
+    }
+  }
+  const hasDocumentsTable = tables.has("takosumi_accounts_documents");
+  const missingCount = hasDocumentsTable
+    ? normalizedCount(input.missingActivationDigestCount)
+    : null;
+  if (hasDocumentsTable && missingCount === null) issues.push("activation_digest_count_invalid");
+  if (ledgerShape === "checksummed" && exactPrefixLength !== null && exactPrefixLength >= 5 && missingCount !== 0) {
+    issues.push("activation_digest_backfill_incomplete");
+  }
+  return {
+    ledgerShape,
+    headVersion,
+    exactPrefixLength,
+    ledgerDigest: await digestD1AccountsValue(rows.map((row) => ({
+      version: row.version,
+      name: row.name,
+      ...(ledgerShape === "checksummed" ? { checksum: row.checksum } : {}),
+    }))),
+    schemaDigest: await digestD1AccountsValue({ objects }),
+    missingActivationDigestCount: missingCount,
+    issues,
+  };
 }
 
 function detachedLedgerColumns(rows: readonly SqliteColumnRow[]): readonly SqliteColumnRow[] {

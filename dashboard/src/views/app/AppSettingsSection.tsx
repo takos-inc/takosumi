@@ -26,6 +26,7 @@ import {
 } from "solid-js";
 import { useBeforeLeave } from "@solidjs/router";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { withAppExecutionReview } from "../../lib/app-execution-review.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { PlugZap, X } from "lucide-solid";
 import {
@@ -548,6 +549,9 @@ export default function AppSettingsSection(props: {
   );
   const otherRows = createMemo(() => visibleRows().filter((row) => !row.storeField));
   const rowLabels = createMemo(() => providerRowLabels(rows()));
+  const hasUnavailableBinding = () => !props.member && showConnectionControls() &&
+    rows().some((row) => row.connectionId && !connectionChoices(row.provider, props.connections)
+      .some((candidate) => candidate.id === row.connectionId));
 
   const chooseConnection = (index: number, connectionId: string) => {
     setBindingsDirty(true);
@@ -663,8 +667,14 @@ export default function AppSettingsSection(props: {
     const ownsDraft = () => props.capsuleId === capsuleId && props.accessKnown !== false &&
       variableRows() === submittedVariables && rows() === submittedBindings;
     const create = async (isCurrent: () => boolean) => {
-      const result = await createCapsuleConfigurationPlan(capsuleId, request, idempotencyKey, { isCurrent });
-      if (!isCurrent()) return undefined;
+      const result = await withAppExecutionReview({
+        action: "configuration", capsuleId, isCurrent, confirm,
+        send: (approvalHeader) => createCapsuleConfigurationPlan(capsuleId, request, idempotencyKey, {
+          isCurrent,
+          ...(approvalHeader ? { headers: { "X-Takosumi-Execution-Approval": approvalHeader } } : {}),
+        }),
+      });
+      if (!isCurrent() || !result) return undefined;
       // The reviewed successor and its Plan exist now: release the key and
       // mark the form clean, so leaving is not blocked and the next change
       // is a new request rather than a replay of this one.
@@ -716,10 +726,24 @@ export default function AppSettingsSection(props: {
           <Show when={rows().length > 0} fallback={
             <p class="ap-muted">{t("app.settings.connectionsNone")}</p>
           }>
-            <p class="ap-muted">{t("app.settings.connectionsHint")}</p>
+            <Show when={hasUnavailableBinding()} fallback={
+              <p class="ap-muted">{t("app.settings.connectionsHint")}</p>
+            }>
+              <div class="ap-settings-connection-recovery" data-testid="app-connection-recovery-actions">
+                <p class="ap-muted">{t("app.settings.savedConnectionUnavailable")}</p>
+                <div class="ap-row-actions">
+                  <Button type="button" variant="secondary" size="sm" onClick={props.onConnectionsChanged}>
+                    {t("app.settings.refreshConnections")}
+                  </Button>
+                  <Button href="/connections" target="_blank" rel="noopener noreferrer" variant="secondary" size="sm">
+                    {t("app.settings.manageConnections")}
+                  </Button>
+                </div>
+              </div>
+            </Show>
             <Index each={rows()}>
               {(row, index) => {
-                const choices = () => connectionChoices(row().provider, props.connections, props.memberConnectionChoices);
+                const choices = createMemo(() => connectionChoices(row().provider, props.connections, props.memberConnectionChoices));
                 const selected = () => choices().find((c) => c.id === row().connectionId);
                 const bound = () => selected() || (props.member && row().connectionId);
                 const connectionState = () =>
@@ -755,29 +779,39 @@ export default function AppSettingsSection(props: {
                     </div>
                     <Show when={showConnectionControls()}>
                     <Show when={props.accessKnown !== false && (!props.member || props.memberConnectionChoices !== undefined)} fallback={<p class="ap-muted">{t("app.sharing.ownerConnectionsOnly")}</p>}>
-                    <FormField label={t("app.settings.connectionLabel")}>
-                      <Select
-                        value={row().connectionId}
-                        onChange={(event) => chooseConnection(index, event.currentTarget.value)}
-                      >
-                        <option value="" selected={!selected()}>
-                          {t("app.settings.chooseConnection")}
-                        </option>
-                        <For each={choices()}>
-                          {(connection) => (
-                            <option value={connection.id} selected={connection.id === row().connectionId}>
-                              {connection.displayName || connection.id}
+                      <Show when={choices().length > 0} fallback={
+                        <Show when={!connectionsUnavailable() && connecting() !== index}>
+                          <p class="ap-muted" data-testid="app-connection-empty">
+                            {t(props.canCreateConnection === false
+                              ? "app.settings.noOwnerChoice"
+                              : "app.settings.noCompatibleConnection")}
+                          </p>
+                        </Show>
+                      }>
+                        <FormField label={t("app.settings.connectionLabel")}>
+                          <Select
+                            value={selected()?.id ?? ""}
+                            onChange={(event) => chooseConnection(index, event.currentTarget.value)}
+                          >
+                            <option value="" selected={!selected()}>
+                              {t("app.settings.chooseConnection")}
                             </option>
-                          )}
-                        </For>
-                      </Select>
-                    </FormField>
+                            <For each={choices()}>
+                              {(connection) => (
+                                <option value={connection.id} selected={connection.id === row().connectionId}>
+                                  {connection.displayName || connection.id}
+                                </option>
+                              )}
+                            </For>
+                          </Select>
+                        </FormField>
+                      </Show>
                     </Show>
                     <Show when={props.canCreateConnection !== false}>
                     <div class="ap-row-actions">
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant={!choices().length && connecting() !== index ? "primary" : "secondary"}
                         size="sm"
                         icon={connecting() === index ? <X size={16} /> : <PlugZap size={16} />}
                         aria-expanded={connecting() === index}

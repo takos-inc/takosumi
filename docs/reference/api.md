@@ -415,14 +415,20 @@ not a public API and known retired paths fail closed with 404. OIDC/OAuth,
 well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
-The authoritative session-route inventory is
-`accounts/service/src/control-route-inventory.ts`; it currently contains 127
+The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 137
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
 ### App ownership and personal resources
 
-`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. `projection=home` selects the Home launcher response `{ projection: "home", apps, nextCursor?, appliedQuery? }`; it keeps the same safe launcher fields and authorization checks, reads dependency facts that affect lifecycle health, and omits uninstall-admission reads. Connection inventory is read only for apps with bindings. Unknown projections return `400`; an absent projection keeps the legacy response. An action is a navigation hint; the destination rechecks authority before acting. Using an app does not grant management access.
+`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. `projection=home` selects the Home launcher response `{ projection: "home", apps, nextCursor?, appliedQuery? }`; it keeps the same safe launcher fields and authorization checks, reads dependency facts that affect lifecycle health, and skips uninstall-admission reads for applied apps. A draft without a saved state is checked against its mutation history before discard. Connection inventory is read only for apps with bindings. Unknown projections return `400`; an absent projection keeps the legacy response. An action is a navigation hint; the destination rechecks authority before acting. Using an app does not grant management access.
+
+On the Home projection, an owner may receive `removalIssue: "incomplete"`
+when a previously applied app needs a connection to finish an interrupted
+uninstall. This hint distinguishes unfinished removal from a normal connection
+repair. It never authorizes deletion or reconnection. Opening this entry lets
+the owner review what happened and, where available, remove it from Takosumi
+without deleting cloud resources. Older summaries can omit the hint.
 
 For `projection=home&q=...`, the server can examine up to three candidate pages in one request. Each candidate is checked against current access before matching. A response with `nextCursor` can have more matches on later pages, even when it contains no apps. The cursor is scoped to the same account, query and projection.
 
@@ -446,7 +452,7 @@ Home shows launch and lifecycle state. Update availability is checked on the app
 | GET | `/api/v1/connections?workspaceId=…`, `/api/v1/provider-connections?workspaceId=…` | Legacy lists: only the caller's own connections that record that Workspace (plus bindable operator connections for provider-connections); Workspace members never see other people's connections |
 | POST, GET | `/api/v1/connections/{connectionId}/test`, `/revoke`, `/usage` | The connection's owner only. A Workspace-scoped connection is its owner's; being the Workspace's owner or admin grants nothing (a legacy row without a recorded owner belongs to the owner of the Workspace it records). Everyone else gets a non-disclosing `404 connection_not_found` |
 | POST | `authConnectionId` on `/api/v1/sources` and `PATCH /api/v1/sources/{sourceId}` | A Source no app owns takes only the caller's own connection; an app's Source only its owner's (enforced by the Source service). Workspace membership never lends someone else's credential |
-| POST | `/api/v1/source-ref-resolutions` | Account credential with write scope; `{ url }`; starts a runner to resolve a public Git source's stable SemVer tag |
+| POST | `/api/v1/source-ref-resolutions` | Account credential with write scope. Accepts `{ url, currentCommit?, metadataOnly? }` for a public HTTPS Git source. Ordinary resolution may start a Runner. `metadataOnly: true` requires an immutable `currentCommit` and a resolver that never starts a Runner; unsupported servers reject it. |
 | POST | `/api/v1/install-plans` | Account credential, or a designated delegate app's token acting for its user; an install attempt (`mode: "attempt"`) or the plain install-plan body of the Workspace route (no `mode`, stops at review), never a workspace field; caller (the user, for a delegate) owns app. A malformed plain body is refused before any internal namespace is created |
 | GET | `/api/v1/usage` | Account credential; caller's payer usage only. An independent meter event is attributed only when its usage span (event time ±2 hours, never before the app's creation or after it was recorded) lies inside one ownership interval delimited by accepted transfers; otherwise, or with incomplete transfer history, it stays unattributed |
 
@@ -515,6 +521,7 @@ These routes replace the Workspace-addressed reads. They never read Workspace me
 | Method | Path | Permission and result |
 | --- | --- | --- |
 | GET | `/api/v1/install-plans?open=1` | Account credential (session, or a PAT without `workspaceId`/`appIds`). The caller's own open install attempts and unfinished non-attempt installs in every internal namespace, newest first, at most 20, as `{ installPlans: [...] }` (same shape as the Workspace route). Attempts are their creator's work: an app member does not see the owner's attempts. `open=1` (or `true`) is required |
+| GET | `/api/v1/install-plans?open=1&includeFailed=1[&cursor=…]` | Explicit account recovery read. Includes the caller's failed pre-Capsule installs alongside open attempts. Returns at most 20 per page as `{ installPlans, includeFailed: true, nextCursor? }`; echo the opaque `nextCursor` to continue. The list is read-only; a failed row's `userAction` tells the caller to restart after checking the current plan. Invalid cursors are rejected. |
 | GET | `/api/v1/activity?cursor&limit` | Activity of the apps the caller owns or is a member of, newest first (`limit` 1–100, default 50), as `{ events, nextCursor? }` |
 | GET | `/api/v1/capsules/{capsuleId}/activity?cursor&limit` | `view` on the app. That app's Activity in the same shape |
 | GET | `/api/v1/capsules/{capsuleId}/backups?cursor&limit` | `view`. Backups taken of this app (`capsuleId` recorded on the backup), newest first. Workspace-wide backups name no app and are not listed |
@@ -639,10 +646,12 @@ data and settings.
 | GET | `/api/v1/workspaces/{workspaceId}/capsules` | List Workspace Capsules |
 | GET | `/api/v1/capsules/{capsuleId}` | Read a Capsule |
 | GET | `/api/v1/capsules/{capsuleId}/install-config-re-adoption-context?revisionPlanId={id}` | Read re-adoption inputs bound to an existing target revision |
+| GET | `/api/v1/capsules/{capsuleId}/install-config-re-adoption-context?target=current` | Read the active owner's protected input descriptors for the applied revision |
 | POST | `/api/v1/capsules/{capsuleId}/install-config-re-adoptions` | Re-adopt a Capsule to the latest InstallConfig in its repository, conditional on its current binding |
 | PATCH | `/api/v1/capsules/{capsuleId}` | Update a Capsule |
 | DELETE | `/api/v1/capsules/{capsuleId}` | Schedule deletion of an applied Capsule after a grace period; `?immediate=true` creates a destroy Plan only, which still needs review and Apply |
 | POST | `/api/v1/capsules/{capsuleId}/uninstall` | Schedule a two-stage uninstall: keep resources and data through the grace period, then export and destroy |
+| POST | `/api/v1/capsules/{capsuleId}/uninstall-review` | Read the current owner-only deletion and execution-cost review without changing the app |
 | POST | `/api/v1/capsules/{capsuleId}/cancel-uninstall` | Cancel a scheduled uninstall during its grace period |
 | POST | `/api/v1/capsules/{capsuleId}/cancel-uninstall-reservation` | Cancel the specified uninstall reservation |
 | GET | `/api/v1/capsules/{capsuleId}/app` | Read the server-computed installed-app view: state, primary action, problems, screens, version and uninstall terms |
@@ -656,6 +665,7 @@ data and settings.
 | GET | `/api/v1/capsule-configs` | List Capsule creation configs visible to the caller (`capsuleId=` returns the app's own; see App reads without a Workspace) |
 | GET | `/api/v1/capsule-configs/{capsuleConfigId}` | Read a Capsule creation config |
 | POST | `/api/v1/capsules/{capsuleId}/plan` | Create a Capsule plan Run |
+| POST | `/api/v1/capsules/{capsuleId}/plan-review` | Read the exact Plan execution offer for an applied app on a registered customer destination without creating a Run |
 | POST | `/api/v1/capsules/{capsuleId}/configuration-plans` | Adopt a new desired configuration and provider binding in one step, and return an OpenTofu Plan for review only |
 | POST | `/api/v1/capsules/{capsuleId}/destroy-plan` | Create a Capsule destroy plan Run |
 | POST | `/api/v1/capsules/{capsuleId}/drift-check` | Create a Capsule drift check Run |
@@ -667,6 +677,23 @@ To retry an initial install, include `requireInitialState: true` in the body of
 generation 0 and no current StateVersion before preparation and when saving
 the Plan. If the condition no longer holds, it returns `409` without creating
 a Plan Run.
+
+For an applied app using a currently registered customer-owned execution
+destination, `POST /api/v1/capsules/{capsuleId}/plan-review` accepts exactly the
+empty JSON object `{}` used by the ordinary Plan request. It requires the
+current owner's account session and returns a no-store execution offer without
+starting a Run. The matching review ID can be sent on one `POST /plan` with the
+same body. A changed owner, destination, registration, connection or app state
+invalidates the review; the ordinary Plan still performs its own authorization.
+
+Before offering a paid retry, the web client requests a quote with
+`POST /api/v1/capsules/{capsuleId}/retry-initial-plan-review`. It uses the same
+`compatibilityReportId` and `Idempotency-Key` as the intended retry. This read
+cannot start or resume a Run. It returns the execution offer, a null offer for
+a free destination, or the previously accepted Plan ID. The owner can approve the
+displayed price and destination by sending the matching
+`X-Takosumi-Execution-Approval` header with the retry. Changed terms require a
+new review.
 
 To recover an initial install retry whose response was lost, send the reviewed
 `compatibilityReportId` and an `Idempotency-Key` to the Accounts route
@@ -688,6 +715,24 @@ Never submit `unavailable` as an empty value or unset, or confirm a context with
 `blockedReason`. The POST's `reviewedUserVariables` is a complete replacement:
 include optional values explicitly to keep them. A changed target or current
 authority returns 409 and requires rereading.
+
+When updating an existing app, `revision_protected_input_required` ends
+preparation before the OpenTofu Plan. Read the context using that
+`revisionPlanId`. To replace values on the running version, request
+`target=current` as the current app owner. This follows the applied Plan even
+after an update that reused an older configuration. The server returns
+`moduleSecretInputs` as labels and field names only. When
+`moduleSecretInputRequired` is true the owner must supply the full set.
+
+Send the same locator in the re-adoption POST body, either `revisionPlanId`
+or `target` set to `current`. A fresh idempotency key identifies each
+change. Use `moduleSecretValues` for the complete replacement set and keep
+those values out of `reviewedUserVariables`. A retry of the same submission
+must repeat the original values. A conflicting retry returns 409. The
+server resolves the matching compatibility report from the approved
+revision or the applied Plan and preserves the app's execution destination.
+The response never returns the stored values. Review a new Plan for the
+saved snapshot before applying changes.
 
 Normally a Capsule can rebind only when `runtimeSafety` is `safe` or no decisive
 Run exists. A narrow recovery exception applies when provider Apply succeeded and
@@ -740,10 +785,40 @@ a window of Workspace-wide Runs.
 - `primaryAction`: `open` / `view_resources` / `review` / `retry` /
   `retry_screen` / `fix_connection` / `fix_interface_link` / `continue_install` /
   `cancel_uninstall` / `uninstall_now` / `reinstall` / `none` (`review_interface_link` is a problem card's own action and never the `primaryAction`)
-- `problems[].code`, in priority order: `connection_unavailable` /
-  `interface_link_unavailable` / `uninstall_failed` / `uninstall_blocked` / `policy_blocked` / `run_failed` /
-  `capsule_error` / `install_incomplete` / `screen_unavailable` /
-  `interface_link_degraded` / `interface_link_unset` / `interface_link_approval_pending` / `uninstall_scheduled` (`interface_link_degraded`, `interface_link_unset` and `uninstall_scheduled` are warnings; `interface_link_approval_pending` is `info` on the provider app for a link request the caller may approve, points at `review_interface_link`, and never decides the `primaryAction`)
+- `problems[].code` follows the priority in `CAPSULE_APP_PROBLEM_CODES`.
+  The codes are `connection_unavailable`, `uninstall_failed`, `uninstall_blocked`,
+  `policy_blocked`, `run_failed`, `capsule_error`, `install_incomplete`,
+  `interface_link_unavailable`, `screen_unavailable`, `interface_link_degraded`,
+  `interface_link_unset`, `drift_detected`, `interface_link_approval_pending`,
+  `uninstall_scheduled` and `oidc_issuer_mismatch`.
+
+The first error takes precedence over warnings such as `interface_link_degraded`,
+`interface_link_unset` and `uninstall_scheduled`. A provider app shows an
+incoming `interface_link_approval_pending` request as `info`. It has its own
+`review_interface_link` action and never decides the primary action.
+
+On deployments with an explicitly configured app sign-in issuer, a confirmed
+`oidc_issuer_mismatch` means that a live, applied app's managed login
+registration still points to a different issuer. When this is the primary
+error, the view reports `needs_attention` with primary action `none`.
+The authorized Home summary includes `signInIssue: "issuer_changed"` in
+that case. The tile leads to the explanation while the app page retains
+the already authorized screens. A failed registration read adds `identity`
+to `incomplete` and does not establish a mismatch. Neither response adds a
+client ID, issuer URL, account identity or credential. Viewing this notice
+does not edit the registration, change owners or start a Run.
+
+For an owner, `uninstall.undispatchedDestroyRunId` identifies a failed
+destroy attempt that the server verified stopped before provider dispatch.
+This is only a hint for disconnecting the app from Takosumi. Earlier changes
+may have reached the provider. It never permits another cloud operation.
+The dashboard sends the ID as `expectedUndispatchedDestroyRunId` alongside
+the reviewed state version, generation, configuration and update time to
+`POST /api/v1/capsules/{id}/force-remove`. The service checks ownership,
+the exact latest attempt, the original approved plan and the absence of
+an active apply again. Keep the app if any check fails. Successful removal
+retires access and links, preserves the stored state and run history and
+does not confirm that cloud resources or charges ended.
 
 The view also lists every launchable screen (`screens`), the adopted version and
 the newest snapshot of the same ref (`version.current`, `version.latest`,
@@ -895,15 +970,37 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | --- | --- | --- |
 | POST | `/api/v1/workspaces/{workspaceId}/install-plans` | Create or replay an idempotent Git install plan or install attempt |
 | GET | `/api/v1/workspaces/{workspaceId}/install-plans` | List the caller's unfinished installs (`open=1`) |
+| GET | `/api/v1/install-plans/runner-preference` | Read the signed-in account's execution settings and current offers |
 | PUT | `/api/v1/install-plans/runner-preference` | Save the signed-in account's Runner choice |
+| GET | `/api/v1/workspaces/{workspaceId}/install-plans/runner-preference` | Read execution settings and offers for this Workspace |
 | PUT | `/api/v1/workspaces/{workspaceId}/install-plans/runner-preference` | Save the signed-in user's Runner choice in this Workspace |
+| GET | `/api/v1/runner-registrations?workspaceId=…` | List the caller's registrations and host-approved options for verified existing connections |
+| POST | `/api/v1/runner-registrations` | Register one approved execution destination without starting a Run |
+| DELETE | `/api/v1/runner-registrations/{registrationId}` | Remove a registration with its current revision |
 | GET | `/api/v1/install-plans/{installPlanId}` | Read an install plan without advancing it |
 | PATCH | `/api/v1/install-plans/{installPlanId}` | Answer an install attempt that is waiting for input (generation CAS) |
 | DELETE | `/api/v1/install-plans/{installPlanId}` | Discard an install attempt, or an install plan before it recorded its app |
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
 
+To display the execution destination and cost, use GET on the matching
+`runner-preference` path. This read returns the same settings fields as an
+open listing with profiles and an empty `installPlans` array. It does not
+load installation history, quote past attempts or authorize execution.
+The client checks the current selection and terms again when the user acts.
+
+On the installation page, append `?selection=current` to read only the
+saved destination in that scope and its current terms. A custom image also
+requires the associated standard image to pass the same checks. An absent
+or unavailable choice never selects a substitute. The server accepts no
+profile ID in this selector. Settings use the full list without the query.
+Both reads recheck access after pricing and return `Cache-Control: no-store`.
+
 For an account credential, add `&runnerProfiles=1` to the open install
-plan listing to request `runnerProfileIds`. For a signed-in account session,
+plan listing to request `runnerProfileIds`. This settings view includes attempts
+from the caller's personal namespaces. Use the Workspace route for its own
+execution settings and price reviews. The ordinary account listing returns
+the creator's unfinished attempts across namespaces without requesting a quote.
+For a signed-in account session,
 `defaultRunnerAvailable: false` means that new installs cannot use the default.
 Keep the default disabled and let the user select an available profile or retry
 discovery. Omission makes no assertion. The server rechecks availability on
@@ -926,6 +1023,29 @@ the same account session identity. The legacy Workspace route keeps a
 separate choice per account and Workspace. The installation screen links to
 settings when a profile is unavailable. No credential or spending approval
 is stored in the preference.
+
+An account preference can select a registered destination confined to the
+new app's own personal Workspace. It does not broaden the registration to
+other Workspaces. The server resolves that namespace, checks ownership and
+the current registration, and returns `customerExecutionRegistration` for
+the selected customer-funded profile. This preview contains the profile,
+preference revision, registration and connection IDs and revisions. It
+grants no permission to run. A null value blocks execution until repaired.
+Older servers omit the field and require the original scoped registration read.
+The client rechecks the preview when the user acts and never supplies a
+Workspace ID to the account install endpoint. The server verifies both the
+saved preference and the original scoped grant before execution.
+
+Runner registration uses an existing Provider Connection only when the operator
+has published a compatible launch option with a pinned OCI image. A Provider
+entry by itself does not imply it can start containers. POST supplies the exact
+`connectionId`, `hostOptionId`, current `expectedConnectionRevision`, optional
+`workspaceId`, and `acceptedCustomerComputeCost: true`. It cannot submit a URL,
+image or executor ID. The server rechecks ownership, current Workspace access,
+Connection verification and the host option before recording an execution
+profile. Registration does not select it for an app, start a Run, or approve
+that Run's expenditure. If no trusted registration port is installed, the
+route returns 503 rather than inventing an available Runner.
 
 A signed-in session requesting `open=1&runnerProfiles=1` receives
 `runnerPreference: {revision, runnerProfileId}` on D1 v80 or PostgreSQL v126.
@@ -958,12 +1078,109 @@ attempt. The Run owner checks the selected profile
 and provider policy at execution. Selecting a profile does not provide a
 Runner URL, access to credentials or approval to spend.
 
+An operator-backed first install can opt in to one combined execution price
+confirmation. A ready `runnerExecutionReviews[runnerProfileId]` may offer
+`totalInstallMaximumMicros: 200000`. Only after showing that preparation is
+capped at $0.10 and Plan plus Apply at another $0.10 (total at most $0.20,
+excluding app hosting) may the client send the same value inside the existing
+POST `executionReview` acknowledgment. The server verifies the two current
+Host offers and stores their different stage price identities privately. The
+POST response and subsequent exact Plan GET include
+`totalInstallMaximumMicros: 200000` only for an accepted combined consent.
+At the input sheet, `planExecutionPreapproved: true` means the present Plan
+offer still matches that consent; the creator's explicit `PATCH` with
+`continue: true` may then omit `planExecutionReview`. This starts only the
+reviewable Plan. A missing marker with a ready `planExecutionReview` means
+the current price needs a fresh explicit second-stage acknowledgment. A
+changed quote without one returns 409 `paid_install_budget_changed` before
+Capsule or Plan creation. Payment, connection and permission failures remain
+blocked with their existing status codes. Older POSTs without the opt-in
+retain the second review requirement. Keyed replay returns the original
+consent and Plan; it cannot upgrade an older attempt. Apply and Destroy retain
+their own explicit Run controls. The initial quote is a spending cap, not a
+reservation guaranteeing funds at the later stage.
+
+For a newly accepted combined consent, `executionReview.createWhenReady: true`
+may request one bounded first creation for an operator-reviewed, fixed Git
+commit and module. The Host must return a private create scope at the initial
+POST; without it the request returns 409 `automatic_create_unavailable` and
+starts no attempt. After Source sync, the ordinary input GET returns
+`canCreateInBackground: true` only for the current owner session when the
+snapshot commit, module, selected deployment Connection, allowed resource
+types/count, and saved price still match. An explicitly chosen Connection is
+eligible when it is the same approved Connection; a different or multiple
+destination is not. No required or sensitive inputs, supplied variable values,
+or Interface overrides may enter this continuation. By default the creator
+sends the ordinary input-confirming `PATCH {continue:true,installWhenReady:true}`.
+The server alone attaches the exact source snapshot and private create scope
+to that Plan Run. The Run owner rechecks the actual Plan before Apply; absence
+of that proof keeps the ordinary review path. A read or a previous approval
+cannot add a combined budget to an older attempt.
+
+A prepared install with no combined budget can qualify for the same checks
+on its remaining work. The input sheet returns `preparedCreateReviewId`,
+`canInstallInBackground: true` and a ready `planExecutionReview`. No payment
+is authorized by reading the sheet. Show the destination, the remaining
+Plan and Apply price (up to $0.10 together), separate hosting charges and
+the conditions for continuing in the background. After the creator clicks
+Install, recheck the same generation, offer, selected connections and price.
+Send `expectedGeneration`, `continue: true`, `installWhenReady: true`,
+`preparedCreateReviewId` and the explicit `planExecutionReview` in one PATCH.
+Include `allowInstallerMcp: true` only for the disclosed offer below.
+The Host verifies the release and connection again. It does not repeat
+preparation. A changed offer or a stale click grants no permission to
+continue. With additional input, use ordinary Plan review. An interrupted
+command is recovered by reading the same attempt, never by automatic replay.
+
+A reviewed release may request access for the installer to invoke this app
+through MCP. Show this next to Install before accepting a click. For the
+initial combined POST, the trusted release configuration must mark the exact
+source with `installerMcp: true`. Send `executionReview.allowInstallerMcp: true`
+with `createWhenReady`. For a prepared offer, recheck `preparedInstallerMcp: true`
+and the same `preparedCreateReviewId` before sending the top-level PATCH flag.
+A missing or unexpected acknowledgement on a reviewed creation request fails
+closed. The server checks the compiled endpoint, owner and permission against
+the reviewed release. A listing, link, status read or older receipt grants no
+access. External OAuth clients still require separate authorization.
+
+For a fixed release with conditional resources, a Host can separately review
+the exact count of declared blocks by type. Compatibility must match this
+inventory, even for disabled options. The Run receives only the narrower
+creation allowlist and maximum. An actual Plan that includes an unapproved
+resource, a change or a deletion cannot apply in the background.
+
+For an eligible new Store install the same explicit action can also set
+`executionReview.completeInBackground: true`. This requires `createWhenReady`
+and its combined price consent. Only a new, authenticated insert can schedule
+preparation. A replay with the same key, an older approval, a link or a status
+read can never schedule it. A server with this capability can finish the
+zero-input handoff under the original owner's active grant without a second
+browser command. The service rechecks the grant, membership, management
+epoch, execution destination, current pricing, release and deployment
+connection. The work stops for additional input, uncertain results or changed
+authority. A successful manual intervention ends the original continuation.
+
+While `backgroundPreparation` is `"active"` or `"unknown"`, observe this
+attempt via GET only. `"active"` means the service accepted preparation and
+the tab can close. `"unknown"` means the owner could not confirm the handoff
+or its status. Neither status permits the client to resubmit, confirm inputs
+or reconcile. After the service hands off the Plan, `backgroundInstall`
+describes its progress. Otherwise use the returned user action and let the
+person decide how to continue. A stopped preparation cannot authorize a new
+attempt. No grants, credentials or private approval details are returned.
+The hosted preparation window is twelve minutes from the initial insert,
+including the handoff. The two execution limits stay unchanged. If the owner
+cannot report its result, wait through the final 30-second coordinator lease
+before allowing manual recovery. An interrupted command cannot be retried by
+the alarm. Its recovery wake-up only clears the outstanding authorization.
+
 An install plan created with `mode: "attempt"` is owned end to end by the
 coordinator. It syncs the Source, scans modules, analyzes compatibility and
 matches Provider Connections itself, and pauses in the non-terminal
 `awaiting_input` phase whenever it needs the user (several module candidates,
-missing connections, required settings, a name collision) and once before it
-creates the Capsule. `userAction` names the single next step (`wait`,
+missing connections, required settings, a name collision). A reviewed
+first creation can continue through an unchanged zero-input step under
+the original click. All other attempts pause before creating the Capsule. `userAction` names the single next step (`wait`,
 `choose_module`, `provide_inputs`, `review_run`, `retry` or `none`); a
 requirement with exactly one eligible connection is selected automatically.
 Only the member who started the attempt may `PATCH` or `DELETE` it. The new
@@ -1027,7 +1244,8 @@ expire, and a drain settles only plans that were never claimed, so this
 For a new app, a direct input sheet may include `canInstallInBackground: true`.
 Only the creator's current, unrestricted browser session can opt in. Include
 `installWhenReady: true` with the explicit `continue: true` confirmation and
-`expectedGeneration`. The request authorizes this initial Plan only. Omit the
+`expectedGeneration`. Without a valid initial creation offer from the
+combined or prepared flow, a Plan cannot automatically add resources. Omit the
 flag for a preview. A read, retry, saved link or edited field cannot opt in.
 Clients should treat the outcome of an interrupted request as unknown and
 read the same attempt before deciding what to do.
@@ -1045,10 +1263,56 @@ progress.
 | `complete` | The original Apply and its committed StateVersion match. Read the app for authorized launch options. |
 | `failed` | Inspect this Plan or the identified Apply and offer recovery. |
 
-Only a verified, zero-cost initial Plan with no external resource changes,
-additional grants or commands and no required approval can continue unattended.
+By default only a verified, zero-cost initial Plan with no external resource
+changes, additional grants or commands and no required approval can continue
+unattended. A separate, explicitly opted-in first creation may add only the
+reviewed resource types and count for the pinned deployment connection and
+snapshot described above. Existing resources cannot be changed, moved, imported
+or deleted under that permission. An unverified change always requires review.
+For a stable Store entry, the dashboard checks the currently resolved version
+tag and commit against the operator review before starting the paid attempt.
+A changed tag or commit stops this click before preparation. The user can then
+review the latest release through the ordinary install flow. A Store response
+cannot confer creation authority or choose an executable revision.
 Use `GET /api/v1/install-plans/{installPlanId}?summary=0` for status only.
 This skips settings and connection enrichment. No status read advances a Run.
+
+#### Return from execution settings before installing
+
+Once the source has been inspected, a first install waiting for input can
+keep its approved source snapshot when the installer selects the same
+customer-funded execution destination again. Returning from settings only
+refreshes the available choice. The Install action sends a fresh
+`customerExecutionConsent` for the current preference revision with
+`continue: true` and the displayed generation on the same plan.
+
+The original preparation receipt is immutable. The installer, Workspace,
+registration, connection, revisions and selected profile must still match.
+A lost reply cannot replace the recorded decision. A later selection change
+blocks new work on that decision. The rule does not extend paid approvals,
+delegate access or the life of an expired attempt.
+
+#### Recheck a saved source after an interrupted inspection
+
+A signed-in installer may see `installPlan.canRetryInspection` on a failed
+first install. The source was fetched successfully, the compatibility check
+failed, and no app was created. To retry on the same registered customer
+destination, send a single PATCH to the same plan with exactly
+`expectedGeneration`, `retryInspection: true` and the current
+`customerExecutionConsent`. This action uses the customer's cloud. Do not
+send variables, `continue`, a different module, or a creation approval.
+
+The server checks the original Workspace admission, installer, source,
+snapshot, module, base configuration, failed Run and report, registration
+and connection. If the installer selected the same destination again,
+the consent must cover the current preference revision. The old generation
+cannot start more work. Read the same plan after a conflict or lost response.
+
+The accepted attempt returns to `compiling_install`. Reconcile the same ID
+until it reaches its next user action. The previous report is retained and a
+new inspection has its own Run ID. No Git fetch, app creation, Plan or Apply
+is authorized by this request. This option is unavailable for revisions,
+an expired attempt, and execution billed by the operator.
 
 Once an attempt has created its Capsule and reached `planning` or `reviewable`,
 GET and the open-attempt list normally include `reviewSummary`. Direct reads
@@ -1162,6 +1426,7 @@ management is temporary and stays retryable with
 | GET | `/api/v1/state-versions/{stateVersionId}` | Read a StateVersion projection |
 | POST | `/api/v1/state-versions/{stateVersionId}/rollback-plan` | Create a StateVersion rollback plan |
 | POST | `/api/v1/state-versions/{stateVersionId}/rollback-plan-if-current` | Create a recovery plan only while the selected state is current |
+| POST | `/api/v1/state-versions/{stateVersionId}/rollback-plan-if-current-review` | Review the current partial state from one failed first Apply without creating a Plan |
 
 A rollback Plan takes the saved Snapshot and module path from the selected
 StateVersion. When repository settings have changed, it uses the verified
@@ -1176,6 +1441,15 @@ the request returns 409 without creating a Plan. Replaying the same
 already-started request with its `Idempotency-Key` returns its original Plan.
 A control service without this recovery condition returns 501. Use
 `rollback-plan` to select a StateVersion from history.
+The session-only `rollback-plan-if-current-review` route accepts no body and
+requires `Idempotency-Key: install-retry:<failed Apply Run id>`. It checks the
+current partial StateVersion and that Apply's persisted failure evidence before
+returning `{executionReview}` or `{existingPlanRunId}` with `Cache-Control:
+no-store`. An unmetered destination returns `{executionReview:null}`. A paid
+review is confirmed on `rollback-plan-if-current` with the same key and
+`X-Takosumi-Execution-Approval: confirm:<reviewId>`; planning still never
+applies the result. State recovered by a separate recovery Run keeps its
+existing manual route.
 
 A plan Run that policy blocked or that requires approval carries
 `policyReasons`: `{ code, layer, provider?, resourceType? }` items whose `code`
@@ -1241,6 +1515,30 @@ other values return `400`. `POST .../uninstall` and `POST .../destroy-plan` rema
 available.
 
 For an applied app, you can retry an interrupted request using the same `Idempotency-Key` (1–256 bytes). A retry by the same caller for the same app reuses the saved Plan. Use a new key for a new uninstall attempt.
+
+The Web client can combine the danger and execution-cost confirmation into
+one dialog by first calling `POST /api/v1/capsules/{capsuleId}/uninstall-review`
+with no query and `{action:"uninstall"|"remove-now",expectedStateVersionId,
+expectedStateGeneration,graceDays?}`. The expected state must be applied and
+current. For a scheduled deletion, include the current Host `graceDays`; for
+immediate deletion, omit it and send the same `Idempotency-Key` on the review
+and deletion requests. This preview is owner-session-only and read-only. It
+returns `{executionReview:null}` for verified unmetered execution, a current
+opaque `executionReview` for paid execution, or `{existingPlanRunId}` when the
+exact immediate keyed Plan already exists. It does not resume that Plan.
+Present the deletion effect and the returned execution destination/cost in
+the same danger dialog. Only after the person confirms, send the matching
+`DELETE /api/v1/capsules/{capsuleId}` or
+`DELETE /api/v1/capsules/{capsuleId}?immediate=true` once, with
+`X-Takosumi-Execution-Approval: confirm:<reviewId>` when a paid review was
+returned. The server recomputes current ownership, state, grace, runner,
+funding and price. A changed or unreadable review stops without deletion;
+read again and ask anew. A preview response is never permission to send an
+unreviewed paid mutation. Scheduling authorizes later automatic delete-only
+teardown after grace; the Web immediate-removal flow proceeds through its
+policy-passed destroy Plan and Apply. Both can permanently delete provider
+resources. Older servers without this preview keep their existing guarded
+execution-review flow and may need a second dialog.
 
 This changes the DELETE response contract. At release cutover, the old implicit
 immediate-Plan meaning of DELETE ends; there is no implicit legacy fallback. The

@@ -53,7 +53,7 @@ import type { ActivityEvent } from "takosumi-contract/activity";
 import type { Page, PageParams } from "takosumi-contract/pagination";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import { clampRunListLimit, type WorkspaceManagementAuthority } from "../../../../core/domains/deploy-control/store.ts";
-import { policyContainsForbiddenLocalExec } from "../../../../core/domains/deploy-control/provider_policy.ts";
+import { policyContainsForbiddenLocalExec, validCustomerComputeCommands } from "../../../../core/domains/deploy-control/provider_policy.ts";
 import type {
   ProviderResolution,
   PublicProviderResolution,
@@ -134,7 +134,7 @@ import {
   isRetiredWorkspaceBulkOperation,
   runGroupRetiredResponse,
 } from "./run-group-retirement.ts";
-import { handleWorkspaceInstallPlans, saveInstallRunnerPreference } from "./install-plans.ts";
+import { handleInstallRunnerPreference, handleWorkspaceInstallPlans } from "./install-plans.ts";
 import { handleWorkspaceInstalledApps } from "./installed-apps.ts";
 import { readWorkspaceCurrentStateVersions } from "./workspace-current-state-versions.ts";
 import {
@@ -303,7 +303,7 @@ export async function handleWorkspaces(
       return await handleWorkspaceProjects(ctx, workspaceId, method);
     }
     if (leaf === "install-plans" && segments.length === 4 && segments[3] === "runner-preference") {
-      return saveInstallRunnerPreference(ctx, method, workspaceId);
+      return handleInstallRunnerPreference(ctx, method, workspaceId);
     }
     if (leaf === "install-plans" && segments.length === 3) {
       return await handleWorkspaceInstallPlans(ctx, workspaceId, method);
@@ -328,7 +328,10 @@ export async function handleWorkspaces(
       if (method !== "POST") return methodNotAllowed("POST");
       const body = await readJsonObject(request);
       const url = body ? stringValue(body.url) : undefined;
-      if (!url || Object.keys(body!).some((key) => key !== "url")) {
+      const currentCommit = body?.currentCommit;
+      if (!url || Object.keys(body!).some((key) => key !== "url" && key !== "currentCommit") ||
+        (currentCommit !== undefined &&
+          (typeof currentCommit !== "string" || !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(currentCommit)))) {
         return errorJson(
           "invalid_request",
           "body must contain only a non-empty url",
@@ -339,6 +342,7 @@ export async function handleWorkspaces(
         await operations.resolveStableSourceTag(url, {
           workspaceId,
           accountId: ctx.session.subject,
+          ...(typeof currentCommit === "string" ? { currentCommit: currentCommit.toLowerCase() } : {}),
         }),
       );
     }
@@ -755,6 +759,10 @@ async function updateWorkspace(
           400,
         );
       }
+    }
+    if (body.policy.customerComputeCommands !== undefined &&
+      !validCustomerComputeCommands(body.policy.customerComputeCommands)) {
+      return errorJson("invalid_argument", "customerComputeCommands must contain only boolean localExec and externalDataSource settings", 400);
     }
     if (
       operations.forbidLocalExec === true &&

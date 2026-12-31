@@ -12,8 +12,10 @@ const TEST_DIAGNOSTICS_DRAIN_MS = 250;
 export const TEST_TIMINGS_PATH = "tests/.bun-test-timings.json";
 // Native runtimes and host fixtures must not inherit leaked globals or handles
 // from earlier files in the long local sweep. Keep inventory and shards intact.
+// Each PGlite database takes seconds to migrate; on a busy host the default five
+// second limit failed those tests and could leave one spinning forever.
 export const PORTABLE_TEST_COMMAND = [
-  "bun", "test", "--isolate", "--only-failures", "./tests",
+  "bun", "test", "--isolate", "--only-failures", "--timeout", "60000", "./tests",
   "--path-ignore-patterns=tests/dashboard/e2e/**",
   "--path-ignore-patterns=tests/native/node-postgres/**",
   "--path-ignore-patterns=tests/runner/compatibility_check_test.ts",

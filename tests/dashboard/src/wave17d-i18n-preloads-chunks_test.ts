@@ -28,6 +28,8 @@ import { jaUsage } from "../../../dashboard/src/i18n/usage/ja.ts";
 import { enUsage } from "../../../dashboard/src/i18n/usage/en.ts";
 import { jaCommercialBilling } from "../../../dashboard/src/i18n/commercial-billing/ja.ts";
 import { enCommercialBilling } from "../../../dashboard/src/i18n/commercial-billing/en.ts";
+import { jaConnectionUsage } from "../../../dashboard/src/i18n/connection-usage/ja.ts";
+import { enConnectionUsage } from "../../../dashboard/src/i18n/connection-usage/en.ts";
 import { jaNotifications } from "../../../dashboard/src/i18n/notifications/ja.ts";
 import { jaConnections } from "../../../dashboard/src/i18n/connections/ja.ts";
 import { jaRunErrors } from "../../../dashboard/src/i18n/run-errors/ja.ts";
@@ -92,6 +94,7 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
       "commercial-billing",
       "notifications",
       "connections",
+      "connection-usage",
       "run-errors",
       "error-copy",
       "runs",
@@ -114,6 +117,7 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     for (const [name, jaSlice, enSlice] of [
       ["usage", jaUsage, enUsage],
       ["commercial-billing", jaCommercialBilling, enCommercialBilling],
+      ["connection-usage", jaConnectionUsage, enConnectionUsage],
       ["run-errors", jaRunErrors, enRunErrors],
       ["error-copy", jaErrorCopy, enErrorCopy],
       ["run-review", jaRunReview, enRunReview],
@@ -137,6 +141,7 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
       jaAccount,
       jaUsage,
       jaCommercialBilling,
+      jaConnectionUsage,
       jaNotifications,
       jaConnections,
       jaRunErrors,

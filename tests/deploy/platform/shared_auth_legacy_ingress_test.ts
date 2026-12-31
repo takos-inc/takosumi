@@ -52,6 +52,66 @@ test("shared product rejects the complete legacy human entry surface on every UR
   }
 });
 
+test("retired app issuer gives only top-level browser navigations safe localized guidance", async () => {
+  const stageOrigin = "https://app-staging.takosumi.com";
+  const direct = {
+    ...env,
+    TAKOSUMI_SHARED_AUTH_ORIGIN: stageOrigin,
+    TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth-staging.takos.jp",
+    TAKOSUMI_ACCOUNTS_ISSUER: "https://auth-staging.takos.jp",
+    TAKOSUMI_SHARED_AUTH_CLIENT_ID: "takosumi-hosted-staging-v1",
+    TAKOSUMI_SHARED_AUTH_CLIENT_SECRET: "fixture-rp-client-secret",
+    TAKOSUMI_SHARED_AUTH_SESSION_SECRET: "fixture-session-secret-at-least-32-bytes-long",
+  } as CloudflareWorkerEnv;
+  const sensitive = "opaque-state-and-client-value";
+  const path = `/oauth/authorize?client_id=${sensitive}&state=${sensitive}&redirect_uri=${encodeURIComponent(`https://example.test/${sensitive}`)}`;
+  const navigation = { accept: "text/html,application/xhtml+xml", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  for (const [language, expected] of [
+    ["ja-JP, en;q=0.7", "このアプリのログイン設定は更新が必要です"],
+    ["en-US, ja;q=0.7", "This app's sign-in configuration needs an update"],
+  ]) {
+    const response = await handleSharedAuthAccountBoundaryRequest(new Request(stageOrigin + path, {
+      headers: { ...navigation, "accept-language": language, cookie: `__Host-takosumi_rp_session=${sensitive}` },
+    }), direct);
+    expect(response?.status).toBe(404);
+    expect(response?.headers.get("cache-control")).toBe("no-store");
+    expect(response?.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(response?.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response?.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response?.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(response?.headers.get("location")).toBeNull();
+    const html = await response!.text();
+    expect(html).toContain(expected);
+    expect(html).toContain(language.startsWith("ja") ? "管理者" : "app owner");
+    expect(html).toContain(language.startsWith("ja") ? "アプリを削除せず" : "keep it installed");
+    expect(html).toContain(language.startsWith("ja") ? "URLは共有せず" : "without sharing its address");
+    const nonce = html.match(/<style nonce="([0-9a-f]{32})">/u)?.[1];
+    expect(nonce).toBeDefined();
+    expect(response?.headers.get("content-security-policy")).toContain(`style-src 'nonce-${nonce}'`);
+    expect(response?.headers.get("content-security-policy")).not.toContain("unsafe-inline");
+    expect(html).not.toContain(sensitive);
+    expect(html).not.toMatch(/<(?:a|script|form)\b/iu);
+    expect(html).not.toContain("auth-staging.takos.jp");
+  }
+
+  for (const request of [
+    new Request("https://alias.example.test" + path, { headers: navigation }),
+    new Request(stageOrigin + path, { headers: { accept: "application/json", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } }),
+    new Request(stageOrigin + path, { headers: { accept: "text/html" } }),
+    new Request(stageOrigin + path, { headers: { ...navigation, "sec-fetch-dest": "empty" } }),
+    new Request(stageOrigin + path, { method: "POST", headers: navigation }),
+    new Request(stageOrigin + path, { headers: { ...navigation, authorization: `Bearer ${sensitive}` } }),
+    new Request(stageOrigin + "/oauth/authorize/extra", { headers: navigation }),
+    new Request(stageOrigin + "/oauth/token", { headers: navigation }),
+  ]) {
+    const response = await handleSharedAuthAccountBoundaryRequest(request, direct);
+    expect(response?.status).toBe(404);
+    expect(response?.headers.get("cache-control")).toBe("no-store");
+    expect(response?.headers.get("content-type")).toContain("application/json");
+    expect(await response?.json()).toEqual({ error: "not found" });
+  }
+});
+
 test("only the official staging authorize request can use the private Hosted app proof", async () => {
   const stageOrigin = "https://app-staging.takosumi.com";
   const proof = {
@@ -125,19 +185,24 @@ test("staging app authorize resolver uses the 40s deadline and retries only expl
       return attempts < 3 ? { kind: "unavailable" } : proof;
     }))!;
     const original = globalThis.setTimeout;
+    const originalNow = Date.now;
+    let now = originalNow();
     const delays: number[] = [];
+    // Advance the same clock used for the absolute deadline. A real
+    // millisecond can otherwise elapse before even the first timer is armed.
+    Date.now = () => now;
     globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
       delays.push(delay ?? 0);
-      return original(handler, delay === 300 || delay === 900 || delay === 1_800 ? 0 : delay, ...args);
+      const backoff = delay === 300 || delay === 900 || delay === 1_800;
+      if (backoff) now += delay;
+      return original(handler, backoff ? 0 : delay, ...args);
     }) as typeof setTimeout;
     try {
       expect(await resolver(req())).toEqual(proof);
       expect(attempts).toBe(3);
-      expect(delays).toContain(40_000);
-      expect(delays).toContain(300);
-      expect(delays).toContain(900);
-      expect(delays).not.toContain(5_000);
+      expect(delays).toEqual([40_000, 300, 39_700, 900, 38_800]);
     } finally {
+      Date.now = originalNow;
       globalThis.setTimeout = original;
     }
   }

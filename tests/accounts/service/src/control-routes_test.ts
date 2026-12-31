@@ -263,6 +263,10 @@ test("source-ref POST needs write scope before starting a runner resolution and 
   const denied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path, method: "POST", headers, body });
   expect(denied.status).toBe(403);
   expect(started).toBe(0);
+  const metadataDenied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path, method: "POST", headers,
+    body: JSON.stringify({ url: "https://example.test/repo.git", currentCommit: "a".repeat(40), metadataOnly: true }) });
+  expect(metadataDenied.status).toBe(403);
+  expect(started).toBe(0);
   const trailing = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path: "/api/v1/source-ref-resolutions/", method: "POST", headers, body });
   expect(trailing.status).toBe(403);
   expect(started).toBe(0);

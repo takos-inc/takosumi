@@ -5,6 +5,7 @@ import {
   awaitsDeployApproval,
   canApproveRun,
   isDeployApprovalCandidate,
+  isFirstInstallReview,
   isReviewRun,
 } from "../../../../dashboard/src/lib/run-approval.ts";
 import { approveRun, cancelRun, type Run } from "../../../../dashboard/src/lib/control-api.ts";
@@ -49,6 +50,23 @@ describe("shared deploy-approval predicate (run list ↔ run view)", () => {
     expect(canApproveRun(planRun({ type: "destroy_plan", status: "waiting_approval" }))).toBe(true);
     expect(canApproveRun(planRun({ type: "restore", status: "waiting_approval" }))).toBe(false);
     expect(canApproveRun(planRun())).toBe(false);
+  });
+
+  test("compact review is reserved for a completely enumerated new installation", () => {
+    const change = { address: "service.main", type: "service", actions: ["create"] };
+    const run = planRun({ baseStateGeneration: 0, planResources: [change], summary: { add: 1, change: 0, destroy: 0 } });
+    expect(isFirstInstallReview(run)).toBe(true);
+    for (const delta of [
+      { requiresApproval: true }, { baseStateGeneration: 1 }, { summary: undefined }, { summary: { add: 1 } },
+      { summary: { add: 1, change: 0, destroy: 1 } }, { planResources: undefined }, { planResources: [] },
+      { planResources: [{ ...change, actions: ["create", "delete"] }] },
+      { planResources: [{ ...change, actions: ["update"] }] },
+      { planResources: [{ ...change, actions: ["unknown"] }] },
+      { planResources: [{ ...change, moved: true as const }] },
+      { planResources: [{ ...change, unverified: true as const }] },
+      { planResources: [{ ...change, importing: true as const }] },
+    ]) expect(isFirstInstallReview({ ...run, ...delta })).toBe(false);
+    expect(isFirstInstallReview({ ...run, type: "destroy_plan" })).toBe(false);
   });
 
   test("a succeeded policy-pass plan with no later apply awaits approval", () => {

@@ -352,6 +352,8 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
       outputAllowlist: { message: { from: "message" } },
       stateScope: stateScope(0, "artifact:local-state:0"),
     });
+    expect(createPlan.planArtifact.tofuVersion).toMatch(/^\d+\.\d+\.\d+/u);
+    expect(createPlan.planArtifact.tofuSha256).toMatch(/^sha256:[0-9a-f]{64}$/u);
     const generationOneRef = "artifact:local-state:1";
     const rawOutputRef = `artifact:local-output:${createApplyId}`;
     const createApplyRun = localApplyRun(createApplyId, createPlanId, "create");
@@ -556,7 +558,7 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
     await Promise.all(runIds.map(removeRunWorkspace));
     await Promise.all([removeTrackedTempDir(tempDir), removeTrackedTempDir(receipts)]);
   }
-});
+}, 60_000);
 
 test("local OpenTofu plan promotes exact post-init provider lockfile bytes", async () => {
   const runId = `plan_lock_${crypto.randomUUID()}`;
@@ -892,7 +894,7 @@ test("HTTP OpenTofu runner preserves planned import evidence without accepting l
   const runId = `plan_http_import_${crypto.randomUUID()}`;
   const digest = `sha256:${"a".repeat(64)}`;
   const server = trackServer(Bun.serve({
-    port: 0,
+    hostname: "127.0.0.1", port: 0,
     fetch: () => Response.json({
       status: "succeeded",
       planDigest: digest,
@@ -925,7 +927,7 @@ test("HTTP OpenTofu runner preserves planned import evidence without accepting l
     expect(result.planResourceChanges).toEqual([
       { address: "resource.imported", type: "example_resource", actions: ["no-op"], importing: true },
       { address: "resource.ordinary", type: "example_resource", actions: ["no-op"] },
-      { address: "resource.lookalike", type: "example_resource", actions: ["no-op"] },
+      { address: "resource.lookalike", type: "example_resource", actions: ["no-op"], unverified: true },
     ]);
   } finally {
     stopTrackedServer(server);

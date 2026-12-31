@@ -4,6 +4,7 @@ import {
   takoformRunnerRequired,
 } from "./takoform_ephemeral_runner.ts";
 import { runnerBillingWorkspaceAllowed } from "./billing_rpc.ts";
+import { confirmedCreateGuestRequest, restoreConfirmedCreateCopy } from "./confirmed-create-retry.ts";
 import { recordRunnerRequest } from "./runner-request-observations.ts";
 import type {
   CloudflareWorkerEnv,
@@ -70,6 +71,7 @@ import {
 } from "../../core/shared/open-tofu-state-metadata.ts";
 import { isOpenTofuBuiltinProviderSource } from "takosumi-contract/provider-env-rules";
 import { redactString } from "takosumi-contract/redaction";
+import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
 import {
   assertRunExecutionEvidence,
   RUN_EXECUTION_EVIDENCE_CONTRACT,
@@ -90,6 +92,7 @@ export { readBoundedResponseBytes, RunnerArtifactSizeLimitError };
 const DEFAULT_PLAN_ARTIFACT_BUCKET = "takos-artifacts";
 const PLAN_ARTIFACT_CONTENT_TYPE = "application/vnd.opentofu.plan";
 const PROVIDER_LOCKFILE_CONTENT_TYPE = "application/vnd.opentofu.lock.hcl";
+const PROVIDER_LOCK_RESTORE_HEADER = "x-takosumi-provider-lock-restore-digest";
 const STATE_ARTIFACT_CONTENT_TYPE = "application/json";
 const EXECUTION_EVIDENCE_CONTENT_TYPE = "application/json";
 const SOURCE_ARCHIVE_CONTENT_TYPE = "application/zstd";
@@ -98,6 +101,122 @@ const DEFAULT_PROVIDER_LOCKFILE_ARTIFACT_MAX_BYTES = 1 * 1024 * 1024;
 // At-rest content type for AES-GCM ciphertext blobs (state/plan .enc objects).
 const ENCRYPTED_ARTIFACT_CONTENT_TYPE = "application/octet-stream";
 const RUNNER_REQUEST_HEADER_ALLOWLIST = new Set(["content-type"]);
+const PRIVATE_EXECUTION_ORIGIN = "https://execution.internal";
+const PRIVATE_EXECUTION_PATH = /^\/v1\/(?:organizations\/org_ts_[a-f0-9]{32}\/)?tasks\/([a-f0-9]{64})\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\/relay$/u;
+const PRIVATE_EXECUTION_TOKEN = /^[a-f0-9]{64}$/u;
+const REMOTE_GUEST_PATH = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:\/(?:artifacts\/(?:tfplan|tfplan-json|tf-lockfile|tfstate|source-archive)|(?:source-archive|provider-lockfile)\/restore|plan-state-metadata|credentials|private-run-files|progress))?$/u;
+export type RemoteRunnerTarget = {
+  readonly baseUrl: URL;
+  readonly authToken: string;
+  readonly privateBinding: boolean;
+  readonly runIds: ReadonlySet<string>;
+};
+
+export function parseRemoteRunnerTarget(rawUrl: string, rawAuth: string, runIds: readonly string[]): RemoteRunnerTarget {
+  if (rawUrl !== rawUrl.trim() || rawAuth !== rawAuth.trim()) throw Error("Invalid remote runner target");
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash ||
+    !runIds.length || runIds.some(id => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(id))) throw Error("Invalid remote runner target");
+  if (parsed.origin === PRIVATE_EXECUTION_ORIGIN) {
+    if (parsed.href !== rawUrl || rawUrl !== PRIVATE_EXECUTION_ORIGIN + parsed.pathname ||
+      !PRIVATE_EXECUTION_PATH.test(parsed.pathname) || !PRIVATE_EXECUTION_TOKEN.test(rawAuth)) {
+      throw Error("Invalid private execution target");
+    }
+    return { baseUrl: parsed, authToken: rawAuth, privateBinding: true, runIds: new Set(runIds) };
+  }
+  if (parsed.hostname === "localhost" || parsed.hostname.endsWith(".internal") ||
+    !rawAuth || /[\u0000-\u0020\u007f]/u.test(rawAuth))
+    throw Error("Invalid remote runner target");
+  assertHostNotBlocked(parsed.hostname, "Remote Runner host");
+  return { baseUrl: new URL(`${parsed.origin}/`), authToken: rawAuth,
+    privateBinding: false, runIds: new Set(runIds) };
+}
+
+async function remoteDispatchRunIds(request: Request): Promise<string[]> {
+  if (!isRunDispatchRequest(request)) throw Error("Remote target requires one Run dispatch");
+  const runId = new URL(request.url).pathname.slice("/runs/".length);
+  const ids = new Set([runId]);
+  const envelope: unknown = await request.clone().json().catch(() => undefined);
+  if (!isRecord(envelope) || envelope.kind !== "takosumi.opentofu-run@v1" ||
+    envelope.runId !== runId || !isRecord(envelope.request)) throw Error("Remote Run envelope is invalid");
+  const plan = envelope.request.planRun;
+  if (envelope.action === "apply" || envelope.action === "destroy") {
+    const apply = envelope.request.applyRun;
+    if (!isRecord(plan) || typeof plan.id !== "string" || !isRecord(apply) ||
+      apply.id !== runId || apply.planRunId !== plan.id) throw Error("Remote Plan identity is invalid");
+    ids.add(plan.id);
+  } else if (envelope.action === "plan" && isRecord(plan) && plan.id !== runId) {
+    throw Error("Remote Plan identity is invalid");
+  }
+  return [...ids];
+}
+
+function remoteSidecarAllowed(request: Request, target: RemoteRunnerTarget): boolean {
+  const url = new URL(request.url);
+  if (url.search || url.hash || request.headers.has(REMOTE_RUNNER_URL_HEADER) ||
+    request.headers.has(REMOTE_RUNNER_AUTH_HEADER)) return false;
+  const match = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/(progress|credentials|private-run-files)$/u.exec(url.pathname);
+  if (!match || !target.runIds.has(match[1]!)) return false;
+  return match[2] === "progress" ? request.method === "GET" :
+    request.method === "GET" || request.method === "PUT";
+}
+
+function privateGuestMethodAllowed(path: string, method: string, runIds: ReadonlySet<string>): boolean {
+  if (path === "/healthz") return method === "GET";
+  const match = REMOTE_GUEST_PATH.exec(path);
+  if (!match || !runIds.has(match[1]!)) return false;
+  const suffix = path.slice(`/runs/${match[1]!}`.length);
+  if (!suffix) return method === "POST";
+  if (suffix === "/progress") return method === "GET";
+  if (suffix === "/credentials" || suffix === "/private-run-files")
+    return method === "GET" || method === "PUT";
+  if (suffix === "/plan-state-metadata") return method === "POST";
+  if (suffix === "/source-archive/restore" || suffix === "/provider-lockfile/restore") return method === "PUT";
+  if (suffix === "/artifacts/tfplan" || suffix === "/artifacts/tfstate")
+    return method === "GET" || method === "PUT";
+  return method === "GET";
+}
+
+export async function forwardRemoteRunnerRequest(
+  target: RemoteRunnerTarget,
+  request: Request,
+  binding?: CloudflareWorkerEnv["TAKOSUMI_EXECUTION_HOST"],
+  publicFetch: typeof fetch = fetch,
+): Promise<Response> {
+  const source = new URL(request.url);
+  if (target.privateBinding && (source.origin !== "https://opentofu-runner.internal" ||
+    source.search || source.hash ||
+    !privateGuestMethodAllowed(source.pathname, request.method, target.runIds)))
+    throw Error("Private execution guest path is unavailable");
+  const headers = new Headers();
+  for (const key of ["content-type", "x-takosumi-plan-digest", "x-takosumi-runner-budget-ms",
+    "x-takosumi-private-run-files-sequence"]) {
+    const value = request.headers.get(key);
+    if (value !== null) headers.set(key, value);
+  }
+  // The outer request allowlist strips caller-supplied proof. Only the
+  // relay's acknowledged restore can set it on this private command.
+  if (target.privateBinding && request.method === "POST" && /^\/runs\/[^/]+$/u.test(source.pathname)) {
+    const digest = request.headers.get(PROVIDER_LOCK_RESTORE_HEADER);
+    if (digest && /^sha256:[0-9a-f]{64}$/u.test(digest)) headers.set(PROVIDER_LOCK_RESTORE_HEADER, digest);
+  }
+  headers.set("authorization", `Bearer ${target.authToken}`);
+  const url = target.privateBinding
+    ? `${PRIVATE_EXECUTION_ORIGIN}${target.baseUrl.pathname}${source.pathname}`
+    : new URL(`${source.pathname}${source.search}`, target.baseUrl).toString();
+  const outgoing = new Request(url, {
+    method: request.method, headers, redirect: "manual", signal: request.signal,
+    body: request.body, ...(request.body ? { duplex: "half" } : {}),
+  } as RequestInit);
+  if (target.privateBinding && !binding?.fetch) throw Error("Private execution binding is unavailable");
+  const response = target.privateBinding ? await binding!.fetch(outgoing) : await publicFetch(outgoing);
+  if (response.redirected || response.type === "opaqueredirect" ||
+    response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => {});
+    throw Error("Remote Runner redirect refused");
+  }
+  return response;
+}
 const R2_PUT_RETRY_ATTEMPTS = 8;
 const R2_PUT_RETRY_BASE_MS = 500;
 const R2_PUT_RETRY_MAX_MS = 10_000;
@@ -760,6 +879,7 @@ type RunnerRestoreClaimResult =
 
 export interface OpenTofuRunnerRelayOptions {
   readonly requirePlanUpload?: boolean;
+  readonly restoreReviewedLock?: boolean;
   readonly containerRuntimeAvailable?: boolean;
 }
 
@@ -795,7 +915,9 @@ export const createOpenTofuRunnerRelayClass = (
   };
   readonly #restoreAuthorityLock = new AsyncSerialLock();
   readonly #localRunnerProxyUrl: URL | undefined;
-  #remoteRunnerTarget: { readonly baseUrl: URL; readonly authToken: string } | undefined;
+  #remoteRunnerTarget: RemoteRunnerTarget | undefined;
+  #remoteClosing = false;
+  readonly #remoteSidecars = new Set<Promise<Response>>();
   readonly #artifactLimits: RunnerArtifactLimits;
 
   constructor(ctx: ContainerHostContext, env: CloudflareWorkerEnv) {
@@ -813,10 +935,8 @@ export const createOpenTofuRunnerRelayClass = (
       PORT: "8080",
       TAKOSUMI_OPENTOFU_RUNNER: "cloudflare-container",
       TAKOSUMI_RUNNER_START_SERVER: "1",
-      TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR:
-        optionalStringEnv(env.TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR) ??
-        "/tmp/takosumi-provider-cache",
       ...optionalEnvVars({
+        TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR: env.TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR,
         TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL:
           env.TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL,
       }),
@@ -828,19 +948,8 @@ export const createOpenTofuRunnerRelayClass = (
     port?: number,
   ): Promise<Response> {
     if (this.#remoteRunnerTarget) {
-      const source = new URL(request.url);
-      const targetUrl = new URL(
-        `${source.pathname}${source.search}`,
-        this.#remoteRunnerTarget.baseUrl,
-      );
-      const headers = new Headers(request.headers);
-      headers.delete(REMOTE_RUNNER_URL_HEADER);
-      headers.delete(REMOTE_RUNNER_AUTH_HEADER);
-      headers.set("authorization", `Bearer ${this.#remoteRunnerTarget.authToken}`);
-      return await fetch(new Request(targetUrl, request), {
-        headers,
-        redirect: "manual",
-      });
+      return forwardRemoteRunnerRequest(this.#remoteRunnerTarget, request,
+        this.env.TAKOSUMI_EXECUTION_HOST);
     }
     if (takoformRunnerRequired(this.env)) {
       throw new Error("Takoserver remote runner target is required");
@@ -1086,6 +1195,18 @@ export const createOpenTofuRunnerRelayClass = (
   }
 
   async fetch(request: Request): Promise<Response> {
+    const active = this.#remoteRunnerTarget;
+    if (!active) return this.#fetchScoped(request);
+    if (this.#remoteClosing || !remoteSidecarAllowed(request, active)) {
+      return Response.json({ error: "Remote Runner is occupied by another Run" }, { status: 409 });
+    }
+    const pending = this.#fetchScoped(request);
+    this.#remoteSidecars.add(pending);
+    try { return await pending; }
+    finally { this.#remoteSidecars.delete(pending); }
+  }
+
+  async #fetchScoped(request: Request): Promise<Response> {
     const progressMatch = /^\/runs\/([^/]+)\/progress$/.exec(new URL(request.url).pathname);
     if (progressMatch && request.method === "GET") {
       const requestedRunId = decodeURIComponent(progressMatch[1]!);
@@ -1195,24 +1316,21 @@ export const createOpenTofuRunnerRelayClass = (
         return Response.json({ error: "source archive cleanup failed" }, { status: 503 });
       }
     }
-    const rawRemoteUrl = request.headers.get(REMOTE_RUNNER_URL_HEADER)?.trim();
-    const rawRemoteAuth = request.headers.get(REMOTE_RUNNER_AUTH_HEADER)?.trim();
+    const suppliedRemoteUrl = request.headers.get(REMOTE_RUNNER_URL_HEADER);
+    const suppliedRemoteAuth = request.headers.get(REMOTE_RUNNER_AUTH_HEADER);
+    const rawRemoteUrl = suppliedRemoteUrl?.trim();
+    const rawRemoteAuth = suppliedRemoteAuth?.trim();
     const runDispatch = isRunDispatchRequest(request);
-    let nextRemoteTarget: { readonly baseUrl: URL; readonly authToken: string } | undefined;
+    let nextRemoteTarget: RemoteRunnerTarget | undefined;
     if (rawRemoteUrl || rawRemoteAuth) {
       try {
         if (!rawRemoteUrl || !rawRemoteAuth) throw new Error("incomplete");
-        const parsed = new URL(rawRemoteUrl);
-        if (
-          parsed.protocol !== "https:" ||
-          parsed.username ||
-          parsed.password ||
-          parsed.search ||
-          parsed.hash
-        ) {
-          throw new Error("invalid");
+        nextRemoteTarget = parseRemoteRunnerTarget(rawRemoteUrl, rawRemoteAuth,
+          await remoteDispatchRunIds(request));
+        if (nextRemoteTarget.privateBinding &&
+          nextRemoteTarget.baseUrl.pathname.startsWith("/v1/organizations/") !== (this.env.TAKOSUMI_ENVIRONMENT === "production")) {
+          throw Error("Private execution scope mismatch");
         }
-        nextRemoteTarget = { baseUrl: new URL(`${parsed.origin}/`), authToken: rawRemoteAuth };
       } catch {
         return Response.json(
           { error: "Invalid remote runner target" },
@@ -1220,12 +1338,28 @@ export const createOpenTofuRunnerRelayClass = (
         );
       }
     }
+    // Parsing the Run envelope above yields. Another request may have taken
+    // this DO's remote channel while it was suspended; never replace it.
+    if (this.#remoteRunnerTarget && (nextRemoteTarget ||
+      !remoteSidecarAllowed(request, this.#remoteRunnerTarget))) {
+      return Response.json({ error: "Remote Runner is occupied by another Run" }, { status: 409 });
+    }
+    if (nextRemoteTarget?.privateBinding && new URL(request.url).origin !== "https://opentofu-runner.internal") {
+      return Response.json({ error: "Invalid private execution origin" }, { status: 400 });
+    }
+    if (nextRemoteTarget?.privateBinding &&
+      (suppliedRemoteUrl !== rawRemoteUrl || suppliedRemoteAuth !== rawRemoteAuth)) {
+      return Response.json({ error: "Invalid private execution target" }, { status: 400 });
+    }
+    if (nextRemoteTarget?.privateBinding && !this.env.TAKOSUMI_EXECUTION_HOST?.fetch) {
+      return Response.json({ error: "Private execution binding is unavailable" }, { status: 503 });
+    }
     const effectiveRemoteTarget = nextRemoteTarget ?? this.#remoteRunnerTarget;
     if (takoformRunnerRequired(this.env) && !effectiveRemoteTarget) {
       return Response.json(
         {
           error: "Takoserver remote runner target is required",
-          errorCode: "payment_required",
+          errorCode: "runner_host_unavailable",
         },
         { status: 503, headers: { "cache-control": "no-store" } },
       );
@@ -1332,7 +1466,12 @@ export const createOpenTofuRunnerRelayClass = (
         { status: 500 },
       );
     } finally {
+      if (nextRemoteTarget) {
+        this.#remoteClosing = true;
+        await Promise.allSettled([...this.#remoteSidecars]);
+      }
       this.#remoteRunnerTarget = previousRemoteTarget;
+      if (nextRemoteTarget) this.#remoteClosing = false;
       if (this.#activeMutationRelay?.request === request) this.#activeMutationRelay = undefined;
       for (const [digest, owner] of this.#activeMutationPreparations) {
         if (owner === request) this.#activeMutationPreparations.delete(digest);
@@ -1356,7 +1495,7 @@ export const createOpenTofuRunnerRelayClass = (
       if (this.#activeProgressRun?.request === request) {
         this.#activeProgressRun = undefined;
       }
-      if (runDispatch && !mutationIndeterminate) {
+      if (runDispatch && !mutationIndeterminate && !nextRemoteTarget) {
         await this.#shutdownContainerIfSupported();
       }
       this.#lastStartupSeconds = undefined;
@@ -2682,9 +2821,16 @@ export const createOpenTofuRunnerRelayClass = (
       envelope.action,
       envelope.request,
     );
-    const credentialRunnerRunId = privateFileRefreshClaim && isRunnerMutationAction(envelope.action)
-      ? stringField(recordField(envelope.request, "planRun") ?? {}, "id") ?? runId
+    // A remote task (validated by remoteDispatchRunIds) and a private-file
+    // task run under the mutation ID. The encrypted Plan, provider lock and
+    // credential-renewal channel still belong to the reviewed Plan.
+    const separateExecution = isRunnerMutationAction(envelope.action) &&
+      (this.#remoteRunnerTarget !== undefined || privateFileRefreshClaim !== undefined);
+    const reviewedPlanId = separateExecution
+      ? stringField(recordField(envelope.request, "planRun") ?? {}, "id")
       : runId;
+    if (!reviewedPlanId) throw new Error("saved Plan origin is missing");
+    const credentialRunnerRunId = reviewedPlanId;
     const credentialRefreshClaim = await renewableCredentialRefreshClaim(
       credentialRefreshOwner,
       credentialRunnerRunId,
@@ -2707,6 +2853,8 @@ export const createOpenTofuRunnerRelayClass = (
         assertRawOutputRefForScope(stateScope, applyRunId, rawOutputRef);
       }
     }
+    let restoredLock: string | undefined;
+    let guestRequest: ReturnType<typeof confirmedCreateGuestRequest> | undefined;
     let dispatchBody: string | undefined;
     const dispatchRequest = () => {
       if (dispatchBody === undefined) {
@@ -2741,9 +2889,12 @@ export const createOpenTofuRunnerRelayClass = (
           privateFiles.staged = undefined;
           updated = true;
         }
-        dispatchBody = updated ? JSON.stringify(envelope) : bodyText;
+        dispatchBody = guestRequest
+          ? JSON.stringify({ ...envelope, request: guestRequest() })
+          : updated ? JSON.stringify(envelope) : bodyText;
       }
       const headers = runnerRequestHeaders(request);
+      if (restoredLock) headers.set(PROVIDER_LOCK_RESTORE_HEADER, restoredLock);
       if (runDeadlineAt !== undefined) {
         // Relative, computed at the moment of forwarding: the container never
         // compares its clock with this one.
@@ -2931,27 +3082,29 @@ export const createOpenTofuRunnerRelayClass = (
         );
       }
       if (envelope.action === "apply" || envelope.action === "destroy") {
-        const savedPlanRunId = privateFileRefreshClaim
-          ? stringField(recordField(envelope.request, "planRun") ?? {}, "id")
-          : runId;
-        if (!savedPlanRunId) throw new Error("saved Plan origin is missing");
         restoredPlan = await this.#restorePlanArtifact(
           runId, envelope.request, url,
-          privateFileRefreshClaim ? savedPlanRunId : undefined,
+          separateExecution ? reviewedPlanId : undefined,
         );
-        await this.#verifyReviewedProviderLockfileWithoutRestore(
-          savedPlanRunId,
-          envelope.request,
+        restoredLock = await this.#prepareReviewedProviderLockfile(
+          reviewedPlanId, envelope.request,
+          this.#remoteRunnerTarget?.privateBinding || options.restoreReviewedLock
+            ? { id: runId, url, signal: request.signal }
+            : undefined,
         );
       }
       if (stateScope) {
-        canonicalStateMetadata = await this.#restoreStateFromR2State(
+        const restored = await this.#restoreStateFromR2State(
           runId,
           stateScope,
           url,
           envelope.action,
           stateAdoption,
+          reviewedPlanId,
+          envelope.request,
         );
+        canonicalStateMetadata = restored.metadata;
+        guestRequest = restored.guestRequest;
       } else if (stateKeys.length > 0) {
         canonicalStateMetadata = await this.#restoreStateArtifact(
           runId, stateKeys, url,
@@ -3641,7 +3794,12 @@ export const createOpenTofuRunnerRelayClass = (
     baseUrl: URL,
     action: string | undefined,
     adoption: StateAdoption | undefined,
-  ): Promise<OpenTofuStateMetadata> {
+    reviewedPlanId: string,
+    request: unknown,
+  ): Promise<{
+    metadata: OpenTofuStateMetadata;
+    guestRequest?: ReturnType<typeof confirmedCreateGuestRequest>;
+  }> {
     const bucket = this.#r2State(runId, scope);
     assertStateRefForScope(scope);
     const expectedGeneration = priorStateGeneration(scope, action);
@@ -3679,23 +3837,26 @@ export const createOpenTofuRunnerRelayClass = (
         `canonical priorState is required for generation ${expectedGeneration}`,
       );
     }
-    if (!resolved) return ABSENT_OPENTOFU_STATE_METADATA;
+    if (!resolved) return { metadata: ABSENT_OPENTOFU_STATE_METADATA };
     const { pointer, object } = resolved;
     const ciphertext = await readBoundedR2ObjectBytes(
       object,
       "state",
       maxStateArtifactCiphertextBytes(this.#artifactLimits.state),
     );
-    const plaintext = await this.#stateCrypto().open(
-      ciphertext,
-      pointer.digest,
-    );
+    const crypto = this.#stateCrypto();
+    const original = await crypto.open(ciphertext, pointer.digest);
+    const plaintext = await restoreConfirmedCreateCopy({
+      env: this.env, crypto, original, scope, action, reviewedPlanId, request,
+    });
     assertArtifactSize(
       "state",
       this.#artifactLimits.state,
       plaintext.byteLength,
     );
     const metadata = parseOpenTofuStateMetadata(plaintext);
+    const guestRequest = plaintext === original ? undefined
+      : confirmedCreateGuestRequest(request, scope, await digestBytes(plaintext));
     await this.#ensureContainerReady(baseUrl);
     const response = await this.#containerFetch(
       new Request(stateArtifactUrl(baseUrl, runId), {
@@ -3709,7 +3870,7 @@ export const createOpenTofuRunnerRelayClass = (
         `container state artifact restore failed: ${response.status}`,
       );
     }
-    return metadata;
+    return { metadata, ...(guestRequest ? { guestRequest } : {}) };
   }
 
   // M2 state persist: pull the new plaintext tfstate from the container, encrypt
@@ -4849,6 +5010,16 @@ export const createOpenTofuRunnerRelayClass = (
         runnerResponse.status,
       );
     }
+    const tofuVersion = stringField(artifact, "tofuVersion");
+    const tofuSha256 = stringField(artifact, "tofuSha256");
+    if (
+      (tofuVersion === undefined) !== (tofuSha256 === undefined) ||
+      (tofuVersion !== undefined &&
+        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(tofuVersion)) ||
+      (tofuSha256 !== undefined && !/^sha256:[0-9a-f]{64}$/u.test(tofuSha256))
+    ) {
+      throw new Error("container plan artifact OpenTofu executable identity is invalid");
+    }
     const artifactResponse = await this.#containerFetch(
       new Request(artifactUrl(baseUrl, runId), { method: "GET" }),
     );
@@ -4917,6 +5088,7 @@ export const createOpenTofuRunnerRelayClass = (
           kind: "object-storage",
           ref: planArtifactRef(bucket, key),
           digest,
+          ...(tofuVersion && tofuSha256 ? { tofuVersion, tofuSha256 } : {}),
           contentType: PLAN_ARTIFACT_CONTENT_TYPE,
           // Plaintext length: the domain of `digest` and of the restore check.
           // The sealed R2 object is larger by the encryption envelope.
@@ -5255,13 +5427,14 @@ export const createOpenTofuRunnerRelayClass = (
     return parseRunnerStateMetadata(metadataBytes);
   }
 
-  // Compatibility image release: preserve the reviewed artifact authority
-  // check before dispatch, but do not PUT to the old runner's missing route.
-  // The image independently fences the post-init digest before provider work.
-  async #verifyReviewedProviderLockfileWithoutRestore(
+  // The archived bytes belong to the reviewed Plan. The workspace belongs
+  // to this execution and may be a fresh container with a different ID.
+  // Older local proxies only support post-init digest verification.
+  async #prepareReviewedProviderLockfile(
     runId: string,
     requestPayload: unknown,
-  ): Promise<void> {
+    guest?: { readonly id: string; readonly url: URL; readonly signal: AbortSignal },
+  ): Promise<string | undefined> {
     const planRun = recordField(requestPayload, "planRun");
     if (!planRun) return;
     const rawArtifact = planRun.providerLockArtifact;
@@ -5319,12 +5492,30 @@ export const createOpenTofuRunnerRelayClass = (
         "reviewed Plan provider lock ref does not match Plan artifact",
       );
     }
-    await this.#readProviderLockfilePlaintext(
+    const bytes = await this.#readProviderLockfilePlaintext(
       expectedKey,
       runId,
       expectedDigest,
       expectedSize,
     );
+    if (!guest) return;
+    const ack = await this.#containerFetch(
+      new Request(new URL(`/runs/${encodeURIComponent(guest.id)}/provider-lockfile/restore`, guest.url), {
+        method: "PUT",
+        headers: { "content-type": PROVIDER_LOCKFILE_CONTENT_TYPE },
+        body: toArrayBuffer(bytes),
+        signal: guest.signal,
+      }),
+    );
+    if (ack.status !== 200) {
+      await ack.body?.cancel().catch(() => {});
+      throw new Error("Reviewed provider lockfile was not accepted");
+    }
+    const proof = await readJsonObject(ack, 4096);
+    if (proof.runId !== guest.id || proof.digest !== expectedDigest || proof.sizeBytes !== expectedSize) {
+      throw new Error("Reviewed provider lockfile acknowledgement mismatch");
+    }
+    return expectedDigest;
   }
 
   async #readPlanArtifact(
@@ -5477,7 +5668,7 @@ export const createOpenTofuRunnerRelayClass = (
 
 const ConnectionRelayBase = createOpenTofuRunnerRelayClass(
   LocalContainerRuntime,
-  { requirePlanUpload: true },
+  { requirePlanUpload: true, restoreReviewedLock: true },
 );
 
 /** The connection owns the isolated task. Keep all durable storage and
@@ -7231,7 +7422,10 @@ function parseRunEnvelope(bodyText: string): {
 } {
   const body = JSON.parse(bodyText) as unknown;
   if (!isRecord(body)) return { action: undefined, request: undefined };
+  // Re-serialization after a credential refresh or a verified State restore
+  // must preserve kind, runId and requestedAt on the original Run envelope.
   return {
+    ...body,
     action: stringField(body, "action"),
     request: body.request,
   };

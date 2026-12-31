@@ -12,10 +12,11 @@ import {
   opendir,
   readFile,
   readdir,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isIP } from "node:net";
 import type {
   JsonRecord,
@@ -86,10 +87,18 @@ import {
 } from "../../contract/repository-manifest.ts";
 import {
   DEFAULT_OPENTOFU_CONFIGURATION_LIMITS,
+  discoverOpenTofuCandidateDirectories,
   discoverOpenTofuModules,
+  discoverOpenTofuModulesFromMaterializedSnapshot,
   openTofuConfigurationFileKind,
+  readOpenTofuModuleCalls,
   type OpenTofuSourceFile,
 } from "../../lib/opentofu-configuration/src/mod.ts";
+import { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
+import { expandPinnedSubmodules } from "./pinned_submodules.ts";
+import { materializeSourceSnapshotTree } from "./snapshot_materialize.ts";
+import { materializeRemoteModules, verifyMaterializedRemoteModules } from "./remote_modules.ts";
+export { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
 
 const REPOSITORY_INSTALL_METADATA_PATH = ".well-known/tcs.json";
 const STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -218,7 +227,8 @@ async function runStableSemverTagResolutionInPhase(
   ) {
     throw new Error("public Git tag discovery output exceeds the safe limit");
   }
-  const resolved = resolveHighestStableSemverTag(result.stdout);
+  const currentCommit = stringField(request, "currentCommit");
+  const resolved = resolveHighestStableSemverTag(result.stdout, currentCommit);
   return {
     runId,
     action: "stable_semver_tag",
@@ -226,89 +236,6 @@ async function runStableSemverTagResolutionInPhase(
     exitCode: 0,
     ...resolved,
   };
-}
-
-export interface StableSemverTagResolution {
-  readonly tag: string;
-  readonly commit: string;
-}
-
-export function resolveHighestStableSemverTag(
-  stdout: string,
-): StableSemverTagResolution {
-  const refs = new Map<string, { direct?: string; peeled?: string }>();
-  for (const line of stdout.split(/\r?\n/u)) {
-    const [rawCommit, rawRef] = line.trim().split(/\s+/u, 2);
-    if (
-      !rawCommit ||
-      !rawRef ||
-      !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(rawCommit)
-    ) {
-      continue;
-    }
-    const match =
-      /^refs\/tags\/(v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))(\^\{\})?$/u.exec(
-        rawRef,
-      );
-    if (!match) continue;
-    if (
-      refs.size >= STABLE_TAG_DISCOVERY_MAX_CANDIDATES &&
-      !refs.has(match[1]!)
-    ) {
-      throw new Error("repository has too many stable SemVer tags");
-    }
-    const tag = match[1]!;
-    const current = refs.get(tag) ?? {};
-    if (match[5]) current.peeled = rawCommit.toLowerCase();
-    else current.direct = rawCommit.toLowerCase();
-    refs.set(tag, current);
-  }
-  const candidates = [...refs.entries()].map(([tag, commits]) => {
-    const match = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.exec(
-      tag,
-    )!;
-    return {
-      tag,
-      version: [
-        BigInt(match[1]!),
-        BigInt(match[2]!),
-        BigInt(match[3]!),
-      ] as const,
-      commit: commits.peeled ?? commits.direct!,
-    };
-  });
-  if (candidates.length === 0) {
-    throw new Error("repository has no stable SemVer tag");
-  }
-  const normalized = new Map<string, string[]>();
-  for (const candidate of candidates) {
-    const key = candidate.version.join(".");
-    const tags = normalized.get(key) ?? [];
-    tags.push(candidate.tag);
-    normalized.set(key, tags);
-  }
-  const ambiguous = [...normalized.entries()].find(
-    ([, tags]) => tags.length > 1,
-  );
-  if (ambiguous) {
-    throw new Error(
-      `stable SemVer is ambiguous (${ambiguous[1].sort().join(", ")})`,
-    );
-  }
-  candidates.sort((left, right) => compareSemver(right.version, left.version));
-  const highest = candidates[0]!;
-  return { tag: highest.tag, commit: highest.commit };
-}
-
-function compareSemver(
-  left: readonly [bigint, bigint, bigint],
-  right: readonly [bigint, bigint, bigint],
-): number {
-  for (let index = 0; index < 3; index += 1) {
-    if (left[index]! < right[index]!) return -1;
-    if (left[index]! > right[index]!) return 1;
-  }
-  return 0;
 }
 
 export function parseSourceSyncSource(request: unknown): SourceSyncSource {
@@ -332,6 +259,7 @@ interface ReusableSourceSnapshot {
   readonly archiveRef: string;
   readonly archiveDigest: string;
   readonly archiveSizeBytes: number;
+  readonly repositoryModules?: RepositoryModulesSnapshot;
 }
 
 function parseReusableSourceSnapshot(
@@ -344,6 +272,12 @@ function parseReusableSourceSnapshot(
   const archiveRef = requiredStringField(snapshot, "archiveRef");
   const archiveDigest = requiredStringField(snapshot, "archiveDigest");
   const archiveSizeBytes = snapshot.archiveSizeBytes;
+  const repositoryModules = snapshot.repositoryModules === undefined
+    ? undefined
+    : parseRepositoryModulesSnapshot(snapshot.repositoryModules);
+  if (snapshot.repositoryModules !== undefined && !repositoryModules) {
+    throw new Error("reuseSnapshot.repositoryModules is invalid");
+  }
   assertSafeArchiveObjectKey(archiveRef);
   if (!/^[0-9a-f]{7,64}$/iu.test(resolvedCommit)) {
     throw new Error(
@@ -368,6 +302,7 @@ function parseReusableSourceSnapshot(
     archiveRef,
     archiveDigest: archiveDigest.toLowerCase(),
     archiveSizeBytes,
+    ...(repositoryModules ? { repositoryModules } : {}),
   };
 }
 
@@ -429,6 +364,38 @@ async function runSourceSyncInPhase(
     const gitContext = await timer.measure("source_git_credentials", () =>
       prepareSourceGitContext(source, credentials, credentialDir, signal, phase.home.env, addresses),
     );
+    const nestedGitContext = async (url: string, allowParentCredentials = true): Promise<SourceGitContext> => {
+      assertSourceUrlPolicy(url);
+      if (allowParentCredentials && sameSourceCredentialOrigin(source.url, url)) return gitContext;
+      return prepareSourceGitContext(
+        { url, ref: "HEAD", path: "." }, { env: {}, files: [] },
+        join(workspace.root, "anonymous-nested-git"), signal, phase.home.env,
+        await assertResolvedHostNotBlocked(sourceUrlHost(url), "nested Git URL host"),
+      );
+    };
+    const cloneNestedGitAtRef = async (input: {
+      readonly url: string;
+      readonly ref: string;
+      readonly destination: string;
+    }): Promise<{ readonly resolvedCommit: string }> => {
+      assertSourceUrlPolicy(input.url);
+      assertSafeGitSelector(input.ref, "nested Git ref");
+      const destination = resolve(input.destination);
+      const relativeDestination = relative(workspace.root, destination);
+      if (!isAbsolute(input.destination) || !relativeDestination ||
+        relativeDestination === ".." || relativeDestination.startsWith("../") ||
+        isAbsolute(relativeDestination) ||
+        !((await realpath(dirname(destination))).startsWith(`${workspace.root}/`))) {
+        throw new Error("nested Git destination leaves the run workspace");
+      }
+      const childSource: SourceSyncSource = { url: input.url, ref: input.ref, path: "." };
+      // An OpenTofu module is a separate package, even on the same host. The
+      // Source credential never follows a module declaration implicitly.
+      const childGit = await nestedGitContext(input.url, false);
+      const resolved = await resolveSourceRef(childSource, childGit);
+      await shallowCloneAtCommit(childSource, resolved.commit, destination, childGit);
+      return { resolvedCommit: resolved.commit };
+    };
     const { commit: resolvedCommit, resolvedRef } = await timer.measure("source_ref_resolve", () =>
       resolveSourceRef(source, gitContext),
     );
@@ -448,39 +415,74 @@ async function runSourceSyncInPhase(
       "source_repository_manifest",
       () => readRepositoryManifest(workspace.sourceRoot),
     );
-    const subtree = await timer.measure("source_subtree", async () => {
+    const selected = await timer.measure("source_subtree", async () => {
+      const expanded = await expandPinnedSubmodules({
+        repositoryRoot: workspace.sourceRoot,
+        scopePath: ".",
+        sourceUrl: source.url,
+        sourceCommit: resolvedCommit,
+        git: gitContext,
+        clone: async (url, commit, destination) => {
+          const childSource: SourceSyncSource = { url, ref: commit, path: "." };
+          const childGit = await nestedGitContext(url);
+          await shallowCloneAtCommit(childSource, commit, destination, childGit);
+          return childGit;
+        },
+      });
       const resolvedSubtree = await resolveSourceSubtree(
         workspace.sourceRoot,
         source.path,
       );
-      // The restore policy accepts only regular files and directories. Check
-      // the immutable Git tree before either reusing an existing archive or
-      // creating a new one so a successful source_sync can never publish an
-      // archive that a later restore must reject.
-      await assertTrackedSourceSnapshotArchiveable({
-        repositoryRoot: workspace.sourceRoot,
-        scopePath: source.path,
-        git: gitContext,
-      });
-      return resolvedSubtree;
-    });
-    // Archive bytes may be reused for an exact commit, but module discovery is
-    // a derived observation whose scanner semantics can change independently.
-    // Until snapshots carry an explicit scanner-version identity, recompute it
-    // from the freshly cloned tracked tree on every sync.
-    const repositoryModules = await timer.measure(
-      "source_repository_modules",
-      () =>
-        readRepositoryModules({
+      // The restore policy accepts only regular files and directories. A
+      // tracked link requires a bounded, in-repository physical snapshot;
+      // all other trees keep the historical direct archive path.
+      let needsMaterialization = expanded;
+      try {
+        await assertTrackedSourceSnapshotArchiveable({
           repositoryRoot: workspace.sourceRoot,
-          subtree,
           scopePath: source.path,
           git: gitContext,
+        });
+      } catch (error) {
+        if (!(error instanceof Error) ||
+          ![SOURCE_SNAPSHOT_UNSUPPORTED_TRACKED_SYMLINK,
+            SOURCE_SNAPSHOT_UNSUPPORTED_TRACKED_GITLINK].includes(error.message)) throw error;
+        needsMaterialization = true;
+      }
+      if (!needsMaterialization) return { subtree: resolvedSubtree, materialized: false };
+      const destination = join(workspace.root, "materialized-source");
+      await materializeSourceSnapshotTree({
+        repositoryRoot: workspace.sourceRoot,
+        scopePath: source.path,
+        destination,
+        maxBytes: maxDecompressedBytes,
+        maxEntries: sourceArchiveEntryLimit(gitContext.context),
+        ...(signal ? { signal } : {}),
+      });
+      return { subtree: destination, materialized: true };
+    });
+    // Ordinary module discovery is recomputed from the pinned tree. A remote
+    // module archive instead retains its prior validated observation when the
+    // exact commit and sealed archive are reused: resolving its Registry
+    // location or tag again could select different package bytes.
+    const { repositoryModules, reuseArchive } = await timer.measure(
+      "source_repository_modules",
+      () =>
+        observeSourceModules({
+          repositoryRoot: workspace.sourceRoot,
+          subtree: selected.subtree,
+          scopePath: source.path,
+          git: gitContext,
+          materialized: selected.materialized,
+          reuseSnapshot,
+          resolvedCommit,
+          cloneGit: cloneNestedGitAtRef,
+          ...(signal ? { signal } : {}),
         }),
     );
-    if (reuseSnapshot?.resolvedCommit === resolvedCommit) {
+    if (reuseArchive && reuseSnapshot) {
       await timer.measure("source_snapshot_reuse", () =>
-        assertArchiveTreeFitsBudget(subtree, maxDecompressedBytes, gitContext.context.signal),
+        assertArchiveTreeFitsBudget(selected.subtree, maxDecompressedBytes, gitContext.context.signal),
       );
       return withPhaseTimings(
         {
@@ -509,7 +511,7 @@ async function runSourceSyncInPhase(
     }
     const archivePath = sourceArchivePath(workspace);
     await timer.measure("source_archive", () =>
-      createDeterministicArchive(subtree, archivePath, gitContext, maxDecompressedBytes, maxArchiveBytes),
+      createDeterministicArchive(selected.subtree, archivePath, gitContext, maxDecompressedBytes, maxArchiveBytes),
     );
     const archiveBytes = await timer.measure("source_archive_read", () =>
       readSourceArchiveBytes(archivePath, maxArchiveBytes),
@@ -688,6 +690,150 @@ export async function readRepositoryModules(input: {
           : "scan_failed",
     };
   }
+}
+
+/** The normalized tree contains only cloned tracked files and resolved links. */
+async function materializedOpenTofuSourceFiles(
+  subtree: string,
+  signal?: AbortSignal,
+): Promise<readonly OpenTofuSourceFile[]> {
+    const limits = DEFAULT_OPENTOFU_CONFIGURATION_LIMITS;
+    const files: OpenTofuSourceFile[] = [];
+    let totalBytes = 0;
+    const visit = async (directory: string, prefix: string, depth: number): Promise<void> => {
+      signal?.throwIfAborted();
+      if (depth > REPOSITORY_MODULE_SCAN_MAX_DEPTH) {
+        throw new RepositoryModuleScanError("file_limit_exceeded");
+      }
+      for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+        if (entry.name === ".git" || entry.name === ".terraform") continue;
+        const path = join(directory, entry.name);
+        const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isSymbolicLink()) throw new RepositoryModuleScanError("scan_failed");
+        if (entry.isDirectory()) {
+          await visit(path, name, depth + 1);
+          continue;
+        }
+        if (!entry.isFile()) throw new RepositoryModuleScanError("scan_failed");
+        if (openTofuConfigurationFileKind(name) === undefined) continue;
+        const info = await lstat(path);
+        if (!info.isFile() || files.length >= limits.maxFiles) {
+          throw new RepositoryModuleScanError("file_limit_exceeded");
+        }
+        if (info.size > limits.maxFileBytes) throw new RepositoryModuleScanError("file_too_large");
+        totalBytes += info.size;
+        if (totalBytes > limits.maxTotalBytes) throw new RepositoryModuleScanError("total_bytes_exceeded");
+        const bytes = await readFile(path);
+        if (bytes.byteLength !== info.size) throw new RepositoryModuleScanError("scan_failed");
+        let text: string;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          throw new RepositoryModuleScanError("configuration_invalid");
+        }
+        files.push({ path: name, text });
+      }
+    };
+    await visit(subtree, "", 0);
+    return files;
+}
+
+async function readMaterializedRepositoryModules(
+  subtree: string, scopePath: string, signal?: AbortSignal,
+): Promise<RepositoryModulesSnapshot> {
+  try {
+    const files = await materializedOpenTofuSourceFiles(subtree, signal);
+    const discovery = discoverOpenTofuModules({ files, maxModules: TAKOSUMI_SOURCE_SNAPSHOT_MAX_MODULES });
+    if (!discovery.complete) return {
+      status: "invalid", scopePath, reason: repositoryModuleDiscoveryReason(discovery.diagnostics),
+    };
+    return parseRepositoryModulesSnapshot({ status: "ready", scopePath, modules: discovery.modules }) ?? {
+      status: "invalid", scopePath, reason: "configuration_invalid",
+    };
+  } catch (error) {
+    return { status: "invalid", scopePath,
+      reason: error instanceof RepositoryModuleScanError ? error.reason : "scan_failed" };
+  }
+}
+
+/** Lock remote modules inside each installable root before archiving any bytes. */
+async function observeSourceModules(input: {
+  readonly repositoryRoot: string;
+  readonly subtree: string;
+  readonly scopePath: string;
+  readonly git: SourceGitContext;
+  readonly materialized: boolean;
+  readonly resolvedCommit: string;
+  readonly reuseSnapshot?: ReusableSourceSnapshot;
+  readonly cloneGit: (request: { readonly url: string; readonly ref: string;
+    readonly destination: string; readonly signal?: AbortSignal }) => Promise<{ readonly resolvedCommit: string }>;
+  readonly signal?: AbortSignal;
+}): Promise<{ readonly repositoryModules: RepositoryModulesSnapshot; readonly reuseArchive: boolean }> {
+  const reuseExact = input.reuseSnapshot?.resolvedCommit === input.resolvedCommit;
+  let trackedFiles: readonly OpenTofuSourceFile[];
+  try {
+    trackedFiles = input.materialized
+      ? await materializedOpenTofuSourceFiles(input.subtree, input.signal)
+      : await trackedOpenTofuSourceFiles(input);
+  } catch (error) {
+    return { repositoryModules: { status: "invalid", scopePath: input.scopePath,
+      reason: error instanceof RepositoryModuleScanError ? error.reason : "scan_failed" },
+      reuseArchive: reuseExact };
+  }
+  const groups = new Map<string, OpenTofuSourceFile[]>();
+  for (const file of trackedFiles) {
+    const directory = dirname(file.path);
+    const group = groups.get(directory) ?? [];
+    group.push(file);
+    groups.set(directory, group);
+  }
+  const hasRemote = [...groups.values()].some(group => readOpenTofuModuleCalls(group).calls.some(call =>
+    !call.source.startsWith("./") && !call.source.startsWith("../")));
+  if (!hasRemote) {
+    return { repositoryModules: input.materialized
+      ? await readMaterializedRepositoryModules(input.subtree, input.scopePath, input.signal)
+      : await readRepositoryModules(input), reuseArchive: reuseExact };
+  }
+  const candidates = discoverOpenTofuCandidateDirectories(trackedFiles,
+    TAKOSUMI_SOURCE_SNAPSHOT_MAX_MODULES);
+  if (!candidates.complete) {
+    return { repositoryModules: { status: "invalid", scopePath: input.scopePath,
+      reason: repositoryModuleDiscoveryReason(candidates.diagnostics) }, reuseArchive: reuseExact };
+  }
+  // A prior ready observation was stored with this exact immutable archive.
+  // Reusing it avoids resolving a mutable Registry location or Git tag again.
+  const prior = input.reuseSnapshot?.repositoryModules;
+  if (reuseExact && prior?.status === "ready" && prior.scopePath === input.scopePath) {
+    return { repositoryModules: prior, reuseArchive: true };
+  }
+  const installedFiles: OpenTofuSourceFile[] = [];
+  const remoteModuleDirectoriesByRoot: Record<string, Readonly<Record<string, string>>> = {};
+  for (const root of candidates.roots) {
+    input.signal?.throwIfAborted();
+    await materializeRemoteModules({ snapshotRoot: input.subtree,
+      selectedModuleDirectory: root, cloneGit: input.cloneGit,
+      ...(input.signal ? { signal: input.signal } : {}) });
+    const verified = await verifyMaterializedRemoteModules(input.subtree, root);
+    if (verified) {
+      remoteModuleDirectoriesByRoot[root] = verified.remoteModuleDirectories;
+      const prefix = root === "." ? ".terraform/modules" : `${root}/.terraform/modules`;
+      const physical = resolve(input.subtree, prefix);
+      for (const file of await materializedOpenTofuSourceFiles(physical, input.signal)) {
+        installedFiles.push({ path: `${prefix}/${file.path}`, text: file.text });
+      }
+    }
+  }
+  const discovery = discoverOpenTofuModulesFromMaterializedSnapshot({
+    trackedFiles, installedFiles, remoteModuleDirectoriesByRoot,
+    maxModules: TAKOSUMI_SOURCE_SNAPSHOT_MAX_MODULES,
+  });
+  const repositoryModules = discovery.complete
+    ? parseRepositoryModulesSnapshot({ status: "ready", scopePath: input.scopePath,
+      modules: discovery.modules })
+    : undefined;
+  return { repositoryModules: repositoryModules ?? { status: "invalid", scopePath: input.scopePath,
+    reason: repositoryModuleDiscoveryReason(discovery.diagnostics) }, reuseArchive: false };
 }
 
 async function trackedOpenTofuSourceFiles(input: {
@@ -896,6 +1042,7 @@ export async function prepareSourceGitContext(
     : {};
   let sshTargetOptions: readonly string[] = [];
   if (scheme === "ssh") {
+    assertSourceUrlPolicy(source.url);
     literalSshCredentialPath(credentialDir);
     for (const file of credentials.files) {
       literalSshCredentialPath(join(credentialDir, file.path));
@@ -911,6 +1058,8 @@ export async function prepareSourceGitContext(
     ...baseCommandEnv(),
     ...phaseEnv,
     ...transportEnv,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_TERMINAL_PROMPT: "0",
   };
 
@@ -968,6 +1117,8 @@ export async function prepareSourceGitContext(
       "-o",
       "BatchMode=yes",
       ...sshTargetOptions,
+      "-o",
+      "CheckHostIP=no",
     ];
     // Unlike -i, the config option avoids an eager stat before SSH expands
     // literal percent escapes in the minted filename.
@@ -1060,6 +1211,17 @@ export function sourceUrlScheme(url: string): "https" | "ssh" {
   // scp-like git@host:path is ssh transport.
   if (/^[^@/\s]+@[^:/\s]+:.+$/.test(url) && !url.includes("://")) return "ssh";
   return "https";
+}
+
+/** A source credential may follow a Gitlink only at its original transport origin. */
+export function sameSourceCredentialOrigin(parent: string, child: string): boolean {
+  const origin = (value: string): string => {
+    const scp = /^([^@/\s]+)@([^:/\s]+):.+$/u.exec(value);
+    if (scp && !value.includes("://")) return `ssh|${scp[1]}|${scp[2]!.toLowerCase()}|22`;
+    const parsed = new URL(value);
+    return `${parsed.protocol.slice(0, -1)}|${parsed.username}|${parsed.hostname.toLowerCase()}|${parsed.port || (parsed.protocol === "ssh:" ? "22" : "443")}`;
+  };
+  return origin(parent) === origin(child);
 }
 
 // Extract the host from an already-policy-validated source URL (https://, ssh://,

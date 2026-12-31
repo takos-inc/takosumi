@@ -27,7 +27,7 @@ import {
   OpenTofuControllerError,
   requireNonEmptyString,
 } from "../deploy-control/errors.ts";
-import { policyContainsForbiddenLocalExec } from "../deploy-control/provider_policy.ts";
+import { policyContainsForbiddenLocalExec, validCustomerComputeCommands } from "../deploy-control/provider_policy.ts";
 import type { Capsule } from "@takosumi/internal/deploy-control-api";
 import type { BackupRecord } from "takosumi-contract/backups";
 import type { UsageEvent } from "takosumi-contract/billing";
@@ -78,7 +78,14 @@ type WorkspaceStore =
   & WorkspacePersistenceStore
   & WorkspaceDeletionReader
   & WorkspaceBillingBindingPersistence
-  & WorkspaceFinancialSourceStore;
+  & WorkspaceFinancialSourceStore
+  & {
+    /** Optional single-read lookup; the owner may have no member row. */
+    getWorkspaceForAccount?(
+      workspaceId: string,
+      accountId: string,
+    ): Promise<Workspace | undefined>;
+  };
 
 export interface WorkspacesServiceDependencies {
   readonly store: WorkspaceStore;
@@ -291,6 +298,10 @@ export class WorkspacesService {
         "policy must be an object",
       );
     }
+    if (patch.policy?.customerComputeCommands !== undefined &&
+      !validCustomerComputeCommands(patch.policy.customerComputeCommands)) {
+      throw new OpenTofuControllerError("invalid_argument", "customerComputeCommands must contain only boolean localExec and externalDataSource settings");
+    }
     if (
       this.#forbidLocalExec &&
       patch.policy !== undefined &&
@@ -315,6 +326,13 @@ export class WorkspacesService {
     const expectedWorkspaceManagementAuthority = suppliedAuthority ?? await this.captureManagementAuthority(id)
       .catch((error: unknown) => { throw workspaceMutationError(error); });
     const workspace = await this.getWorkspace(id);
+    const requestedCommands = patch.policy?.customerComputeCommands;
+    const existingCommands = workspace.policy?.customerComputeCommands;
+    if (actorAccountId !== undefined && actorAccountId !== workspace.ownerUserId &&
+      ((requestedCommands?.localExec === true && existingCommands?.localExec !== true) ||
+        (requestedCommands?.externalDataSource === true && existingCommands?.externalDataSource !== true))) {
+      throw new OpenTofuControllerError("permission_denied", "Only the Workspace owner can enable commands on customer compute");
+    }
     const expectedActor = actorAccountId === undefined || (!requireCurrentMembership && workspace.ownerUserId === actorAccountId)
       ? undefined : await this.#store.getWorkspaceMember(id, actorAccountId);
     if (actorAccountId !== undefined && (requireCurrentMembership || workspace.ownerUserId !== actorAccountId) &&
@@ -529,6 +547,9 @@ export class WorkspacesService {
   ): Promise<Workspace | undefined> {
     requireNonEmptyString(accountId, "accountId");
     requireNonEmptyString(workspaceId, "workspaceId");
+    if (this.#store.getWorkspaceForAccount) {
+      return await this.#store.getWorkspaceForAccount(workspaceId, accountId);
+    }
     const workspace = await this.#store.getWorkspace(workspaceId);
     if (!workspace || workspace.ownerUserId === accountId) return workspace;
     const member = await this.#store.getWorkspaceMember(workspaceId, accountId);

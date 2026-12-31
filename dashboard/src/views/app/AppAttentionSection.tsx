@@ -10,7 +10,7 @@
  *   details stay inside a subtle collapsed link/disclosure.
  */
 import "./app-page-panes.css";
-import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
 import { Button } from "../../components/ui/index.ts";
@@ -20,13 +20,17 @@ import type {
   CapsuleAppView,
   RunType,
 } from "../../lib/control-api-core.ts";
+import type { RevisionRetry, RetryRevisionOffer } from "./revision-offers.ts";
+import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
+import type { InitialRetryOffer, InitialRetryScope } from "../../lib/initial-retry-offer.ts";
 import {
   appVersionChangeBusy,
   appViewIncomplete,
+  pendingRecoveryReview,
   primaryProblem,
 } from "../../lib/app-page.ts";
 import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-url.ts";
-import { isAppRemovalRun } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, isAppRemovalRun, undispatchedRemoval } from "../../lib/app-access.ts";
 import {
   appUninstallAuthorizationBlocked,
   appUninstallBanner,
@@ -38,21 +42,27 @@ import {
 import {
   runApplyRequiresRecovery,
   runFailureHint,
-  runMutationOutcomeUnknown,
+  runRequiresStateCheck,
 } from "../../lib/run-errors.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
+import CustomerPlanAction from "./CustomerPlanAction.tsx";
+import type { CustomerPlanOffer, CustomerPlanPreview } from "./customer-plan-offer.ts";
+import { RevisionRecoveryLink } from "./RevisionRecoveryLink.tsx";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
-import { consolidateAttentionProblems, problemKey } from "./app-attention-problems.ts";
+import { connectionRecoveryCopy, consolidateAttentionProblems, problemKey } from "./app-attention-problems.ts";
 import type { AppDangerActionKind } from "./AppDangerSection.tsx";
 
 export { consolidateAttentionProblems, problemKey };
 
 export interface AttentionActions {
-  readonly retry: (problem: CapsuleAppProblem) => void;
+  readonly retry: (problem: CapsuleAppProblem, offeredRevision?: RetryRevisionOffer, initial?: InitialRetryOffer) => void | Promise<void>;
+  readonly recheckRetry: () => void;
   readonly retryScreen: (problem: CapsuleAppProblem) => void;
   readonly fixConnection: () => void;
+  readonly detach?: () => void;
+  readonly removalAlternative?: { readonly label: MessageKey; readonly run: () => void; readonly busy: boolean } | undefined;
   readonly fixInterfaceLink: () => void;
   readonly continueInstall: () => void;
   readonly cancelUninstall: () => void;
@@ -69,6 +79,7 @@ export interface AttentionActions {
   readonly discardDraft?: () => void;
   /** Starts an update plan to reconcile detected cloud drift. */
   readonly reviewDrift?: () => void;
+  readonly reviewCustomerPlan: (offer: CustomerPlanOffer, retryRunId?: string) => Promise<void>;
 }
 
 /** The action a problem card offers for its own problem. */
@@ -135,9 +146,29 @@ export default function AppAttentionSection(props: {
   /** The current removal Plan that the owner can open in place of the open review. */
   readonly switchableReviewId?: string;
   readonly review: JSX.Element;
+  /** The exact destination and target displayed beside the retry action. */
+  readonly revisionRetry?: RevisionRetry;
+  readonly customerPlanPreview?: CustomerPlanPreview;
+  readonly customerRetryRunId?: string;
+  readonly initialRetry?: InitialRetryScope;
+  /** Exact partial install whose quote/review is currently being resumed. */
+  readonly initialRetryInProgress?: InitialRetryScope;
+  readonly checkingRetry?: boolean;
+  readonly retryTermsUnavailable?: boolean;
   readonly actions: AttentionActions;
 }): JSX.Element {
   const app = () => props.app;
+  const signInRecovery = () => app().viewerRole === "owner" ? app().signInRecovery : undefined;
+  const signInRecoveryWithoutProblem = () => cards().some((problem) => problem.code === "oidc_issuer_mismatch")
+    ? undefined : signInRecovery();
+  // Keep each value on one line, including pasted names with line separators
+  // or text-direction controls. Never put the reference into the support URL.
+  const supportReference = () => [
+    [t("app.problem.signInReferenceName"), props.displayName],
+    [t("app.problem.signInReferenceAppId"), app().capsuleId],
+    [t("app.problem.signInReferenceWorkspaceId"), app().workspaceId],
+  ].map(([label, value]) => label + "  " +
+    (value ?? "").replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, " ").trim()).join("\n");
   const first = () => primaryProblem(app());
   /** True when this card's action matches the server's primary action. */
   const isPrimary = (problem: CapsuleAppProblem, action: CapsuleAppAction | undefined) => {
@@ -168,9 +199,29 @@ export default function AppAttentionSection(props: {
     Boolean(scheduled() || uninstallFailed() || uninstallBlocked());
   const uninstallConnectionNotice = () =>
     showUninstallCard() ? appUninstallConnectionNotice(app()) : undefined;
+  const partialRetryScopeFor = (problem: CapsuleAppProblem) => {
+    if (problem.code !== "run_failed" || problem.runType !== "apply" || !problem.runId) return;
+    return [props.initialRetryInProgress, props.initialRetry].find(scope =>
+      scope !== undefined && scope.runId === problem.runId && !!scope.partialStateVersionId);
+  };
+  const isSavedPartialInstallFailure = (problem: CapsuleAppProblem) =>
+    partialRetryScopeFor(problem) !== undefined;
+  const hideResumedPartialInstallFailure = (problem: CapsuleAppProblem) => {
+    const inProgress = props.initialRetryInProgress;
+    return props.busy && isSavedPartialInstallFailure(problem) && !!inProgress &&
+      inProgress.runId === problem.runId &&
+      inProgress.partialStateVersionId === partialRetryScopeFor(problem)?.partialStateVersionId;
+  };
+  // A first Apply can be only partially complete. Resolve its receipt before
+  // choosing between a saved install and the generic failure instructions.
+  const checkingApply = (problem: CapsuleAppProblem) =>
+    props.checkingRetry && problem.code === "run_failed" && problem.runType === "apply" &&
+    isPrimary(problem, "retry") && !isSavedPartialInstallFailure(problem);
+  const startingSavedReview = () => props.busy && props.reviewRunId === undefined &&
+    props.startingAction === "retry" && !!props.initialRetryInProgress?.partialStateVersionId;
   const cards = createMemo(() =>
     consolidateAttentionProblems(
-      app().problems,
+      app().problems.filter(problem => !hideResumedPartialInstallFailure(problem)),
       uninstallFailed(),
       Boolean(uninstallConnectionNotice()),
     ),
@@ -216,7 +267,7 @@ export default function AppAttentionSection(props: {
     return review &&
       (props.canUninstall !== false || !isAppRemovalRun(review.runType)) &&
       review.runId !== props.reviewRunId &&
-      (view.state === "installed" || awaitingRemovalReview)
+      (view.state === "installed" || awaitingRemovalReview || pendingRecoveryReview(view))
       ? review
       : undefined;
   };
@@ -258,9 +309,17 @@ export default function AppAttentionSection(props: {
     !awaitingInput() &&
     !stalledRevision() &&
     props.reviewRunId === undefined;
+  const completedNoticeOnly = () =>
+    Boolean(props.notice) && !props.error && !props.busy &&
+    app().status === "active" && app().state === "installed" &&
+    cards().length === 0 && !showUninstallCard() && !screenProblemsUnknown() &&
+    !app().progress.run && !app().progress.revisionPreparing &&
+    !pendingReview() && !preparing() && !awaitingInput() &&
+    !stalledRevision() && props.reviewRunId === undefined;
   const visible = () =>
     app().state !== "uninstalled" &&
     (cards().length > 0 ||
+      startingSavedReview() ||
       showUninstallCard() ||
       Boolean(pendingReview()) ||
       preparing() ||
@@ -282,7 +341,7 @@ export default function AppAttentionSection(props: {
     props.canUninstall !== false &&
     scheduled()?.cancellable === true &&
     app().primaryAction !== "cancel_uninstall";
-  const outcomeUnknown = () => runMutationOutcomeUnknown(app().latestRun);
+  const outcomeUnknown = () => Boolean(appRemovalStateIssue(app()));
   const offerUninstallNow = () =>
     props.canUninstall !== false &&
     !outcomeUnknown() &&
@@ -300,10 +359,90 @@ export default function AppAttentionSection(props: {
     props.startingAction === "uninstall_now" ||
     props.busyDangerAction === "confirm_uninstall";
 
-  const detailsDisclosure = (runId: string) => (
+  // The uninstall card replaces the connection problem card. Preserve the
+  // owner's local removal choice there without duplicating the cloud action.
+  const detachOnFailedRemoval = () => Boolean(props.actions.detach && props.canUninstall !== false &&
+    !scheduled() && uninstallFailed() &&
+    (undispatchedRemoval(app()) || (!outcomeUnknown() && uninstallConnectionNotice())));
+  const detachButton = () => (
+    <Show when={props.actions.detach}>
+      {(detach) => <Button type="button" variant="secondary"
+        busy={props.busyDangerAction === "force_remove"}
+        disabled={(props.busy || props.uninstallBusy) && props.busyDangerAction !== "force_remove"}
+        onClick={() => detach()()}>
+        {t("app.uninstall.forceRemoveCta")}
+      </Button>}
+    </Show>
+  );
+  const signInSupportBody = () => (
+    <Show when={supportReference()} keyed>{reference => {
+      const [status, setStatus] = createSignal<"copied" | "select">();
+      let field!: HTMLTextAreaElement;
+      let attempt = 0;
+      const copy = async () => {
+        const current = ++attempt;
+        setStatus(undefined);
+        try {
+          await navigator.clipboard.writeText(reference);
+          if (current === attempt && field.isConnected) setStatus("copied");
+        } catch {
+          if (current !== attempt || !field.isConnected) return;
+          field.focus();
+          field.select();
+          setStatus("select");
+        }
+      };
+      return (
+        <div class="ap-problem-details-body">
+          <Show when={signInRecovery()?.currentLoginOrigin}>
+            {(origin) => <p data-testid="current-sign-in-origin">{t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></p>}
+          </Show>
+          <p>{t("app.problem.signInReferenceHint")}</p>
+          <textarea
+            ref={field}
+            readOnly
+            rows={4}
+            value={reference}
+            aria-label={t("app.problem.signInReferenceTitle")}
+            style={{ width: "100%", "box-sizing": "border-box" }}
+          />
+          <Button variant="secondary" type="button" onClick={() => void copy()}>
+            {t("app.problem.signInReferenceCopy")}
+          </Button>
+          <Show when={status()}>
+            {(result) => <p role="status">{t(result() === "copied"
+              ? "app.problem.signInReferenceCopied" : "app.problem.signInReferenceSelect")}</p>}
+          </Show>
+        </div>
+      );
+    }}</Show>
+  );
+  const signInSupportDetails = () => (
+    <details class="ap-problem-details" data-testid="sign-in-support-reference">
+      <summary>{t("app.problem.signInReferenceTitle")}</summary>
+      {signInSupportBody()}
+    </details>
+  );
+  const signInStatus = (insideDetails = false) => (
+    <Show when={signInRecoveryWithoutProblem()}>
+      {(recovery) => <div data-testid="sign-in-recovery-help">
+        <p class="ap-muted">
+          <span role="status" data-testid="sign-in-recovery-status">
+            {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
+          </span>{" "}
+          <a class="ap-problem-run-link" href="/support">{t("app.problem.signInSupport")}</a>
+        </p>
+        {insideDetails
+          ? <div data-testid="sign-in-support-reference">{signInSupportBody()}</div>
+          : signInSupportDetails()}
+      </div>}
+    </Show>
+  );
+  const detailsDisclosure = (runId: string, extra?: JSX.Element) => (
     <details class="ap-problem-details">
       <summary>{t("app.problem.details")}</summary>
       <div class="ap-problem-details-body">
+        {extra}
         <a
           class="ap-problem-run-link"
           href={`/runs/${encodeURIComponent(runId)}`}
@@ -354,13 +493,12 @@ export default function AppAttentionSection(props: {
       case "fix_connection":
         if (props.canFixConnection === false) return null;
         return (
-          <Button
-            variant={variant}
-            type="button"
-            onClick={() => props.actions.fixConnection()}
-          >
-            {t("app.action.fixConnection")}
-          </Button>
+          <>
+            <Button variant={variant} type="button" onClick={() => props.actions.fixConnection()}>
+              {t(connectionRecoveryCopy(problem.connectionStatus).action)}
+            </Button>
+            <Show when={lead && isPrimary(problem, "fix_connection")}>{detachButton()}</Show>
+          </>
         );
       case "continue_install":
         return (
@@ -385,18 +523,74 @@ export default function AppAttentionSection(props: {
             {t("app.problem.screenRetry")}
           </Button>
         );
-      default:
+      default: {
+        const retry = () => isPrimary(problem, "retry") && props.revisionRetry?.runId === problem.runId
+          ? props.revisionRetry : undefined;
+        const quote = () => {
+          const value = retry();
+          return value?.status === "ready" ? value : undefined;
+        };
+        const refusal = () => {
+          const value = retry();
+          return value?.status === "unavailable" ? value : undefined;
+        };
+        const busy = () => props.startingAction === "retry";
+        const disabled = () => props.busy && !busy();
         return (
-          <Button
-            variant={variant}
-            type="button"
-            busy={props.startingAction === "retry"}
-            disabled={props.busy && props.startingAction !== "retry"}
-            onClick={() => props.actions.retry(problem)}
-          >
-            {t(!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry")}
-          </Button>
+          <Switch fallback={
+            <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
+              onClick={() => props.actions.retry(problem)}>
+              {t(!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry")}
+            </Button>
+          }>
+            <Match when={isPrimary(problem, "retry") && props.initialRetry?.runId === problem.runId && props.initialRetry} keyed>
+              {(scope) => <InitialRetryButton scope={scope} busy={busy()} blocked={disabled()}
+                failed={() => Boolean(props.error)} submit={async (offer) => props.actions.retry(problem, undefined, offer)} />}
+            </Match>
+            <Match when={retry()?.status === "checking" || (isPrimary(problem, "retry") && props.checkingRetry)}>
+              <p role="status">{t("app.version.checkingCost")}</p>
+            </Match>
+            <Match when={isPrimary(problem, "retry") && props.retryTermsUnavailable}>
+              <RetryTermsUnavailable refresh={props.actions.recheckRetry} />
+            </Match>
+            <Match when={refusal()}>
+              {(failed) => <>
+                <p role="alert">{failed().reason}</p>
+                <RevisionRecoveryLink reason={failed().operatorStatus} onReturn={props.actions.recheckRetry} />
+                <Button type="button" variant="ghost" size="sm" disabled={props.busy}
+                  onClick={props.actions.recheckRetry}>
+                  {t("app.version.recheckDestination")}
+                </Button>
+              </>}
+            </Match>
+            <Match when={isPrimary(problem, "retry") && !!problem.runId &&
+                props.customerRetryRunId === problem.runId && props.customerPlanPreview} keyed>
+              {(preview) => <CustomerPlanAction preview={preview}
+                retryRunId={problem.runId} busy={busy()} blocked={disabled()}
+                submit={props.actions.reviewCustomerPlan} />}
+            </Match>
+            <Match when={quote()}>
+              {(offer) => <div class="ap-retry-offer" data-testid="retry-revision-offer">
+                <p>{t("app.version.retryTarget")} · <bdi>{offer().ref}</bdi></p>
+                <Show when={offer().destination.customerExecutionDestination}
+                  fallback={<>
+                    <p>{t("app.version.retryPrice")}</p>
+                    <details>
+                      <summary>{t("app.version.costDetails")}</summary>
+                      <p>{t("app.version.operatorCostDetails")}</p>
+                    </details>
+                  </>}>
+                  {(destination) => <p><bdi>{destination().destinationLabel}</bdi> · {t("app.version.retryOwnPrice")}</p>}
+                </Show>
+                <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
+                  onClick={() => props.actions.retry(problem, offer())}>
+                  {t("app.version.retryAction")}
+                </Button>
+              </div>}
+            </Match>
+          </Switch>
         );
+      }
     }
   };
 
@@ -407,6 +601,10 @@ export default function AppAttentionSection(props: {
           ? "ap-problem ap-problem-info"
           : problem().severity === "warning"
             ? "ap-problem ap-problem-warn"
+            : checkingApply(problem())
+              ? "ap-problem ap-problem-info"
+              : isSavedPartialInstallFailure(problem())
+              ? "ap-problem ap-problem-warn"
             : "ap-problem"
       }
       data-problem={problem().code}
@@ -443,11 +641,15 @@ export default function AppAttentionSection(props: {
             )}
           </Show>
         </Match>
+        <Match when={problem().code === "oidc_issuer_mismatch"}>
+          <strong>{t("app.problem.signInChanged")}</strong>
+          <p>{t(app().viewerRole === "owner" ? "app.problem.signInOwner" : "app.problem.signInMember")}</p>
+        </Match>
         <Match when={problem().code === "connection_unavailable"}>
-          <strong>{t("app.problem.connection")}</strong>
+          <strong>{t(connectionRecoveryCopy(problem().connectionStatus).title)}</strong>
           <Show
             when={props.canFixConnection === false}
-            fallback={<p>{t("app.problem.connectionHint")}</p>}
+            fallback={<p>{t(connectionRecoveryCopy(problem().connectionStatus).hint)}</p>}
           >
             <p class="ap-detail" data-testid="connection-owner-only">
               {t("app.problem.connectionOwnerOnly")}
@@ -456,7 +658,7 @@ export default function AppAttentionSection(props: {
         </Match>
         <Match when={problem().code === "policy_blocked"}>
           <strong>{t("app.problem.policyBlocked")}</strong>
-          <Show when={problem().dismissible}>
+          <Show when={problem().dismissible && app().screens.length > 0}>
             <p class="ap-notice" data-testid="healthy-app-reassurance">
               {t("app.problem.healthyStillRunning")}
             </p>
@@ -467,17 +669,24 @@ export default function AppAttentionSection(props: {
           </Show>
         </Match>
         <Match when={problem().code === "run_failed"}>
-          <strong>{t(failedRunTitle(problem()))}</strong>
-          <Show when={problem().dismissible}>
+          <Show when={!checkingApply(problem())}>
+            <strong>{t(isSavedPartialInstallFailure(problem())
+              ? "app.problem.initialInstallPartial" : failedRunTitle(problem()))}</strong>
+          </Show>
+          <Show when={!checkingApply(problem()) && problem().dismissible && app().screens.length > 0 && !isSavedPartialInstallFailure(problem())}>
             <p class="ap-notice" data-testid="healthy-app-reassurance">
               {t("app.problem.healthyStillRunning")}
             </p>
           </Show>
-          <p>{runFailureHint(problem().errorCode)}</p>
+          <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem()) &&
+            !(problem().runType === "plan" &&
+              (problem().errorCode === "plan_failed" || problem().errorCode === "opentofu_plan_failed"))}>
+            <p>{runFailureHint(problem().errorCode)}</p>
+          </Show>
         </Match>
         <Match when={problem().code === "capsule_error"}>
           <strong>{t("app.problem.error")}</strong>
-          <p>{t("app.problem.errorHint")}</p>
+          <p>{runRequiresStateCheck(problem()) ? runFailureHint(problem().errorCode) : t("app.problem.errorHint")}</p>
         </Match>
         <Match when={problem().code === "install_incomplete"}>
           <strong>{t("app.problem.installIncomplete")}</strong>
@@ -494,16 +703,22 @@ export default function AppAttentionSection(props: {
       </Switch>
       <div class="ap-row-actions">
         {actionButton(problem(), lead)}
+        <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
+          <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>
+        </Show>
         <Show when={problem().code === "drift_detected" && props.actions.reviewDrift}>
-          <Button
-            variant="secondary"
-            type="button"
+          <Show when={props.customerPlanPreview} keyed fallback={<Button
+            variant="secondary" type="button"
             busy={props.startingAction === "review_drift"}
             disabled={props.busy && props.startingAction !== "review_drift"}
-            onClick={() => props.actions.reviewDrift?.()}
-          >
+            onClick={() => props.actions.reviewDrift?.()}>
             {t("app.problem.driftCheckReview")}
-          </Button>
+          </Button>}>
+            {(preview) => <CustomerPlanAction preview={preview}
+              busy={props.startingAction === "review_drift"}
+              blocked={props.busy && props.startingAction !== "review_drift"}
+              submit={props.actions.reviewCustomerPlan} />}
+          </Show>
         </Show>
         <Show when={problem().dismissible && props.actions.dismissPlan}>
           <Button
@@ -522,7 +737,7 @@ export default function AppAttentionSection(props: {
           when={
             problem().code === "install_incomplete" &&
             props.canUninstall !== false &&
-            app().uninstall.mode === "discard" &&
+            app().uninstall.mode === "discard" && !outcomeUnknown() &&
             props.actions.discardDraft
           }
         >
@@ -537,6 +752,9 @@ export default function AppAttentionSection(props: {
           </Button>
         </Show>
       </div>
+      <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
+        {signInSupportDetails()}
+      </Show>
       <Show when={problem().runId}>{(runId) => detailsDisclosure(runId())}</Show>
     </article>
   );
@@ -545,26 +763,40 @@ export default function AppAttentionSection(props: {
     <Show when={visible()}>
       <AppSection
         id="attention"
+        visuallyHiddenTitle={app().state === "needs_attention" && !showUninstallCard() &&
+          (hasActionableProblem() || pendingRecoveryReview(app()))}
         title={
           showUninstallCard()
-            ? t("app.uninstall.title")
+            ? t(detachOnFailedRemoval() ? "app.uninstall.failedTitle" : "app.uninstall.title")
             : hasActionableProblem()
               ? t("app.problem.title")
-              : onlyNotices()
+              : onlyNotices() || completedNoticeOnly()
                 ? t("app.problem.noticeTitle")
                 : t("app.progress.title")
         }
         testId="app-problems"
       >
         <div class="ap-problems">
+          <Show when={startingSavedReview()}>
+            <p class="ap-muted" role="status" data-progress="remaining-review">{t("app.review.loading")}</p>
+          </Show>
           <Show when={showUninstallCard()}>
-            <article class="ap-problem ap-problem-warn" data-problem="uninstall">
-              <strong>{banner()}</strong>
-              <Show when={uninstallConnectionNotice()}>
-                {(notice) => <p>{t(notice())}</p>}
-              </Show>
-              <Show when={uninstallFailed()}>
-                {(problem) => <p>{runFailureHint(problem().errorCode)}</p>}
+            <article class="ap-problem" data-problem="uninstall"
+              classList={{ "ap-problem-warn": !detachOnFailedRemoval(), "ap-removal-options": detachOnFailedRemoval() }}>
+              <Show when={detachOnFailedRemoval()} fallback={
+                <>
+                  <strong>{banner()}</strong>
+                  <Show when={uninstallConnectionNotice()}>
+                    {(notice) => <p>{t(notice())}</p>}
+                  </Show>
+                  <Show when={uninstallFailed()}>
+                    {(problem) => <p>{runFailureHint(problem().errorCode)}</p>}
+                  </Show>
+                </>
+              }>
+                <strong>{t(undispatchedRemoval(app()) ? "app.uninstall.undispatchedTitle" : "app.problem.connectionErrorTitle")}</strong>
+                <p>{t(undispatchedRemoval(app()) ? "app.uninstall.undispatchedHint" : "app.uninstall.forceRemoveHint")}</p>
+                <Show when={!uninstallFailed()?.runId}><p>{runFailureHint(uninstallFailed()?.errorCode)}</p></Show>
               </Show>
               <Show when={authorizationBlocked()}>
                 <Show when={props.canUninstall !== false && scheduled()?.cancellable === true}>
@@ -573,6 +805,7 @@ export default function AppAttentionSection(props: {
               </Show>
               <Show when={exportNote()}>{(note) => <p>{note()}</p>}</Show>
               <div class="ap-row-actions">
+                <Show when={detachOnFailedRemoval()}>{detachButton()}</Show>
                 <Show when={offerCancel()}>
                   <Button
                     variant="secondary"
@@ -605,7 +838,6 @@ export default function AppAttentionSection(props: {
                       when={
                         props.canUninstall !== false &&
                         !outcomeUnknown() &&
-                        !runMutationOutcomeUnknown(problem()) &&
                         !uninstallConnectionNotice()
                       }
                     >
@@ -624,7 +856,7 @@ export default function AppAttentionSection(props: {
                 <Show
                   when={
                     uninstallConnectionNotice() === "app.uninstall.connectionUnavailable" &&
-                    props.canUninstall !== false &&
+                    props.canUninstall !== false && !detachOnFailedRemoval() &&
                     app().primaryAction !== "fix_connection"
                   }
                 >
@@ -636,9 +868,6 @@ export default function AppAttentionSection(props: {
                   </Button>
                 </Show>
               </div>
-              <Show when={uninstallFailed()?.runId}>
-                {(runId) => detailsDisclosure(runId())}
-              </Show>
               <Show when={recoveryKey()} keyed>
                 {(_scope) => (
                   <AppUninstallConnectionRecovery
@@ -648,6 +877,20 @@ export default function AppAttentionSection(props: {
                     onReview={props.actions.reviewUninstallWithConnection}
                   />
                 )}
+              </Show>
+              <Show when={uninstallFailed()?.runId}>
+                {(runId) => detailsDisclosure(runId(), (
+                  <Show when={detachOnFailedRemoval()}>
+                    <p>{runFailureHint(uninstallFailed()?.errorCode)}</p>
+                    <Show when={props.actions.removalAlternative}>
+                      {(action) => <Button type="button" variant="secondary" data-testid="app-removal-alternative" busy={action().busy}
+                        disabled={!action().busy && (props.busy || props.uninstallBusy)} onClick={() => action().run()}>
+                        {t(action().label)}
+                      </Button>}
+                    </Show>
+                    {signInStatus(true)}
+                  </Show>
+                ))}
               </Show>
             </article>
           </Show>
@@ -680,6 +923,8 @@ export default function AppAttentionSection(props: {
             </details>
           </Show>
 
+          <Show when={!detachOnFailedRemoval() || !uninstallFailed()?.runId}>{signInStatus()}</Show>
+
           <Show when={screenProblemsUnknown()}>
             <p class="ap-muted" role="status" data-incomplete="screen_problems">
               {t("app.incomplete.screen_problems")}
@@ -692,8 +937,10 @@ export default function AppAttentionSection(props: {
                 class="ap-problem ap-problem-info"
                 data-problem="review-waiting"
               >
-                <strong>{t("app.progress.reviewWaiting")}</strong>
-                <p>{t("app.progress.reviewWaitingHint")}</p>
+                <strong>{t(isAppRemovalRun(review().runType)
+                  ? "app.progress.uninstallWaiting" : "app.progress.reviewWaiting")}</strong>
+                <p>{t(isAppRemovalRun(review().runType)
+                  ? "app.progress.uninstallWaitingHint" : "app.progress.reviewWaitingHint")}</p>
                 <div class="ap-row-actions">
                   <Button
                     variant="secondary"

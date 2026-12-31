@@ -30,7 +30,6 @@ import {
   clearLegacyStoreInstallReceipts,
   relatedStoreInstalls,
   storeBase,
-  type StoreDirectInstallHandoff,
   type StoreInstalledProjectionHandoff,
   useInstalledAppsSource,
   useInstalledAppTargets,
@@ -51,7 +50,6 @@ export interface StoreListingHandoff {
   readonly target: string;
   readonly listing: TcsListing;
   readonly entryProjection?: StoreInstalledProjectionHandoff;
-  readonly entryDirectInstall?: StoreDirectInstallHandoff;
 }
 
 export interface StorePageProps {
@@ -231,6 +229,11 @@ export default function StorePage(props: StorePageProps) {
           rows.splice(slot++, 0, { ...item, stage: "refreshing" });
         }
       }
+      // The first authorized read may already be complete, with no previous
+      // activity to keep while the installed inventory catches up.
+      const completed = update.completion;
+      if (completed?.capsuleId && !ids.has(completed.capsuleId) &&
+        !rows.some(row => row.attemptId === completed.attemptId)) rows.push(completed);
     }
     return rows;
   }, []);
@@ -245,7 +248,7 @@ export default function StorePage(props: StorePageProps) {
   createEffect(() => {
     setDocumentTitle(t("installStore.title"));
   });
-  const openStoreListing = (listing: TcsListing, directInstall: boolean) => {
+  const choose = (listing: TcsListing) => {
     const target = `/new?${buildNewQuery(listing)}`;
     const projection = readyOrUndefined(installedApps);
     const base = storeBase(listing.primaryServer);
@@ -265,23 +268,12 @@ export default function StorePage(props: StorePageProps) {
         workspaceId, sessionIsCurrent, projection,
       }
       : undefined;
-    const entryDirectInstall: StoreDirectInstallHandoff | undefined = directInstall && base && listing.id && sourceIdentity
-      ? {
-        route: target, base, listingId: listing.id, sourceIdentity,
-        principalId: props.principalId, accountId: props.accountId,
-        workspaceId, sessionIsCurrent,
-      }
-      : undefined;
-    props.onOpenListing({ target, listing, entryProjection, entryDirectInstall });
+    props.onOpenListing({ target, listing, entryProjection });
   };
-  // Selecting a listing card opens its read-only detail page.
-  const choose = (listing: TcsListing) => openStoreListing(listing, false);
-  // Clicking the card's primary Install button arms a 1-tap direct install.
   const checkingInstalls = (listing: TcsListing) =>
     props.installActivity.loading(listing.source.url) || props.installActivity.unavailable(listing.source.url) ||
     relatedStoreInstalls(storeInstallActivities(),
       visibleInstalled()?.installedApps ?? [], listing.source).length > 0;
-  const installFromStore = (listing: TcsListing) => openStoreListing(listing, !checkingInstalls(listing));
   return (
     <div class="iv-page iv-browse-page">
       <header class="iv-hero iv-page-heading">
@@ -312,6 +304,7 @@ export default function StorePage(props: StorePageProps) {
       <section class="iv-catalogue iv-catalogue-browse" aria-label={t("installStore.browseTitle")}>
         <StoreBrowser
           locale={locale()}
+          placementScope={JSON.stringify([props.principalId, props.accountId, currentWorkspaceId() || null])}
           catalogCache={props.catalogCache}
           installedApps={visibleInstalled()?.installedApps}
           installActivities={storeInstallActivities()}
@@ -323,7 +316,6 @@ export default function StorePage(props: StorePageProps) {
           checkingRoutes={checkingRoutes()}
           checkingRoute={checkingRoute}
           openRoutes={openRoutes()}
-          onConfigure={installFromStore}
           onOpenActivity={openActivity}
           onPreloadListing={props.onPreloadListing}
           onSelectListing={choose}

@@ -104,10 +104,15 @@ test("public InstallConfig projection omits private Run file slot declarations",
   const projected = publicInstallConfigRecord({
     ...installConfig(),
     privateRunFiles: [{ slot: "worker-state" }],
+    moduleSecretNames: ["access_passcode"],
+    moduleSecretGeneration: "icfg_reviewed_generation",
   });
 
   expect(projected).not.toHaveProperty("privateRunFiles");
+  expect(projected).not.toHaveProperty("moduleSecretNames");
+  expect(projected).not.toHaveProperty("moduleSecretGeneration");
   expect(JSON.stringify(projected)).not.toContain("worker-state");
+  expect(JSON.stringify(projected)).not.toContain("access_passcode");
 });
 
 test("generic OpenTofu provenance makes every variable value write-only", () => {

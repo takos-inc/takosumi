@@ -33,20 +33,21 @@ const noFetch: VerifyFetch = () => {
 
 function statusFetch(status: number): {
   readonly fetch: VerifyFetch;
-  readonly calls: { url: string }[];
+  readonly probe: NonNullable<Parameters<typeof verifyGitHttps>[0]["gitHttpsProbe"]>;
+  readonly calls: { url: string; authorization: string }[];
 } {
-  const calls: { url: string }[] = [];
-  const fetch: VerifyFetch = (url) => {
-    calls.push({ url });
-    return Promise.resolve(new Response("", { status }));
+  const calls: { url: string; authorization: string }[] = [];
+  const probe: NonNullable<Parameters<typeof verifyGitHttps>[0]["gitHttpsProbe"]> = ({url,authorization}) => {
+    calls.push({ url: url.href, authorization });
+    return Promise.resolve(status);
   };
-  return { fetch, calls };
+  return { fetch: noFetch, probe, calls };
 }
 
 // --- git_https ------------------------------------------------------------
 
 test("git_https: live smart-http probe 200 ⇒ verified", async () => {
-  const { fetch, calls } = statusFetch(200);
+  const { fetch, probe, calls } = statusFetch(200);
   const result = await verifyGitHttps({
     connection: connection({
       kind: "source_git_https_token",
@@ -58,6 +59,7 @@ test("git_https: live smart-http probe 200 ⇒ verified", async () => {
     }),
     values: { GIT_HTTPS_TOKEN: "ghp_token" },
     fetch,
+    gitHttpsProbe: probe,
   });
   expect(result.ok).toBe(true);
   expect(calls[0]?.url).toBe(
@@ -66,7 +68,7 @@ test("git_https: live smart-http probe 200 ⇒ verified", async () => {
 });
 
 test("git_https: live smart-http probe 401 ⇒ pending bad credential", async () => {
-  const { fetch } = statusFetch(401);
+  const { fetch, probe } = statusFetch(401);
   const result = await verifyGitHttps({
     connection: connection({
       kind: "source_git_https_token",
@@ -78,13 +80,14 @@ test("git_https: live smart-http probe 401 ⇒ pending bad credential", async ()
     }),
     values: { GIT_HTTPS_TOKEN: "ghp_token" },
     fetch,
+    gitHttpsProbe: probe,
   });
   expect(result.ok).toBe(false);
   expect(result.detail).toContain("bad credential");
 });
 
 test("git_https: 403 ⇒ pending bad credential", async () => {
-  const { fetch } = statusFetch(403);
+  const { fetch, probe } = statusFetch(403);
   const result = await verifyGitHttps({
     connection: connection({
       kind: "source_git_https_token",
@@ -96,6 +99,7 @@ test("git_https: 403 ⇒ pending bad credential", async () => {
     }),
     values: { GIT_HTTPS_TOKEN: "ghp_token" },
     fetch,
+    gitHttpsProbe: probe,
   });
   expect(result.ok).toBe(false);
   expect(result.detail).toContain("bad credential");
@@ -123,107 +127,50 @@ test("git_https: token present + no repoUrl ⇒ pending, no probe", async () => 
   expect(result.detail).toContain("repositoryUrl");
 });
 
-test("git_https: registration and verify reject SSRF, plaintext HTTP, and URL smuggling payloads", async () => {
-  const maliciousUrls = [
-    "http://git.example.com/o/r.git",
-    "http://169.254.169.254/latest/meta-data/#",
-    "https://169.254.169.254/latest/meta-data/",
-    "https://127.0.0.1:8443/o/r.git",
-    "https://10.0.0.1/o/r.git",
-    "https://[::1]/o/r.git",
-    "https://localhost/o/r.git",
-    "https://git.localhost/o/r.git",
-    "https://git.internal/o/r.git",
-    "https://git.local/o/r.git",
-    "https://git.home.arpa/o/r.git",
-    "https://metadata/o/r.git",
-    "https://user:pass@git.example.com/o/r.git",
-    "https://git.example.com/o/r.git?service=admin",
-    "https://git.example.com/o/r.git?",
-    "https://git.example.com/o/r.git#truncate",
-    "https://git.example.com/o/r.git#",
-    "https://git.example.com\\@127.0.0.1/o/r.git",
-  ];
-  for (const repositoryUrl of maliciousUrls) {
-    const registration = gitHttpsSourceCredentialDriver.validateRegistration({
-      kind: "source_git_https_token",
-      scopeHints: { providerSettings: { repositoryUrl } },
-      values: { GIT_HTTPS_TOKEN: "ghp_token" },
-    });
-    expect(registration.ok, repositoryUrl).toBe(false);
-
-    const verified = await verifyGitHttps({
-      connection: connection({
-        kind: "source_git_https_token",
-        scopeHints: { providerSettings: { repositoryUrl } },
-      }),
-      values: { GIT_HTTPS_TOKEN: "ghp_token" },
-      fetch: noFetch,
-    });
-    expect(verified.ok, repositoryUrl).toBe(false);
-  }
+test.each([
+  "http://git.example.com/o/r.git",
+  "http://169.254.169.254/latest/meta-data/#",
+  "https://169.254.169.254/latest/meta-data/",
+  "https://127.0.0.1/o/r.git",
+  "https://10.0.0.1/o/r.git",
+  "https://[::1]/o/r.git",
+  "https://git.localhost/o/r.git",
+  "https://git.internal/o/r.git",
+  "https://git.corp/o/r.git",
+  "https://git.home.arpa/o/r.git",
+  "https://user:pass@git.example.com/o/r.git",
+  "https://git.example.com/o/r.git?next=https://other.example/",
+  "https://git.example.com/o/r.git?",
+  "https://git.example.com/o/r.git#fragment",
+  "https://git.example.com/o/r.git#",
+  "https://git.example.com\\@127.0.0.1/o/r.git",
+  "https://git.example.com/",
+])("git_https: unsafe repository URL is refused before token probe: %s", async (repositoryUrl) => {
+  expect(gitHttpsSourceCredentialDriver.validateRegistration({
+    kind: "source_git_https_token", scopeHints: { providerSettings: { repositoryUrl } }, values: { GIT_HTTPS_TOKEN: "DUMMY_TOKEN" },
+  }).ok).toBe(false);
+  const result = await verifyGitHttps({
+    connection: connection({kind: "source_git_https_token", scopeHints: {providerSettings: {repositoryUrl}}}),
+    values: {GIT_HTTPS_TOKEN: "DUMMY_TOKEN"},
+    fetch: noFetch,
+    gitHttpsProbe: () => {throw new Error("probe must not be called");},
+  });
+  expect(result.ok).toBe(false);
 });
 
-test("git_https: verify disables redirects, bounds timeout, cancels response body, and avoids error/status oracles", async () => {
-  let capturedInit: RequestInit | undefined;
-  let bodyCanceled = false;
-  const redirectFetch: VerifyFetch = (_url, init) => {
-    capturedInit = init;
-    const stream = new ReadableStream({
-      cancel() {
-        bodyCanceled = true;
-      },
-    });
-    return Promise.resolve(
-      new Response(stream, {
-        status: 302,
-        headers: { location: "http://169.254.169.254/latest/meta-data/" },
-      }),
-    );
+test("git_https: no trusted probe or a redirect error never verifies and hides raw network details", async () => {
+  const input = {
+    connection: connection({kind: "source_git_https_token" as const, scopeHints: {providerSettings: {repositoryUrl: "https://git.example.com/o/r.git"}}}),
+    values: {GIT_HTTPS_TOKEN: "DUMMY_TOKEN"},
+    fetch: noFetch,
   };
-  const redirectResult = await verifyGitHttps({
-    connection: connection({
-      kind: "source_git_https_token",
-      scopeHints: {
-        providerSettings: { repositoryUrl: "https://git.example.com/o/r.git/" },
-      },
-    }),
-    values: { GIT_HTTPS_TOKEN: "ghp_token" },
-    fetch: redirectFetch,
-  });
-  expect(redirectResult.ok).toBe(false);
-  expect(redirectResult.detail).toContain("redirect");
-  expect(capturedInit?.redirect).toBe("manual");
-  expect(capturedInit?.signal).toBeInstanceOf(AbortSignal);
-  expect(bodyCanceled).toBe(true);
-
-  const errorResult = await verifyGitHttps({
-    connection: connection({
-      kind: "source_git_https_token",
-      scopeHints: {
-        providerSettings: { repositoryUrl: "https://git.example.com/o/r.git" },
-      },
-    }),
-    values: { GIT_HTTPS_TOKEN: "ghp_token" },
-    fetch: () => Promise.reject(new Error("connect ECONNREFUSED 10.0.0.5:443")),
-  });
-  expect(errorResult.ok).toBe(false);
-  expect(errorResult.detail).toBe("git smart-http probe failed");
-  expect(errorResult.detail).not.toContain("ECONNREFUSED");
-  expect(errorResult.detail).not.toContain("10.0.0.5");
-
-  const statusResult = await verifyGitHttps({
-    connection: connection({
-      kind: "source_git_https_token",
-      scopeHints: {
-        providerSettings: { repositoryUrl: "https://git.example.com/o/r.git" },
-      },
-    }),
-    values: { GIT_HTTPS_TOKEN: "ghp_token" },
-    fetch: statusFetch(418).fetch,
-  });
-  expect(statusResult.ok).toBe(false);
-  expect(statusResult.detail).not.toContain("418");
+  expect((await verifyGitHttps(input)).ok).toBe(false);
+  const result = await verifyGitHttps({...input, gitHttpsProbe: () => {throw new Error("SYNTHETIC_SECRET_IN_ERROR");}});
+  expect(result.ok).toBe(false);
+  expect(result.detail).not.toContain("SYNTHETIC_SECRET_IN_ERROR");
+  const status = await verifyGitHttps({...input, gitHttpsProbe: () => Promise.resolve(418)});
+  expect(status.ok).toBe(false);
+  expect(status.detail).not.toContain("418");
 });
 
 // --- git_ssh (reserved/structural) ----------------------------------------

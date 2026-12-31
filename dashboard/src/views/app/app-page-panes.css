@@ -71,11 +71,23 @@
 .ap-more-notices > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; border-radius: var(--tg-r-sm); }
 
 /* Problems — calm hairline surface + soft semantic tint (zero heavy side-stripe). */
+/* A visible explanation replaces the generic status. Other panes, loading
+   states and the separate sharing badge retain their own labels. */
+.ap-page[data-app-state="needs_attention"]:has(#attention:not([hidden]) > .ap-problems > .ap-problem) .ap-header-status {
+  display: none;
+}
 .ap-problems { display: grid; gap: var(--tg-s-3); }
 .ap-problem { display: grid; gap: var(--tg-s-2); padding: var(--tg-s-4); border: 1px solid var(--tg-danger-border); border-radius: var(--tg-r-lg); background: var(--tg-danger-soft); min-width: 0; }
 .ap-problem-warn { border-color: var(--tg-warn-border); background: var(--tg-warn-soft); }
+.ap-problem.ap-removal-options,
+.ap-problem[data-problem="oidc_issuer_mismatch"],
+.ap-problem[data-problem="connection_unavailable"] { padding: 0; border: 0; background: none; }
+.ap-removal-options > .ap-row-actions { margin-block-start: var(--tg-s-2); }
+.ap-removal-options > .ap-row-actions .tg-btn { min-height: 44px; }
 .ap-problem-info { border-color: var(--tg-info-border); background: var(--tg-info-soft); }
 .ap-problem p { margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
+.ap-retry-offer { display: grid; justify-items: start; gap: var(--tg-s-2); min-width: 0; overflow-wrap: anywhere; }
+.ap-retry-offer p { text-wrap: balance; }
 .ap-problem .ap-detail { font-size: var(--tg-fs-xs); }
 
 /* Facts (current version, source, applied). */
@@ -84,6 +96,10 @@
 .ap-facts dd { margin: var(--tg-s-1) 0 0; min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .ap-version-target { overflow-wrap: anywhere; }
 .ap-version-form label { max-width: 28rem; }
+.ap-published-tag { display: flex; flex-wrap: wrap; gap: var(--tg-s-2); align-items: center; margin-block: var(--tg-s-2) var(--tg-s-4); }
+.ap-published-tag p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.ap-published-tag [role="status"] { flex-basis: 100%; font-weight: 600; }
+.ap-published-tag .tg-btn { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
 /* Rows (previous versions, hosted resources, links) — one flat hairline-divided group. */
 .ap-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0; padding: 0; border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); overflow: hidden; list-style: none; }

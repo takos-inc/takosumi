@@ -75,10 +75,20 @@ export function gitDraftOrigin(location: Location): InstallHistoryState | undefi
   return id && installHistoryDrafts.has(id) ? { takosumiGitOrigin: id } : undefined;
 }
 
-export function copyGitDraft(location: Location, owner: GitDraftOwner, git: string | undefined): InstallHistoryState | undefined {
+function originalGitDraft(location: Location, owner: GitDraftOwner) {
   const origin = (installHistoryState(location) as InstallHistoryState | null)?.takosumiGitOrigin;
   const draft = origin ? installHistoryDrafts.get(origin) : undefined;
-  if (!git || !draft?.value || draft.scope !== gitDraftScope(owner) || !draft.sessionIsCurrent()) return;
+  return draft?.scope === gitDraftScope(owner) && draft.sessionIsCurrent() ? draft : undefined;
+}
+
+/** Presentation only. Copying an earlier entry still requires an exact source match. */
+export function cameFromGitForm(location: Location, owner: GitDraftOwner): boolean {
+  return Boolean(originalGitDraft(location, owner));
+}
+
+export function copyGitDraft(location: Location, owner: GitDraftOwner, git: string | undefined): InstallHistoryState | undefined {
+  const draft = originalGitDraft(location, owner);
+  if (!git || !draft?.value) return;
   const source = parseInstallPrefillFromInput(draft.value) ?? { git: draft.value };
   const query = new URLSearchParams(withInstallAttempt(location.search, undefined));
   query.delete(CHOOSE_STORE_CONFIGURATION_PARAM);

@@ -16,18 +16,12 @@ import type {
   SourceCredentialVerifyDriver,
 } from "../../core/adapters/vault/driver_ports.ts";
 import { mintGitSourceCredential } from "./credentials.ts";
-import {
-  gitHostScope,
-  gitProviderSettings,
-  parsePublicHttpsGitRepositoryUrl,
-} from "./settings.ts";
-
-const GIT_HTTPS_VERIFY_TIMEOUT_MS = 10_000;
+import { gitHostScope, gitProviderSettings, publicGitHttpsRepositoryUrl } from "./settings.ts";
 
 export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
   connection,
   values,
-  fetch,
+  gitHttpsProbe,
 }) => {
   const token = values[GIT_HTTPS_TOKEN_ENV];
   if (!token) {
@@ -36,46 +30,40 @@ export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
       detail: `git https connection has no ${GIT_HTTPS_TOKEN_ENV}`,
     };
   }
-  const repoUrl = gitProbeUrl(connection.scopeHints);
+  const repoUrl = publicGitHttpsRepositoryUrl(gitProviderSettings(connection.scopeHints).repositoryUrl);
   if (!repoUrl) {
     return {
       ok: false,
       detail:
-        "git https connection requires a public HTTPS scopeHints.providerSettings.repositoryUrl for a live smart-HTTP probe",
+        "git https connection is missing scopeHints.providerSettings.repositoryUrl for a live smart-HTTP probe",
     };
   }
   const username =
     gitProviderSettings(connection.scopeHints).username ?? "x-access-token";
-  const probeUrl = new URL(repoUrl.toString());
-  const normalizedPath = probeUrl.pathname.replace(/\/+$/u, "");
-  probeUrl.pathname = `${normalizedPath}/info/refs`;
-  probeUrl.search = "?service=git-upload-pack";
-  probeUrl.hash = "";
-  if (
-    probeUrl.protocol !== "https:" ||
-    probeUrl.origin !== repoUrl.origin ||
-    probeUrl.username.length > 0 ||
-    probeUrl.password.length > 0
-  ) {
-    return {
-      ok: false,
-      detail:
-        "git https connection requires a public HTTPS scopeHints.providerSettings.repositoryUrl for a live smart-HTTP probe",
-    };
+  if (!gitHttpsProbe) {
+    return { ok: false, detail: "git smart-http probe has no trusted HTTPS transport" };
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GIT_HTTPS_VERIFY_TIMEOUT_MS);
-  let response: Response;
+  // URL construction keeps the credential on the already-approved origin.
+  const probeUrl = new URL(repoUrl.href);
+  probeUrl.pathname = `${repoUrl.pathname.replace(/\/+$/u, "")}/info/refs`;
+  probeUrl.search = "?service=git-upload-pack";
+  if (probeUrl.origin !== repoUrl.origin || probeUrl.protocol !== "https:") {
+    return { ok: false, detail: "invalid Git HTTPS probe origin" };
+  }
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 10_000);
+  let status: number;
   try {
-    response = await fetch(probeUrl.toString(), {
-      method: "GET",
-      redirect: "manual",
-      signal: controller.signal,
-      headers: {
+    status = await Promise.race([
+      gitHttpsProbe({
+        url: probeUrl,
         authorization: `Basic ${basicAuth(username, token)}`,
-        "user-agent": "git/2.40 takosumi-vault-verify",
-      },
-    });
+        signal: abort.signal,
+      }),
+      new Promise<number>((_resolve, reject) =>
+        abort.signal.addEventListener("abort", () => reject(new Error("Git probe timed out")), { once: true }),
+      ),
+    ]);
   } catch {
     return {
       ok: false,
@@ -84,18 +72,11 @@ export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
   } finally {
     clearTimeout(timer);
   }
-  await response.body?.cancel().catch(() => undefined);
-  if (response.status === 200) return { ok: true };
-  if (response.status === 401 || response.status === 403) {
+  if (status === 200) return { ok: true };
+  if (status === 401 || status === 403) {
     return {
       ok: false,
       detail: "bad credential (git host rejected the token)",
-    };
-  }
-  if (response.status >= 300 && response.status < 400) {
-    return {
-      ok: false,
-      detail: "git smart-http probe rejected redirect",
     };
   }
   return {
@@ -222,18 +203,6 @@ function validateSingleValue(
     };
   }
   return { ok: true };
-}
-
-function gitProbeUrl(
-  scopeHints: Parameters<typeof gitProviderSettings>[0],
-): URL | undefined {
-  const parsed = parsePublicHttpsGitRepositoryUrl(
-    gitProviderSettings(scopeHints).repositoryUrl,
-  );
-  if (!parsed || parsed.pathname === "" || parsed.pathname === "/") {
-    return undefined;
-  }
-  return parsed;
 }
 
 function basicAuth(username: string, token: string): string {

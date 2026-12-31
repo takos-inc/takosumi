@@ -1,12 +1,19 @@
 import { expect, test } from "bun:test";
 
 import { SourcesService, type EnsureOwnedSourceRequest } from "../../../../core/domains/sources/mod.ts";
+import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
+import type { GitInstallPlanStore, StoredGitInstallPlan } from "../../../../core/domains/install-plans/store.ts";
+import { revisionSourceEvidence } from "../../../../core/domains/install-plans/revision-evidence.ts";
 import {
   ObjectKeyArtifactReferenceAllocator,
   type ArtifactReferenceAllocator,
 } from "../../../../core/adapters/storage/artifact-references.ts";
 import {
   InMemoryOpenTofuControlStore,
+  compatibilityCheckRunAdmissionMatches,
+  preserveStoredRunManagementAuthority,
+  publicStoredRun,
+  storeRunManagementAuthority,
   WorkspaceManagementAdmissionConflictError,
   type TransitionRunInput,
   type TransitionRunResult,
@@ -19,7 +26,8 @@ import type {
   ApplyRun,
   PlanRun,
 } from "@takosumi/internal/deploy-control-api";
-import type { Capsule } from "takosumi-contract/capsules";
+import type { AppExecutionApproval, Capsule } from "takosumi-contract/capsules";
+import type { Run } from "takosumi-contract/runs";
 import type { SourceSnapshot } from "takosumi-contract/sources";
 import type { StateVersion } from "takosumi-contract/state-versions";
 import { seedCapsuleModel } from "../../../helpers/deploy-control/model_fixture.ts";
@@ -312,6 +320,8 @@ class PausingSourceSnapshotLookupStore extends InMemoryOpenTofuControlStore {
 function makeService(
   overrides: {
     store?: InMemoryOpenTofuControlStore;
+    plans?: Pick<GitInstallPlanStore, "get">;
+    scheduledSourceSyncProfileId?: (runnerProfileId: string | undefined) => Promise<string | undefined>;
     artifactReferenceAllocator?: ArtifactReferenceAllocator;
     compatibilityAnalyzer?: CapsuleCompatibilityAnalyzer;
     enqueueSourceSync?: (d: {
@@ -346,6 +356,9 @@ function makeService(
   let counter = 0;
   const service = new SourcesService({
     store,
+    ...(overrides.plans ? { plans: overrides.plans } : {}),
+    ...(overrides.scheduledSourceSyncProfileId
+      ? { scheduledSourceSyncProfileId: overrides.scheduledSourceSyncProfileId } : {}),
     artifactReferenceAllocator:
       overrides.artifactReferenceAllocator ??
       new ObjectKeyArtifactReferenceAllocator(),
@@ -449,6 +462,49 @@ function ownedSourceRequest(overrides: Partial<EnsureOwnedSourceRequest> = {}): 
     createdAt: "2026-06-06T00:00:00.000Z", ...overrides,
   };
 }
+
+test("an app-reserved Source pins its installer and explicitly selected Runner before enqueue", async () => {
+  const request = ownedSourceRequest({ installingAccountId: "user_1" });
+  const plan = {
+    id: request.createdByInstallPlanId, workspaceId: request.workspaceId,
+    operation: "install", mode: "attempt", phase: "syncing_source", createdBy: "user_1",
+    actorSubject: "user_1", options: { runnerProfileId: "opentofu-default" },
+  } as StoredGitInstallPlan;
+  const dispatched: string[] = [];
+  const { store, service } = makeService({
+    plans: { get: async (id) => id === plan.id ? plan : undefined },
+    enqueueSourceSync: async ({ runId }) => { dispatched.push(runId); },
+  });
+  await store.putRunnerProfile(createDefaultRunnerProfiles(1_000)[0]!);
+  const { source } = await service.ensureOwnedSource(request);
+  const coordinator = {
+    ref: request.ref, path: request.path, runId: "ssr_selected00001",
+    snapshotId: "snap_selected00001", runnerProfileId: "opentofu-default",
+  };
+  await expect(service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "other_user"))
+    .rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+  expect(dispatched).toEqual([]);
+  const { run } = await service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "user_1");
+  expect(run).toMatchObject({ runnerProfileId: "opentofu-default", actorAccountId: "user_1" });
+  expect(dispatched).toEqual([run.id]);
+  await expect(store.putSourceSyncRun({ ...run, runnerProfileId: "other-profile" }))
+    .rejects.toThrow(/identity/u);
+});
+
+test("an existing app's observation uses its current InstallConfig Runner", async () => {
+  const { store, service } = makeService();
+  const base = createDefaultRunnerProfiles(1_000)[0]!;
+  await store.putRunnerProfile({ ...base, id: "opentofu-current", name: "Current Runner",
+    executorId: "opentofu.current", stateBackend: { kind: "operator-managed",
+      ref: "state://takosumi/current", lock: { kind: "operator", ref: "lock://takosumi/current" } } });
+  const { source, capsule } = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", sourceId: "src_current_runner", capsuleId: "cap_current_runner",
+    installConfig: { runnerId: "opentofu-current" },
+  });
+  expect((await store.getSource(source.id))?.ownerCapsuleId).toBe(capsule.id);
+  const { run } = await service.createSync(source.id);
+  expect(run.runnerProfileId).toBe("opentofu-current");
+});
 
 test("ensureOwnedSource rejects absolute backslash paths without storing a Source", async () => {
   for (const path of ["\\etc", "\\\\server\\share", "\\", ".\\C:\\etc",
@@ -773,6 +829,7 @@ test("app-owned Source sync pins a trusted actor and ownership epoch", async () 
   const { run } = await service.createSync(source.id, {}, undefined, "user_1");
   expect(run.actorAccountId).toBe("user_1");
   expect(run.ownershipEpoch).toBe(3);
+  expect(run.appManagementEpoch).toBe(0);
   expect((await store.getSourceSyncRun(run.id))?.actorAccountId).toBe("user_1");
 });
 
@@ -1042,6 +1099,40 @@ test("createSync pins a coordinator-requested Git ref without mutating Source de
     defaultRef: "main",
     defaultPath: "deploy/app",
   });
+});
+
+test("a revision Source sync accepts only the exact persisted coordinator plan", async () => {
+  let revision: StoredGitInstallPlan | undefined;
+  const queued: string[] = [];
+  const { store, service } = makeService({
+    plans: { get: async (id) => revision?.id === id ? revision : undefined },
+    enqueueSourceSync: async ({ runId }) => { queued.push(runId); },
+  });
+  const { source, capsule, installConfig } = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", capsuleId: "cap_revision", sourceId: "src_revision",
+  });
+  revision = {
+    id: "grp_0123456789abcdef", operation: "revision", workspaceId: "workspace_1",
+    actorSubject: "user_1", createdBy: "user_1", sourceId: source.id,
+    capsuleId: capsule.id, installConfigId: installConfig.id,
+    requestDigest: `sha256:${"a".repeat(64)}`,
+    source: { name: source.name, url: source.url, ref: "release/v2", path: "." },
+    revision: { targetRef: "release/v2", base: { capsuleStateGeneration: 0,
+      installConfigId: installConfig.id, installConfigDigest: `sha256:${"b".repeat(64)}` } },
+    phase: "syncing_source", installModulePath: ".",
+  } as StoredGitInstallPlan;
+  const evidence = await revisionSourceEvidence(revision as Parameters<typeof revisionSourceEvidence>[0]);
+  const coordinator = { ref: "release/v2", path: ".", runId: evidence.runId,
+    snapshotId: evidence.snapshotId, coordinatorPlanId: revision.id };
+  await expect(service.createSync(source.id, { intent: "manual_plan",
+    coordinator: { ...coordinator, runId: "ssr_0000000000000000" } }, undefined, "user_1"))
+    .rejects.toMatchObject({ details: { reason: "source_sync_identity_conflict" } });
+  expect(queued).toEqual([]);
+  const first = await service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "user_1");
+  expect(first.run.coordinatorPlanId).toBe(revision.id);
+  expect(queued).toEqual([evidence.runId]);
+  const replay = await service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "user_1");
+  expect(replay.run.id).toBe(first.run.id);
 });
 
 test("createSync never adopts a semantically similar run for a coordinator identity", async () => {
@@ -1728,6 +1819,55 @@ test("reconciliation converges an ownerless Source with one live applied Capsule
   expect(created).toHaveLength(1);
   expect(created[0]?.run).toMatchObject({ ref: adopted.ref, path: adopted.path });
   expect(await store.listSourceSyncRuns(seeded.source.id)).toHaveLength(1);
+});
+
+test("scheduled polling defers an ineligible saved Runner without a failed Run or config rewrite", async () => {
+  const selected: (string | undefined)[] = [];
+  const { store, service } = makeService({
+    scheduledSourceSyncProfileId: async (id) => { selected.push(id); return undefined; },
+  });
+  const { source, capsule } = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", sourceId: "src_legacy_scheduled", capsuleId: "cap_legacy_scheduled",
+    installConfig: { runnerId: "unavailable-saved-profile" },
+  });
+  await store.putCapsule({ ...capsule, currentStateVersionId: "sv_legacy_applied" });
+  const before = await store.getSource(source.id);
+  expect(before?.ownerCapsuleId).toBe(capsule.id);
+  const result = await service.createReconciliationSyncs(source.id, { scheduled: true });
+  expect(result).toEqual([]);
+  expect(selected).toEqual(["unavailable-saved-profile"]);
+  expect(await store.listSourceSyncRuns(source.id)).toEqual([]);
+  expect(await store.getSource(source.id)).toMatchObject({
+    defaultRef: before?.defaultRef, defaultPath: before?.defaultPath,
+    autoSync: before?.autoSync, status: before?.status,
+    lastAutoSyncAttemptAt: "2026-06-06T00:00:00.000Z",
+  });
+  expect(await service.createReconciliationSyncs(source.id)).toEqual([]);
+  expect(await store.listSourceSyncRuns(source.id)).toEqual([]);
+});
+
+test("unattended observation pins the current free default and never requeues an unpinned legacy Run", async () => {
+  const dispatched: string[] = [];
+  const defaultProfileId = "opentofu-default";
+  const { store, service } = makeService({
+    scheduledSourceSyncProfileId: async (id) => id ?? defaultProfileId,
+    enqueueSourceSync: async ({ runId }) => { dispatched.push(runId); },
+  });
+  await store.putRunnerProfile(createDefaultRunnerProfiles(1_000)[0]!);
+  const { source } = await service.createSource({ workspaceId: "workspace_1", name: "free",
+    url: "https://github.com/example/free.git" });
+  const observed = await service.createReconciliationSyncs(source.id, { scheduled: true });
+  expect(observed[0]?.run.runnerProfileId).toBe(defaultProfileId);
+  expect(dispatched).toEqual([observed[0]?.run.id]);
+
+  const legacy = await service.createSource({ workspaceId: "workspace_1", name: "legacy",
+    url: "https://github.com/example/legacy.git" });
+  const older = await service.createSync(legacy.source.id, { intent: "observe" });
+  expect(older.run.runnerProfileId).toBeUndefined();
+  const before = dispatched.length;
+  const replay = await service.createReconciliationSyncs(legacy.source.id, { scheduled: true });
+  expect(replay[0]?.run.id).toBe(older.run.id);
+  expect(dispatched).toHaveLength(before);
 });
 
 test("reconciliation preserves the default and polls distinct applied lanes for shared ownerless Sources", async () => {
@@ -3063,4 +3203,113 @@ test("a Source for an app not created yet takes only its installer's connection 
     authConnectionId: legacy.id, installingAccountId: "user_1",
   }));
   expect(ownersLegacy.source.authConnectionId).toBe(legacy.id);
+});
+
+test("configuration compatibility pins app approval privately without changing report scope", async () => {
+  const { store, service } = makeService({
+    readCapsuleSourceFiles: async () => [],
+    compatibilityAnalyzer: { async analyze() {
+      return {
+        level: "ready", findings: [], providerPackages: [], rootProviderRequirements: [],
+        resources: [], dataSources: [], provisioners: [], rootModuleVariables: [],
+        rootModuleVariableDeclarations: [], rootModuleOutputs: [],
+      };
+    } },
+  });
+  const profile = createDefaultRunnerProfiles(1_000)[0]!;
+  await store.putRunnerProfile(profile);
+  const seeded = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", sourceId: "src_config_approval",
+    capsuleId: "cap_config_approval", installConfigId: "icfg_0123456789abcdef",
+    installConfig: { runnerId: profile.id, modulePath: "." },
+  });
+  await store.putWorkspace({ ...seeded.workspace, ownerUserId: "workspace_owner" });
+  expect(store.setCapsuleOwnership({ capsuleId: seeded.capsule.id,
+    ownerAccountId: "user_test", ownershipEpoch: 0, managementState: "active",
+    managementEpoch: 0, storageRoot: `apps/${seeded.capsule.id}` })).toBe(true);
+  const approval: AppExecutionApproval = {
+    reviewId: `aer_1234567890123_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "configuration", operation: "create", actor: "user_test",
+    workspaceId: seeded.workspace.id, workspaceManagementEpoch: 1,
+    capsuleId: seeded.capsule.id, ownershipEpoch: 0, appManagementEpoch: 0,
+    runnerProfileId: profile.id, baseStateGeneration: 0, currentStateVersionId: null,
+    computeProvider: "operator", priceReviewId: `prep_${"c".repeat(64)}`,
+    configuration: { targetInstallConfigId: "icfg_fedcba9876543210",
+      sourceSnapshotId: seeded.snapshot.id, modulePath: ".",
+      compatibilityRunId: "ccr_0011223344556677",
+      planRunId: "plan_0011223344556677" },
+  };
+  const identity = {
+    runId: "ccr_0011223344556677", reportId: "caprep_0011223344556677",
+    createdBy: "capsule-configuration-plan:icfg_fedcba9876543210:0011223344556677",
+  };
+  const request = { sourceSnapshotId: seeded.snapshot.id,
+    installConfigId: seeded.installConfig.id, modulePath: ".", installPlanIdentity: identity };
+  const authority = { workspaceId: seeded.workspace.id, managementState: "active" as const,
+    managementEpoch: 1 };
+  await expect(service.createCompatibilityCheck(seeded.source.id, request, {
+    kind: "captured", authority, appExecutionApproval: { ...approval, actor: "other" },
+  })).rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+  for (const configuration of [
+    undefined,
+    { ...approval.configuration!, targetInstallConfigId: "icfg_0000000000000000" },
+    { ...approval.configuration!, planRunId: "plan_0000000000000000" },
+    { ...approval.configuration!, sourceSnapshotId: "snap_other" },
+  ]) {
+    await expect(service.createCompatibilityCheck(seeded.source.id, request, {
+      kind: "captured", authority, appExecutionApproval: { ...approval, configuration },
+    })).rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+  }
+  expect(await store.getCompatibilityCheckRun(identity.runId)).toBeUndefined();
+
+  const result = await service.createCompatibilityCheck(seeded.source.id, request, {
+    kind: "captured", authority, appExecutionApproval: approval,
+  });
+  expect(result.run).toMatchObject({ id: identity.runId, ownerCapsuleId: seeded.capsule.id,
+    actorAccountId: approval.actor, runnerProfileId: profile.id, ownershipEpoch: 0,
+    appManagementEpoch: 0 });
+  expect(result.run).not.toHaveProperty("capsuleId");
+  expect(result.run).not.toHaveProperty("appExecutionApproval");
+  expect(result.run).not.toHaveProperty("capsuleExecutionAuthorityEpoch");
+  expect(result.report.capsuleId).toBeUndefined();
+  expect(await store.getCompatibilityCheckRun(identity.runId)).not.toHaveProperty("appExecutionApproval");
+});
+
+test("compatibility storage retains only original private app approval on terminal commit", () => {
+  const approval: AppExecutionApproval = {
+    reviewId: `aer_1234567890123_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "configuration", operation: "create", actor: "user_test",
+    workspaceId: "workspace_1", workspaceManagementEpoch: 1,
+    capsuleId: "cap_1", ownershipEpoch: 0, appManagementEpoch: 0,
+    runnerProfileId: "opentofu-default", baseStateGeneration: 0,
+    currentStateVersionId: null, computeProvider: "operator",
+    priceReviewId: `prep_${"c".repeat(64)}`,
+  };
+  const authority = { workspaceId: "workspace_1", managementState: "active" as const,
+    managementEpoch: 1 };
+  const running: Run & { appExecutionApproval: AppExecutionApproval;
+    capsuleExecutionAuthorityEpoch: number } = {
+    id: "ccr_private", type: "compatibility_check", status: "running",
+    workspaceId: "workspace_1", sourceId: "src_1", sourceSnapshotId: "snap_1",
+    createdBy: "capsule-configuration-plan:icfg_0123456789abcdef:0011223344556677",
+    createdAt: "2026-06-06T00:00:00.000Z", startedAt: "2026-06-06T00:00:00.000Z",
+    runnerProfileId: approval.runnerProfileId, actorAccountId: approval.actor,
+    ownerCapsuleId: approval.capsuleId, ownershipEpoch: 0, appManagementEpoch: 0,
+    sourceArchiveRef: "archive", modulePath: ".", requireProviderMirror: false,
+    heartbeatAt: 1, appExecutionApproval: approval, capsuleExecutionAuthorityEpoch: 1,
+  };
+  const stored = storeRunManagementAuthority(running, authority);
+  expect(stored.appExecutionApproval).toEqual(approval);
+  expect(publicStoredRun(stored)).not.toHaveProperty("appExecutionApproval");
+  expect(publicStoredRun(stored)).not.toHaveProperty("capsuleExecutionAuthorityEpoch");
+  expect(compatibilityCheckRunAdmissionMatches(stored, running, authority)).toBe(true);
+  expect(compatibilityCheckRunAdmissionMatches(stored,
+    { ...running, appExecutionApproval: { ...approval, reviewId: approval.reviewId.replace(/b/u, "d") } },
+    authority)).toBe(false);
+  const terminal = preserveStoredRunManagementAuthority({ ...running,
+    status: "succeeded", finishedAt: "2026-06-06T00:00:01.000Z",
+    appExecutionApproval: { ...approval, actor: "forged" }, capsuleExecutionAuthorityEpoch: 9,
+  }, stored);
+  expect((terminal as typeof running).appExecutionApproval).toEqual(approval);
+  expect((terminal as typeof running).capsuleExecutionAuthorityEpoch).toBe(1);
 });

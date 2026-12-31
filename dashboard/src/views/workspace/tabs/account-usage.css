@@ -19,6 +19,22 @@
   display: grid;
   align-items: center;
 }
+.usage-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-4);
+}
+.usage-account-actions > * { white-space: normal; overflow-wrap: anywhere; }
+.usage-account-method {
+  display: inline-flex;
+  gap: var(--tg-s-1);
+  align-items: center;
+  min-height: 44px;
+  color: var(--tg-accent-text);
+  font-size: var(--tg-fs-sm);
+}
+.usage-account-method svg { flex: none; }
 .usage-billing-link {
   display: flex;
   flex-direction: column;

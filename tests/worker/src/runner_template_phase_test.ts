@@ -279,6 +279,9 @@ test("scope projection omits sensitive, unknown, non-scalar, and unselected valu
       address: "vendor_service.this",
       type: "vendor_service",
       actions: ["create"],
+      // A create with prior data is inconsistent. Retain the selected
+      // non-sensitive facts for review and explicitly block auto-creation.
+      unverified: true,
       scope: { facts: { region: "eu-test-1" } },
     },
   ]);

@@ -7,7 +7,7 @@
  *   and `.wb-inline-details > summary` (including forced-colors)
  * - `C11B-02`: `RunView.tsx` `initialRoutePending` / `data-route-pending` stays
  *   held across initial cold `run` + secondary reads (`logs`, `capsule`,
- *   `siblingRuns`, `cost`, `providerConnectionsForRun`, auto-opened diagnostics),
+ *   `siblingRuns`, `cost`, `providerConnectionsForRun`, requested diagnostics),
  *   never traps `run.error`, and never re-hides the footer on live polling
  * - Auditor C Rank 4 & Rank 8: `RunView.tsx` uses `control-api-connections-read.ts`,
  *   dynamic `uninstall-review-hold.ts` on `destroy_plan` only (with synchronous
@@ -58,7 +58,7 @@ if (Bun.env.TAKOSUMI_WAVE18C_CLIENT === "1") {
       resolve(repoRoot, "dashboard/node_modules/solid-js/dist/solid.js")
     );
 
-  test("C11B-02 client: RunView initialRoutePending holds through cold run + logs + capsule + auto-opened diagnostics, clears on run.error, and never re-hides on polling", async () => {
+  test("C11B-02 client: RunView initialRoutePending holds through cold run + logs + capsule + requested diagnostics, clears on run.error, and never re-hides on polling", async () => {
     const runView = readSrc("views/runs/RunView.tsx");
     const pendingSlice = between(
       runView,
@@ -291,21 +291,22 @@ if (Bun.env.TAKOSUMI_WAVE18C_CLIENT === "1") {
       });
       expect(h1.initialRoutePending()).toBe(true);
 
-      // Logs resolve with running diagnostics -> auto-opens diagnostics, holds while RunDiagnosticsSection chunk loads!
+      // Progress logs are technical details. A closed disclosure must not
+      // fetch its component or block the first usable page.
       batch(() => {
         h1.setLogData({ diagnostics: [{ severity: "info", message: "Planning..." }] });
         h1.setLogsLoading(false);
         h1.setLogsState("ready");
       });
-      expect(h1.diagPreloadCalls()).toBeGreaterThanOrEqual(1);
-      expect(h1.initialRoutePending()).toBe(true);
-
-      // RunDiagnosticsSection chunk settles -> initialViewSettled latches true, initialRoutePending clears!
+      expect(h1.diagPreloadCalls()).toBe(0);
+      expect(h1.initialViewSettled()).toBe(true);
+      expect(h1.initialRoutePending()).toBe(false);
+      h1.setDiagnosticsOpen(true);
+      expect(h1.diagPreloadCalls()).toBe(1);
+      expect(h1.initialRoutePending()).toBe(false);
       h1.resolveDiagPreload();
       await Promise.resolve();
       await Promise.resolve();
-      expect(h1.initialViewSettled()).toBe(true);
-      expect(h1.initialRoutePending()).toBe(false);
 
       // Live 3s poll flips run.loading and logs.loading back to true -> MUST NOT re-hide footer!
       batch(() => {
@@ -781,6 +782,7 @@ if (Bun.env.TAKOSUMI_WAVE18C_CLIENT === "1") {
     try {
       batch(() => {
         h2s.setRunLatest({ ...baseRunningRun });
+        h2s.setDiagnosticsOpen(true);
         h2s.setLogData({ diagnostics: [{ severity: "info", message: "Planning..." }] });
         h2s.setLogsLoading(false);
         h2s.setLogsState("ready");
@@ -792,7 +794,7 @@ if (Bun.env.TAKOSUMI_WAVE18C_CLIENT === "1") {
       expect(h2s.scheduledCount(2_000)).toBe(1);
       expect(h2s.clearedCount(2_000)).toBe(0);
 
-      // At t=1_000ms: polling pushes fresh runLatest + logData, and auto-open flips diagnosticsOpen true.
+      // At t=1_000ms: polling pushes fresh runLatest + logData, with the disclosure still open.
       h2s.advanceBy(1_000);
       batch(() => {
         h2s.setRunLatest({ ...baseRunningRun });

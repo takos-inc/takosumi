@@ -660,6 +660,7 @@ test("unfunded official recovery and discovery stay open while unknown managemen
   };
   for (const [path, method] of [
     ["/api/v1/dashboard/bootstrap", "GET"],
+    ["/api/v1/install-plans/runner-preference", "GET"],
     ["/api/v1/dashboard/notifications/acknowledge", "POST"],
     ["/api/v1/connections/takoform-v1/login/start", "POST"],
     ["/api/v1/connections/takoform-v1/login/poll", "POST"],
@@ -840,6 +841,10 @@ test("unfunded dashboard and connection discovery cannot auto-connect a third-pa
     officialManagementAuthorization: async () => { grants++; return false; },
   } as ControlDispatchContext;
   expect(await ensureAutoConnectedTakoformPresets(ctx)).toBe(false);
+  expect(grants).toBe(0);
+  expect(writes).toBe(0);
+  const linked = { ...ctx, session: { ...ctx.session, federatedGrantSid: `hsid_${"a".repeat(43)}` } };
+  expect(await ensureAutoConnectedTakoformPresets(linked)).toBe(false);
   expect(grants).toBe(1);
   expect(writes).toBe(0);
 });
@@ -1252,6 +1257,7 @@ test("guarded shared-auth GET allowlist covers app, runs, usage, credential-reci
   const env = configured(rpc) as CloudflareWorkerEnv;
 
   const allowlistedPaths = [
+    "/api/v1/install-plans/runner-preference?selection=current",
     `/api/v1/capsules/${capsule.id}/app`,
     `/api/v1/capsules/${capsule.id}/runs?limit=5`,
     "/api/v1/usage?limit=5",
@@ -1310,6 +1316,9 @@ test("guarded shared-auth GET allowlist covers app, runs, usage, credential-reci
     ["GET", `/api/v1/connections/${connection.id}/usage/extra`],
     ["GET", "/api/v1/usage/extra"],
     ["GET", "/api/v1/credential-recipes/extra"],
+    ["GET", "/api/v1/install-plans/runner-preference"],
+    ["GET", "/api/v1/install-plans/runner-preference?selection=current&selection=current"],
+    ["POST", "/api/v1/install-plans/runner-preference?selection=current"],
   ] as const) {
     const response = await handlePlatformSharedAuthControlRequest(
       request(path, { method, headers: { cookie, origin, [marker]: "1" } }),

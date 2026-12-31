@@ -111,7 +111,7 @@ async function start(): Promise<void> {
   // Fixed workload directories are initialized only AFTER the native launcher
   // drops privilege. Root never traverses a tenant tree or interprets a tenant
   // cwd while privileged. Existing paths must keep the exact private identity.
-  const workloadDirectories = [RUN_ROOT, "/tmp/takosumi-provider-cache", "/tmp/takosumi-source-build-cache"];
+  const workloadDirectories = [RUN_ROOT, "/tmp/takosumi-source-build-cache"];
   const prepareDirectories = Bun.spawn([LAUNCHER, "--", "/usr/bin/mkdir", "-p", "-m", "0700", "--", ...workloadDirectories], {
     cwd: "/app", stdin: "ignore", stdout: "ignore", stderr: "ignore",
     env: { PATH: "/usr/bin:/bin" },
@@ -138,7 +138,6 @@ async function start(): Promise<void> {
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", TAKOSUMI_RUNNER_START_SERVER: "0",
       TAKOSUMI_RUNNER_MUTATION_CUSTODY_MODE: "cloudflare-do",
       TAKOSUMI_OPENTOFU_RUN_ROOT: RUN_ROOT,
-      TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR: "/tmp/takosumi-provider-cache",
       TAKOSUMI_SOURCE_BUILD_CACHE_DIR: "/tmp/takosumi-source-build-cache",
     },
   });

@@ -23,6 +23,8 @@ import type { CapsuleAppLink } from "takosumi-contract";
 import { ControlApiError } from "../../../../../dashboard/src/lib/control-api-error.ts";
 import {
   buildReAdoptionInputs,
+  buildReAdoptionModuleSecrets,
+  prepareSecretRevisionInputs,
   initialReAdoptionDrafts,
   reAdoptionRevisionFromError,
 } from "../../../../../dashboard/src/lib/re-adoption-inputs.ts";
@@ -514,7 +516,7 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
     const formSource = between(
       read("views/app/AppReAdoptionInputs.tsx"),
       "  const [context, setContext]",
-      "\n  return (",
+      "\n  const renderVariable =",
     );
 
     async function createReactiveController(solid: SolidModule) {
@@ -556,6 +558,9 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
           "friendlyError",
           "t",
           "buildReAdoptionInputs",
+          "buildReAdoptionModuleSecrets",
+          "prepareSecretRevisionInputs",
+          "randomUuid",
           "initialReAdoptionDrafts",
           "createReAdoptionPlanSubmission",
           "ControlApiError",
@@ -571,6 +576,9 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
           (cause: unknown) => ({ message: cause instanceof Error ? cause.message : "fixture error" }),
           (key: string) => key,
           buildReAdoptionInputs,
+          buildReAdoptionModuleSecrets,
+          prepareSecretRevisionInputs,
+          () => crypto.randomUUID(),
           initialReAdoptionDrafts,
           createReAdoptionPlanSubmission,
           ControlApiError,

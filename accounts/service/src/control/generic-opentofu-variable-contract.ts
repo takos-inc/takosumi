@@ -8,8 +8,9 @@ import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 /**
  * Canonical digest of the runner-discovered generic OpenTofu variable
  * declaration contract. Values, UI presentation, and policy are deliberately
- * excluded: the marker only proves which names/basic types/default presence
- * the immutable SourceSnapshot runner observed.
+ * excluded: the marker proves names, basic types, default presence, and
+ * explicitly observed sensitive/ephemeral declarations. Omitted metadata
+ * retains the historical digest but grants no proof that a variable is safe.
  */
 export async function genericOpenTofuVariableContractDigest(input: {
   readonly declarations: readonly CapsuleRootModuleVariableDeclaration[];
@@ -23,6 +24,8 @@ export async function genericOpenTofuVariableContractDigest(input: {
         name: declaration.name,
         type: declaration.type,
         hasDefault: declaration.hasDefault,
+        ...(declaration.sensitive !== undefined ? { sensitive: declaration.sensitive } : {}),
+        ...(declaration.ephemeral !== undefined ? { ephemeral: declaration.ephemeral } : {}),
       }))
       .sort(compareVariableDeclarations),
   });
@@ -41,7 +44,9 @@ export function genericOpenTofuVariableDeclarationsAreCanonical(
         declaration.type !== "boolean" &&
         declaration.type !== "json" &&
         declaration.type !== "unknown") ||
-      typeof declaration.hasDefault !== "boolean"
+      typeof declaration.hasDefault !== "boolean" ||
+      (declaration.sensitive !== undefined && declaration.sensitive !== null && typeof declaration.sensitive !== "boolean") ||
+      (declaration.ephemeral !== undefined && declaration.ephemeral !== null && typeof declaration.ephemeral !== "boolean")
     ) {
       return false;
     }

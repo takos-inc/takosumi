@@ -1501,6 +1501,41 @@ test("a retryable runner infrastructure reset requeues plan without dropping inp
   expect(queueSamples[0]?.tags.operation_kind).toBe("plan");
 });
 
+test("an unproven runner rejection retains the first Plan failure without a second dispatch", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  let planCalls = 0;
+  const retryDispatches: Parameters<EnqueueRun>[0][] = [];
+  const controller = new OpenTofuController({
+    store,
+    artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    now: monotonicNow(5310),
+    newId: deterministicIds(),
+    executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+    runner: {
+      plan: () => {
+        planCalls++;
+        return Promise.reject(new OpenTofuRunnerInfrastructureError(
+          "runner request failed (runner_rejected)", { reason: "runner_rejected" }));
+      },
+      apply: () => Promise.resolve({}),
+    },
+    vault: fakeVault({ [CLOUDFLARE]: { CLOUDFLARE_API_TOKEN: SECRET_TOKEN } }),
+    enqueueRun: (dispatch) => { retryDispatches.push(dispatch); return Promise.resolve(); },
+  });
+  const request = await seedUpdatable(store, { capsuleId: "cap_plan_rejected" });
+  const { planRun: queuedPlan } = await controller.createPlanRun(request);
+  expect(queuedPlan.status).toBe("queued");
+  retryDispatches.length = 0;
+  await controller.dispatchQueuedRun({ action: "plan", runId: queuedPlan.id,
+    workspaceId: queuedPlan.workspaceId });
+  const failed = await store.getPlanRun(queuedPlan.id);
+  expect(failed?.status).toBe("failed");
+  expect(failed?.diagnostics?.[0]?.code).toBe("runner_rejected");
+  expect(failed?.auditEvents.some((event) => event.type === "plan.retry_scheduled")).toBe(false);
+  expect(retryDispatches).toEqual([]);
+  expect(planCalls).toBe(1);
+});
+
 test("runner container capacity exhaustion requeues destroy plan without failing terminally", async () => {
   const store = new InMemoryOpenTofuControlStore();
   let planCalls = 0;

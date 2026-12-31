@@ -1,4 +1,5 @@
 import { handleCapsuleReAdoptionInputContext } from "./install-config-re-adoption-context.ts";
+import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 /**
  * Session-authed Capsule (`/api/v1/capsules`)
  * control routes: read/patch/destroy-plan, plan / destroy-plan / drift-check,
@@ -129,6 +130,7 @@ import { capsuleDeleteIsImmediate } from "../../../../core/domains/capsules/dele
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { decodeCursor, pageSorted } from "takosumi-contract/pagination";
 import { base64UrlEncodeBytes } from "../encoding.ts";
+import { quoteInitialRetryPlanReview, reviewAppExecution, uninstallReviewIntent } from "./app-execution-review.ts";
 import { handleCapsuleRevisionPlans } from "./revision-plans.ts";
 import { handleCapsuleInstallConfigReAdoption } from "./install-config-re-adoptions.ts";
 import { handleCapsuleConfigurationPlans, readCapsuleConfigurationPlanContext } from "./configuration-plans.ts";
@@ -228,10 +230,40 @@ export async function handleCapsules(
     if (segments.length === 2) {
       if (method === "GET") {
         const projected = await publicCapsuleWithAdoptedSourceRevision(operations, capsule);
-        const { installConfigReAdoption, displayName } = await readCapsuleConfigurationPlanContext(ctx, capsule);
+        const { installConfigReAdoption, displayName, runnerProfileId } =
+          await readCapsuleConfigurationPlanContext(ctx, capsule);
+        let customerApprovalRequired: true | false | "unavailable";
+        if (runnerProfileId === null ||
+          (!operations.customerRunnerApprovalRequired && operations.runnerRegistrations)) {
+          customerApprovalRequired = "unavailable";
+        } else if (!operations.customerRunnerApprovalRequired) {
+          customerApprovalRequired = false;
+        } else {
+          try {
+            customerApprovalRequired = await operations.customerRunnerApprovalRequired(
+              runnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID) ? true : false;
+          } catch { customerApprovalRequired = "unavailable"; }
+        }
+        let operatorApprovalRequired: true | false | "unavailable" = false;
+        if (runnerProfileId === null) {
+          operatorApprovalRequired = "unavailable";
+        } else {
+          try {
+            const selected = runnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+            const catalog = await operations.listRunnerProfiles(ctx.session.subject, capsule.workspaceId);
+            operatorApprovalRequired = catalog.operatorRunnerProfileIds?.includes(selected) === true
+              ? true
+              : runnerProfileId === undefined &&
+                  operations.defaultInstallComputeProvider?.(ctx.session.subject, capsule.workspaceId) === "operator"
+                ? "unavailable"
+                : false;
+          } catch { operatorApprovalRequired = "unavailable"; }
+        }
         return json({
           capsule: displayName ? { ...projected, displayName } : projected,
           installConfigReAdoption,
+          customerApprovalRequired,
+          operatorApprovalRequired,
         });
       }
       if (method === "PATCH") {
@@ -250,7 +282,7 @@ export async function handleCapsules(
             ? auth.access.ownershipEpoch
             : retryOwnershipEpoch;
           return await deleteCapsule(
-            operations,
+            ctx,
             capsule,
             capsuleId,
             { actor, ...(ownerEpoch !== undefined ? { actorOwnershipEpoch: ownerEpoch } : {}) },
@@ -266,6 +298,61 @@ export async function handleCapsules(
     const leaf = segments.length === 2 && method === "DELETE"
       ? "uninstall"
       : segments[2];
+    if (leaf === "uninstall-review" && segments.length === 3) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      const noStore = { "cache-control": "no-store" };
+      if (url.search || request.headers.has("x-takosumi-execution-approval")) {
+        return errorJson("invalid_request", "Uninstall review accepts no query or approval header.",
+          400, request, noStore);
+      }
+      const body = await readJsonObject(request);
+      if (!body || Object.keys(body).some((key) => ![
+        "action", "expectedStateVersionId", "expectedStateGeneration", "graceDays",
+      ].includes(key)) ||
+        (body.action !== "uninstall" && body.action !== "remove-now") ||
+        typeof body.expectedStateVersionId !== "string" || !body.expectedStateVersionId.trim() ||
+        body.expectedStateVersionId.length > 256 ||
+        !Number.isSafeInteger(body.expectedStateGeneration) ||
+        (body.expectedStateGeneration as number) < 1 ||
+        (body.graceDays !== undefined &&
+          (!Number.isSafeInteger(body.graceDays) || (body.graceDays as number) < 0)) ||
+        (body.action === "remove-now" && body.graceDays !== undefined)) {
+        return errorJson("invalid_request", "Invalid uninstall review input.", 400, request, noStore);
+      }
+      if (ctx.session.credential !== "session" || !directUninstallRequester ||
+        ctx.session.uninstallRequester?.subject !== actor || auth.authority !== "app" ||
+        auth.access.role !== "owner" || auth.access.ownerAccountId !== actor) {
+        return errorJson("forbidden", "Only the current app owner may review deletion.",
+          403, request, noStore);
+      }
+      const action = body.action;
+      const currentGraceDays = operations.capsules.uninstallGraceDays;
+      if (!capsuleHasAppliedState(capsule) || capsule.status === "destroyed" ||
+        (action === "uninstall" && capsule.status === "uninstalled") ||
+        body.expectedStateVersionId !== capsule.currentStateVersionId ||
+        body.expectedStateGeneration !== capsule.currentStateGeneration ||
+        (action === "uninstall" &&
+          (!Number.isSafeInteger(currentGraceDays) || body.graceDays !== currentGraceDays))) {
+        return errorJson("app_execution_review_changed", "Read the current deletion terms again.",
+          409, request, noStore);
+      }
+      if (action === "remove-now") {
+        const key = request.headers.get("idempotency-key");
+        if (!key || !validCapsuleIdempotencyKey(key)) {
+          return errorJson("invalid_argument", "A valid Idempotency-Key is required for immediate removal review.",
+            400, request, noStore);
+        }
+      } else if (request.headers.has("idempotency-key")) {
+        return errorJson("invalid_argument", "Scheduled removal review does not accept an Idempotency-Key.",
+          400, request, noStore);
+      }
+      const intent = uninstallReviewIntent(capsule,
+        action === "uninstall" ? currentGraceDays : undefined);
+      const review = await reviewAppExecution(ctx, capsule, action, intent,
+        undefined, undefined, { uninstallAction: action });
+      return review instanceof Response ? review : errorJson("runner_host_unavailable",
+        "Uninstall review is unavailable.", 503, request, noStore);
+    }
     if (leaf === "abandon" && segments.length === 3) {
       if (method !== "POST") return methodNotAllowed("POST");
       if (capsule.status === "destroyed") {
@@ -300,6 +387,18 @@ export async function handleCapsules(
           { reason: "capsule_uninstall_requester_unavailable" },
         );
       }
+      // A legacy workspace can acquire an app owner or change hands while
+      // this request is in flight. Bind either decision to the atomic commit.
+      if (auth.authority === "app") {
+        if (auth.access.role !== "owner" || auth.access.ownerAccountId !== actor) {
+          return errorJson("forbidden", "Only the app owner can remove it.", 403, request);
+        }
+      } else {
+        const workspace = await operations.workspaces.getWorkspace(capsule.workspaceId);
+        if (workspace.id !== capsule.workspaceId || workspace.ownerUserId !== actor) {
+          return errorJson("forbidden", "Only the workspace owner can remove this app.", 403, request);
+        }
+      }
       const forceRemove = operations.capsules.forceRemoveCapsule;
       if (typeof forceRemove !== "function") {
         throw new OpenTofuControllerError(
@@ -308,7 +407,20 @@ export async function handleCapsules(
           { reason: "capsule_force_remove_unavailable" },
         );
       }
+      const body = await readOptionalJsonObject(request);
+      if (!body) return errorJson("invalid_request", "Invalid removal request.", 400, request);
+      const extended = Object.hasOwn(body, "expectedUndispatchedDestroyRunId");
+      const expectedUndispatchedDestroyRunId = typeof body.expectedUndispatchedDestroyRunId === "string"
+        ? body.expectedUndispatchedDestroyRunId : undefined;
+      if (extended && (!expectedUndispatchedDestroyRunId ||
+        expectedUndispatchedDestroyRunId.length > 256 ||
+        expectedUndispatchedDestroyRunId.trim() !== expectedUndispatchedDestroyRunId ||
+        /[\u0000-\u001f\u007f]/u.test(expectedUndispatchedDestroyRunId))) {
+        return errorJson("invalid_request", "Invalid destroy attempt ID.", 400, request);
+      }
       if (capsule.status === "destroyed") {
+        if (extended) return errorJson("failed_precondition", "The app changed before removal.", 409,
+          request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
         await forceRemove.call(
           operations.capsules,
           capsule.id,
@@ -316,11 +428,63 @@ export async function handleCapsules(
         );
         return json({ capsule: publicCapsule(capsule), alreadyDeleted: true });
       }
+      // Existing clients send no body. A dashboard click is bound to the
+      // exact version the owner saw, including a change during admission.
+      if (Object.keys(body).length && (
+        Object.keys(body).length !== (extended ? 5 : 4) ||
+        body.expectedStateVersionId !== (capsule.currentStateVersionId ?? null) ||
+        body.expectedStateGeneration !== capsule.currentStateGeneration ||
+        body.expectedInstallConfigId !== capsule.installConfigId ||
+        body.expectedUpdatedAt !== capsule.updatedAt
+      )) return errorJson("failed_precondition", "The app changed before removal.", 409,
+        request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+      if (extended && expectedUndispatchedDestroyRunId) {
+        if (ctx.session.credential !== "session" || auth.authority !== "app" ||
+          auth.access.role !== "owner" || auth.access.ownerAccountId !== actor) {
+          return errorJson("forbidden", "Only the current app owner may detach this failed destroy.", 403, request);
+        }
+        if (capsule.status !== "error" || !capsule.currentStateVersionId ||
+          !capsuleHasAppliedState(capsule) ||
+          capsule.uninstall?.phase === "scheduled" || capsule.uninstall?.phase === "destroying") {
+          return errorJson("failed_precondition", "The app changed before removal.", 409,
+            request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+        }
+        const listRuns = operations.listCapsuleRunsPage;
+        const latest = typeof listRuns === "function"
+          ? await listRuns.call(operations, capsule.id, {
+            workspaceId: capsule.workspaceId, limit: 1, types: CAPSULE_APP_LIFECYCLE_RUN_TYPES,
+          }).then((page) => page.runs[0]).catch(() => undefined)
+          : undefined;
+        if (!latest || latest.id !== expectedUndispatchedDestroyRunId ||
+          latest.capsuleId !== capsule.id || latest.workspaceId !== capsule.workspaceId ||
+          latest.type !== "destroy_apply" || latest.status !== "failed" ||
+          latest.errorCode !== "runtime_safety_mismatch") {
+          return errorJson("failed_precondition", "The destroy attempt is no longer current.", 409,
+            request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+        }
+        const canDetach = operations.capsules.canDetachUndispatchedDestroy;
+        const permitted = typeof canDetach === "function"
+          ? await canDetach.call(operations.capsules, capsule, expectedUndispatchedDestroyRunId)
+            .catch(() => false)
+          : false;
+        if (permitted !== true) {
+          return errorJson("failed_precondition", "The destroy attempt cannot be detached.", 409,
+            request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
+        }
+      }
       const updated = await forceRemove.call(
         operations.capsules,
         capsule.id,
         "owner requested force removal without remote destroy",
         requireCapturedManagement(),
+        extended && expectedUndispatchedDestroyRunId
+          ? { ...capsule, expectedUndispatchedDestroyRunId } : capsule,
+        auth.authority === "app"
+          ? { expectedAppAuthority: {
+            ownerAccountId: actor, ownershipEpoch: auth.access.ownershipEpoch,
+            requireCurrentMembership: ctx.session.requireCurrentMembership === true,
+          } }
+          : { expectedAppAuthority: null, expectedWorkspaceOwnerId: actor },
       );
       return json({ capsule: publicCapsule(updated), forceRemoved: true });
     }
@@ -349,10 +513,14 @@ export async function handleCapsules(
       if (typeof schedule !== "function") {
         return capsuleUninstallUnavailable();
       }
+      const approval = await reviewAppExecution(ctx, capsule, "uninstall",
+        uninstallReviewIntent(capsule, operations.capsules.uninstallGraceDays));
+      if (approval instanceof Response) return approval;
       const updated = await schedule.call(operations.capsules, capsule.id, {
         actor: ctx.session.subject,
         requester: {
           subject: ctx.session.uninstallRequester.subject,
+          ...(approval ? { appExecutionApproval: approval } : {}),
           ...(ctx.session.uninstallRequester.grant
             ? { grant: ctx.session.uninstallRequester.grant }
             : {}),
@@ -406,24 +574,70 @@ export async function handleCapsules(
       });
       return json({ capsule: publicCapsule(updated) });
     }
-    if (leaf === "retry-initial-plan" && segments.length === 3) {
+    if ((leaf === "retry-initial-plan" || leaf === "retry-initial-plan-review") && segments.length === 3) {
       if (method !== "POST") return methodNotAllowed("POST");
       const key = request.headers.get("idempotency-key");
       if (key === null || !validCapsuleIdempotencyKey(key)) {
-        return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.", 400);
+        return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.",
+          400, request, leaf === "retry-initial-plan-review" ? { "cache-control": "no-store" } : {});
       }
       const body = await readJsonObject(request);
       const compatibilityReportId = stringValue(body?.compatibilityReportId);
       if (!compatibilityReportId?.trim()) {
-        return errorJson("invalid_request", "compatibilityReportId is required.", 400);
+        return errorJson("invalid_request", "compatibilityReportId is required.",
+          400, request, leaf === "retry-initial-plan-review" ? { "cache-control": "no-store" } : {});
+      }
+      if (leaf === "retry-initial-plan-review") {
+        if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+          ctx.session.appIds !== undefined || auth.authority !== "app" ||
+          auth.access.role !== "owner" || auth.access.ownerAccountId !== actor ||
+          await ctx.session.reauthorizeBearer?.() !== "current") {
+          return errorJson("forbidden", "Only the current app owner can review this work.",
+            403, request, { "cache-control": "no-store" });
+        }
+        if (!body || Object.keys(body).length !== 1 ||
+          !Object.hasOwn(body, "compatibilityReportId")) {
+          return errorJson("invalid_request", "Only compatibilityReportId is accepted.",
+            400, request, { "cache-control": "no-store" });
+        }
+        return quoteInitialRetryPlanReview(ctx, capsule, { compatibilityReportId });
       }
       if (!operations.createInitialCapsuleRetryPlan) {
         return errorJson("not_implemented", "Initial install retry is unavailable in this control service.", 501);
       }
+      const approval = await reviewAppExecution(ctx, capsule, "retry-initial", body);
+      if (approval instanceof Response) return approval;
       const response = await operations.createInitialCapsuleRetryPlan(capsuleId, {
         actor, compatibilityReportId, idempotencyKey: key,
+        ...(approval ? { appExecutionApproval: approval } : {}),
       });
       return jsonStatus(await publicPlanActionResponse(operations, response), 201);
+    }
+    if (leaf === "plan-review" && segments.length === 3) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      const noStore = { "cache-control": "no-store" };
+      const body = await readJsonObject(request.clone()).catch(() => null);
+      if (!body || Object.keys(body).length !== 0 || url.search ||
+        request.headers.has("idempotency-key") ||
+        request.headers.has("x-takosumi-execution-approval")) {
+        return errorJson("invalid_request", "Only an empty Plan request is accepted.", 400, request, noStore);
+      }
+      if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+        ctx.session.appIds !== undefined || auth.authority !== "app" ||
+        auth.access.role !== "owner" || auth.access.ownerAccountId !== actor ||
+        await ctx.session.reauthorizeBearer?.() !== "current") {
+        return errorJson("forbidden", "Only the current app owner can review this work.",
+          403, request, noStore);
+      }
+      if (capsule.currentStateGeneration <= 0 || !capsule.currentStateVersionId ||
+        (capsule.status !== "active" && capsule.status !== "stale" && capsule.status !== "error")) {
+        return errorJson("failed_precondition", "Only an applied app can review this Plan.",
+          409, request, noStore);
+      }
+      const review = await reviewAppExecution(ctx, capsule, "plan", body,
+        undefined, undefined, { planAction: "plan" });
+      return review instanceof Response ? review : errorJson("runner_host_unavailable",
+        "Plan review is unavailable.", 503, request, noStore);
     }
     if (leaf === "plan" && segments.length === 3) {
       if (method !== "POST") return methodNotAllowed("POST");
@@ -443,9 +657,12 @@ export async function handleCapsules(
               body.runnerProfileId.trim()
             ? body.runnerProfileId.trim()
             : undefined;
+      const approval = await reviewAppExecution(ctx, capsule, "plan", body, runnerProfileId);
+      if (approval instanceof Response) return approval;
       const response = await operations.createCapsulePlan(
         capsuleId,
         {
+          ...(approval ? { appExecutionApproval: approval } : {}),
           actor: ctx.session.subject,
           ...(compatibilityReportId ? { compatibilityReportId } : {}),
           ...(body?.requireInitialState === true ? { requireInitialState: true } : {}),
@@ -596,9 +813,12 @@ export async function handleCapsules(
       const restoresOriginal = destroyProviderConnectionReplacements?.some(
         ({ connectionId, replacementConnectionId }) => connectionId === replacementConnectionId,
       );
+      const approval = await reviewAppExecution(ctx, capsule, "destroy-plan", body, runnerProfileId);
+      if (approval instanceof Response) return approval;
       const response = await operations.createCapsuleDestroyPlan(
         capsuleId,
         {
+          ...(approval ? { appExecutionApproval: approval } : {}),
           ...(destroyProviderConnectionReplacements ? { destroyProviderConnectionReplacements } : {}),
           ...(runnerProfileId ? { runnerProfileId } : {}),
           actor,
@@ -711,13 +931,16 @@ async function capsuleRouteAppAction(
     case "abandon":
     case "force-remove":
     case "uninstall":
+    case "uninstall-review":
     case "cancel-uninstall":
     case "cancel-uninstall-reservation":
     case "destroy-plan":
       return "uninstall";
     case "plan":
+    case "plan-review":
     case "dismiss-plan":
     case "retry-initial-plan":
+    case "retry-initial-plan-review":
     case "revision-plans":
     case "drift-check":
     case "interface-materialization-failures":
@@ -794,13 +1017,20 @@ async function patchCapsule(
 }
 
 async function deleteCapsule(
-  operations: ControlPlaneOperations,
+  ctx: ControlDispatchContext,
   capsule: Capsule,
   capsuleId: string,
   requester: { readonly actor: string; readonly actorOwnershipEpoch?: number },
   expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
   idempotencyKey: string | null,
 ): Promise<Response> {
+  const { operations } = ctx;
+  if (ctx.request.headers.has("x-takosumi-execution-approval") &&
+    (capsule.status === "destroyed" || !capsuleHasAppliedState(capsule))) {
+    return errorJson("app_execution_review_changed",
+      "The deletion target changed after execution review.", 409, ctx.request,
+      { "cache-control": "no-store" });
+  }
   if (capsule.status === "destroyed") {
     if (!capsuleHasAppliedState(capsule)) {
       await operations.capsules.abandonUnappliedCapsule(
@@ -831,8 +1061,11 @@ async function deleteCapsule(
   if (idempotencyKey !== null && !validCapsuleIdempotencyKey(idempotencyKey)) {
     return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.", 400);
   }
+  const approval = await reviewAppExecution(ctx, capsule, "remove-now", uninstallReviewIntent(capsule));
+  if (approval instanceof Response) return approval;
   const response = await operations.createCapsuleDestroyPlan(capsuleId, {
     ...requester,
+    ...(approval ? { appExecutionApproval: approval } : {}),
     ...(idempotencyKey === null ? {} : {
       idempotencyKey,
       ...(expectedWorkspaceManagementAuthority ? { expectedWorkspaceManagementAuthority } : {}),

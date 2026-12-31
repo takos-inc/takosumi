@@ -10,6 +10,8 @@ import {
   CONTROL_D1_PRODUCTION_V66_V75_TARGET,
   CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD,
   CONTROL_D1_PRODUCTION_V75_V79_TARGET,
+  CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD,
+  CONTROL_D1_PRODUCTION_V79_V85_TARGET,
   ControlD1SchemaError,
   fenceControlD1Schema,
   releaseControlD1Candidate,
@@ -104,7 +106,8 @@ interface CliDependencies {
   readonly internalGuard?:
     typeof CONTROL_D1_PRODUCTION_V66_V69_INTERNAL_GUARD |
     typeof CONTROL_D1_PRODUCTION_V66_V75_INTERNAL_GUARD |
-    typeof CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD;
+    typeof CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD |
+    typeof CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD;
   readonly buildSchemaPlan?: (options?: {
     readonly throughMigrationVersion?: number;
   }) => Promise<ControlD1SchemaPlan>;
@@ -127,6 +130,8 @@ export async function runControlD1SchemaCli(
     ? { target: CONTROL_D1_PRODUCTION_V66_V75_TARGET, failurePrefix: "production_v66_v75" }
     : dependencies.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD
     ? { target: CONTROL_D1_PRODUCTION_V75_V79_TARGET, failurePrefix: "production_v75_v79" }
+    : dependencies.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD
+    ? { target: CONTROL_D1_PRODUCTION_V79_V85_TARGET, failurePrefix: "production_v79_v85" }
     : undefined;
   let args: ParsedArgs;
   try {
@@ -240,7 +245,8 @@ export async function runControlD1SchemaCli(
   try {
     plan = await (dependencies.buildSchemaPlan ?? buildControlD1SchemaPlan)(
       dependencies.internalGuard === CONTROL_D1_PRODUCTION_V66_V75_INTERNAL_GUARD ||
-        dependencies.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD
+        dependencies.internalGuard === CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD ||
+        dependencies.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD
         ? { throughMigrationVersion: productionTransition!.target }
         : undefined,
     );
@@ -693,6 +699,22 @@ export async function runControlD1SchemaProductionV75V79Cli(
   return runControlD1SchemaCli(argv, env, write, {
     ...dependencies,
     internalGuard: CONTROL_D1_PRODUCTION_V75_V79_INTERNAL_GUARD,
+  });
+}
+
+/**
+ * Fixed owner-only production79->85 selector for the TASK-0150 launch; the
+ * plan stays pinned to v85 when the catalog advances. No migration-head flag.
+ */
+export async function runControlD1SchemaProductionV79V85Cli(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  write: (value: string) => void = console.log,
+  dependencies: CliDependencies = {},
+): Promise<number> {
+  return runControlD1SchemaCli(argv, env, write, {
+    ...dependencies,
+    internalGuard: CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD,
   });
 }
 

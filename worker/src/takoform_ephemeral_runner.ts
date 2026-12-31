@@ -1,3 +1,4 @@
+import { operatorExecution, type ApprovedPreparation } from "./operator_execution.ts";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
 import type { AccountResourceReader } from "../../core/domains/account-resources/read.ts";
@@ -11,6 +12,7 @@ import {
   validatePinnedOciImageRef,
 } from "../../providers/takoform/container-launch.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
+import { parseTakoformV1PresetHosts } from "../../core/api/takoform_v1_direct_login.ts";
 
 export const REMOTE_RUNNER_URL_HEADER = "x-takosumi-remote-runner-url";
 export const REMOTE_RUNNER_AUTH_HEADER = "x-takosumi-remote-runner-auth";
@@ -59,12 +61,16 @@ export interface TakoformEphemeralRunnerProvisionInput {
   readonly workspaceId?: string;
   readonly capsuleId?: string;
   readonly runId: string;
+  readonly runLease?: { readonly runId: string; readonly leaseToken: string };
   readonly action: string;
   readonly signal?: AbortSignal;
   readonly deadlineAt?: number;
 }
 
 export interface TakoformEphemeralRunnerManager {
+  readonly review?: ReturnType<typeof operatorExecution>["review"];
+  readonly reviewInitialInstallBudget?: ReturnType<typeof operatorExecution>["reviewInitialInstallBudget"];
+  readonly reviewPreparedInstall?: ReturnType<typeof operatorExecution>["reviewPreparedInstall"];
   provisionForWorkspace(
     input: TakoformEphemeralRunnerProvisionInput,
   ): Promise<TakoformEphemeralRunnerLease>;
@@ -85,11 +91,19 @@ export interface CreateTakoformEphemeralRunnerManagerOptions {
     | "TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN"
     | "TAKOSUMI_TAKOFORM_RUNNER_MODE"
     | "TAKOSUMI_TAKOFORM_RUNNER_IMAGE"
+    | "TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS"
   >;
   readonly store: Pick<OpenTofuControlStore, "listConnections" | "getCapsule"> &
     Partial<Pick<OpenTofuControlStore, "getWorkspace">>;
   readonly accountResourceReader?: Pick<AccountResourceReader, "listConnections">;
   readonly vault: TakoformRunnerCredentialVault;
+  readonly reviewedExecution?: Pick<Parameters<typeof operatorExecution>[0], "binding" | "profile" | "vault"> & {
+    readonly approved: (input: TakoformEphemeralRunnerProvisionInput, actor: string) => Promise<ApprovedPreparation | undefined>;
+  };
+  /** Source sync has no Capsule Run assignment; require the persisted choice before paid launch. */
+  readonly authorizeSourceSync?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
+  readonly authorizeCompatibilityCheck?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
+  readonly authorizeCapsuleRun?: (capsuleId: string, workspaceId: string) => Promise<string | undefined>;
   readonly fetchImpl?: typeof fetch;
   readonly pollIntervalMs?: number;
   readonly createTimeoutMs?: number;
@@ -103,6 +117,19 @@ export function takoformRunnerRequired(
   env: Pick<CloudflareWorkerEnv, "TAKOSUMI_TAKOFORM_RUNNER_MODE">,
 ): boolean {
   return env.TAKOSUMI_TAKOFORM_RUNNER_MODE === "required";
+}
+
+/** Operator-owned presentation only. A preset label never grants a launch or spend. */
+export function configuredTakoformRunnerHost(
+  env: Pick<CloudflareWorkerEnv,
+    "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_TAKOFORM_RUNNER_MODE" | "TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS">,
+) {
+  if (!takoformRunnerRequired(env)) return undefined;
+  const hosts = parseTakoformV1PresetHosts(env.TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS, {
+    allowWorkersDev: env.TAKOSUMI_ENVIRONMENT === "staging",
+  }).filter((preset) => preset.autoConnect === true);
+  if (hosts.length > 1) throw new Error("Configure one autoConnect Host for the default Takoform Runner");
+  return hosts[0];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -119,23 +146,73 @@ function isRedirectResponse(response: Response): boolean {
 
 function isTakoformConnection(connection: ProviderConnection): boolean {
   if (connection.status !== "verified") return false;
-  if (connection.credentialRecipe?.id === "takoform-v1") return true;
-  if (TAKOFORM_PROVIDER_SOURCE_SET.has(connection.providerSource)) {
-    return true;
+  if (connection.expiresAt) {
+    const expiry = Date.parse(connection.expiresAt);
+    if (!Number.isFinite(expiry) || expiry <= Date.now()) return false;
   }
-  return false;
+  return isTakoformIdentity(connection);
 }
 
-function pickConnectionForWorkspace(
-  connections: readonly ProviderConnection[],
-  workspaceId: string,
+function isTakoformIdentity(connection: ProviderConnection): boolean {
+  return connection.credentialRecipe?.id === "takoform-v1" ||
+    TAKOFORM_PROVIDER_SOURCE_SET.has(connection.providerSource);
+}
+
+function connectionHostOrigin(connection: ProviderConnection): string | undefined {
+  const raw = connection.scopeHints?.providerSettings?.endpoint ??
+    connection.scopeHints?.providerConfig?.endpoint;
+  if (typeof raw !== "string") return undefined;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function selectRunnerConnection(
+  connections: readonly ProviderConnection[], workspaceId: string | undefined,
+  host?: { readonly id: string; readonly endpoint: string },
 ): ProviderConnection | undefined {
-  const candidates = connections.filter(isTakoformConnection);
-  const workspaceScoped = candidates.find(
-    (connection) => connection.scope === "workspace" && connection.workspaceId === workspaceId,
+  const candidates = connections.filter((connection) =>
+    isTakoformConnection(connection) &&
+    ((connection.scope === "workspace" && connection.workspaceId === workspaceId) ||
+      connection.scope === "personal") &&
+    (!host || connectionHostOrigin(connection) === host.endpoint));
+  // Never spend through whichever verified credential happens to be first.
+  if (candidates.length > 1) throw new OpenTofuControllerError(
+    "failed_precondition", "Multiple verified connections match the execution Host. Remove or reconnect the duplicate before running.",
+    { reason: "runner_connection_ambiguous" },
   );
-  if (workspaceScoped) return workspaceScoped;
-  return candidates.find((connection) => connection.scope === "personal");
+  return candidates[0];
+}
+
+function missingRunnerConnection(
+  connections: readonly ProviderConnection[], workspaceId: string | undefined,
+  host?: { readonly id: string; readonly endpoint: string },
+): OpenTofuControllerError {
+  const scoped = connections.filter((connection) => connection.status !== "revoked" &&
+    isTakoformIdentity(connection) &&
+    ((connection.scope === "workspace" && connection.workspaceId === workspaceId) ||
+      connection.scope === "personal"));
+  if (host && scoped.some((connection) => connection.scopeHints?.providerSettings?.presetId === host.id &&
+    connectionHostOrigin(connection) !== host.endpoint)) {
+    return new OpenTofuControllerError("failed_precondition",
+      "The saved execution connection points to another Host. Reconnect the configured Host before running.",
+      { reason: "runner_connection_host_mismatch" });
+  }
+  const related = scoped.filter((connection) => !host || connectionHostOrigin(connection) === host.endpoint);
+  const expired = related.some((connection) => connection.status === "expired" ||
+    (connection.expiresAt !== undefined && !(Date.parse(connection.expiresAt) > Date.now())));
+  if (expired) return new OpenTofuControllerError("failed_precondition",
+    "The execution Host connection has expired. Reconnect it before running.",
+    { reason: "runner_connection_expired" });
+  if (related.length > 0) return new OpenTofuControllerError("failed_precondition",
+    "The execution Host connection is not verified. Reconnect and verify it before running.",
+    { reason: "runner_connection_unverified" });
+  return new OpenTofuControllerError("failed_precondition",
+    "Connect the configured execution Host before running. Billing approval is a separate step.",
+    { reason: "takoserver_connection_required" });
 }
 
 function billingUrlFor(accountOrigin: string | undefined, hostOrigin: string): string {
@@ -207,9 +284,10 @@ function extractContainerOffering(
       : isRecord(payload) && Array.isArray(payload.offerings)
         ? payload.offerings
         : [];
-  for (const item of items) {
+  const matching = items.filter((item) => isRecord(item) && item.form === TAKOFORM_CONTAINER_FORM_URL);
+  if (matching.length !== 1 || (isRecord(payload) && payload.nextCursor)) return undefined;
+  for (const item of matching) {
     if (!isRecord(item)) continue;
-    if (item.form !== TAKOFORM_CONTAINER_FORM_URL) continue;
     const id = typeof item.id === "string" ? item.id : undefined;
     const revision = typeof item.revision === "string" ? item.revision : undefined;
     if (id && revision && IDENTIFIER_PATTERN.test(id) && IDENTIFIER_PATTERN.test(revision)) {
@@ -227,9 +305,9 @@ function extractAllowanceId(payload: unknown): string | undefined {
       : isRecord(payload) && Array.isArray(payload.allowances)
         ? payload.allowances
         : [];
+  if (items.length !== 1 || (isRecord(payload) && payload.nextCursor)) return undefined;
   for (const item of items) {
-    if (!isRecord(item)) continue;
-    if (item.status !== undefined && item.status !== "active") continue;
+    if (!isRecord(item) || item.status !== "active") continue;
     if (typeof item.id === "string" && IDENTIFIER_PATTERN.test(item.id)) {
       return item.id;
     }
@@ -283,6 +361,7 @@ export function createTakoformEphemeralRunnerManager(
   }
   const pinnedImage = validatePinnedOciImageRef(rawImage);
   const allowWorkersDev = options.env.TAKOSUMI_ENVIRONMENT === "staging";
+  const runnerHost = configuredTakoformRunnerHost(options.env);
   const fetcher = options.fetchImpl ?? globalThis.fetch;
   const pollIntervalMs = Math.max(10, options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
   const createTimeoutMs = Math.max(1_000, options.createTimeoutMs ?? DEFAULT_CREATE_TIMEOUT_MS);
@@ -290,6 +369,41 @@ export function createTakoformEphemeralRunnerManager(
   const cleanupTimeoutMs = Math.max(1_000, options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS);
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
+
+  async function selectConnection(approvedAccountId: string, workspaceId?: string) {
+    const connections = workspaceId ? await options.store.listConnections(workspaceId) : [];
+    const observed = [...connections];
+    if (options.accountResourceReader) {
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const owned = await options.accountResourceReader.listConnections(approvedAccountId,
+          { limit: 50, ...(cursor ? { cursor } : {}) });
+        observed.push(...owned.items.filter((item) => item.scope === "personal"));
+        if (!owned.nextCursor) break;
+        if (page === 9 || owned.nextCursor === cursor) {
+          throw new OpenTofuControllerError("failed_precondition",
+            "The execution Host connection list is incomplete. Retry after checking connections.",
+            { reason: "runner_connection_unavailable" });
+        }
+        cursor = owned.nextCursor;
+      }
+    }
+    const connection = selectRunnerConnection(observed, workspaceId, runnerHost);
+    if (!connection) {
+      throw missingRunnerConnection(observed, workspaceId, runnerHost);
+    }
+    return connection;
+  }
+
+  const reviewed = runnerHost && options.reviewedExecution ? operatorExecution({
+    ...options.reviewedExecution,
+    environment: options.env.TAKOSUMI_ENVIRONMENT,
+    organizationScoped: options.env.TAKOSUMI_ENVIRONMENT === "production",
+    ...takoformV1EnvNames(),
+    image: pinnedImage.imageRef,
+    endpoint: runnerHost.endpoint,
+    select: ({ accountId, workspaceId }) => selectConnection(accountId, workspaceId),
+  }) : undefined;
 
   async function discoverBaseUrl(hostOrigin: string, signal: AbortSignal): Promise<string> {
     const response = await fetcher(`${hostOrigin}/.well-known/takoform`, {
@@ -303,7 +417,7 @@ export function createTakoformEphemeralRunnerManager(
       throw new OpenTofuControllerError(
         "failed_precondition",
         "Takoserver discovery endpoint is unavailable.",
-        { reason: "runner_connection_unavailable" },
+        { reason: "runner_host_unavailable" },
       );
     }
     const payload = await readJsonSafe(response);
@@ -311,18 +425,80 @@ export function createTakoformEphemeralRunnerManager(
       throw new OpenTofuControllerError(
         "failed_precondition",
         "Takoserver discovery payload is invalid.",
-        { reason: "runner_connection_unavailable" },
+        { reason: "runner_host_unavailable" },
       );
     }
     const parsed = new URL(payload.baseUrl.trim());
-    if (parsed.origin !== hostOrigin || parsed.search || parsed.hash) {
+    if (parsed.origin !== hostOrigin || parsed.username || parsed.password || parsed.search || parsed.hash) {
       throw new OpenTofuControllerError(
         "failed_precondition",
         "Takoserver discovery returned an unexpected API origin.",
-        { reason: "runner_connection_unavailable" },
+        { reason: "runner_host_unavailable" },
       );
     }
     return parsed.toString().replace(/\/+$/u, "");
+  }
+
+  // A missing Container offering cannot be fixed by adding a card. Never
+  // recover a failed admission check by choosing an unrelated allowance.
+  async function prepareDestination(
+    origin: string, token: string, savedAllowance: string | undefined, accountUrl: string, signal: AbortSignal,
+  ) {
+    const unavailable = () => new OpenTofuControllerError("failed_precondition",
+      "The execution Host is not accepting this workload. Check the destination and try again.",
+      { reason: "runner_host_unavailable" });
+    try {
+      const baseUrl = await discoverBaseUrl(origin, signal);
+      async function read(path: string) {
+        const response = await fetcher(baseUrl + path, {
+          method: "GET", redirect: "manual", signal,
+          headers: { accept: "application/json", authorization: `Bearer ${token}` },
+        });
+        if (isRedirectResponse(response) || response.status !== 200) {
+          await response.body?.cancel().catch(() => {});
+          if (!isRedirectResponse(response) && response.status === 401) {
+            throw new OpenTofuControllerError("failed_precondition",
+              "Reconnect the execution Host before running.", { reason: "runner_connection_unverified" });
+          }
+          if (!isRedirectResponse(response) && response.status === 403) {
+            throw new OpenTofuControllerError("failed_precondition",
+              "This account cannot authorize the execution.", { reason: "runner_billing_permission_required" });
+          }
+          throw unavailable();
+        }
+        return readJsonSafe(response);
+      }
+      const containerOffering = extractContainerOffering(await read(
+        `/offerings?form=${encodeURIComponent(TAKOFORM_CONTAINER_FORM_URL)}`,
+      ));
+      if (!containerOffering) throw unavailable();
+      const billing = await read("/billing/status");
+      if (!isRecord(billing) || typeof billing.paymentMethodReady !== "boolean" ||
+          typeof billing.allowanceReady !== "boolean") throw unavailable();
+      if (!billing.paymentMethodReady) {
+        throw new OpenTofuControllerError("failed_precondition",
+          `A payment method is required for this execution destination. Check ${accountUrl}/payment-method before retrying.`,
+          { reason: "runner_payment_method_required" });
+      }
+      if (!billing.allowanceReady) throw paymentRequiredError(
+        `Confirm the execution contract and spending limit at ${accountUrl} before retrying.`,
+      );
+      // Independent Hosts may omit the ID. Only accept one explicitly active
+      // result in that case. Managed Hosts return the exact current grant.
+      const allowanceId = billing.allowanceId === undefined && !runnerHost
+        ? extractAllowanceId(await read("/allowances?status=active")) : billing.allowanceId;
+      if (typeof allowanceId !== "string" || !IDENTIFIER_PATTERN.test(allowanceId)) throw unavailable();
+      if (savedAllowance && savedAllowance !== allowanceId) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The approved allowance for the connection changed. Reconnect it before running.",
+          { reason: "runner_connection_unverified" });
+      }
+      return { baseUrl, containerOffering, allowanceId };
+    } catch (error) {
+      if (signal.aborted) throw signal.reason ?? error;
+      if (error instanceof OpenTofuControllerError) throw error;
+      throw unavailable();
+    }
   }
 
   async function waitOperation(
@@ -482,6 +658,11 @@ export function createTakoformEphemeralRunnerManager(
   }
 
   return {
+    ...(reviewed ? {
+      review: reviewed.review,
+      reviewInitialInstallBudget: reviewed.reviewInitialInstallBudget,
+      reviewPreparedInstall: reviewed.reviewPreparedInstall,
+    } : {}),
     async provisionForWorkspace(
       input: TakoformEphemeralRunnerProvisionInput,
     ): Promise<TakoformEphemeralRunnerLease> {
@@ -490,32 +671,28 @@ export function createTakoformEphemeralRunnerManager(
         workspaceId = (await options.store.getCapsule(input.capsuleId))?.workspaceId;
       }
       if (!workspaceId) {
-        throw paymentRequiredError(
-          "Connect Takoserver and activate billing before running this operation.",
+        throw new OpenTofuControllerError("failed_precondition",
+          "Select the workspace for this execution before running.", { reason: "runner_profile_unavailable" });
+      }
+
+      const isCompatibility = input.action === "compatibility_check" ||
+        input.action === "compatibility_check_mirror_only";
+      const approvedAccountId = input.action === "source_sync"
+        ? await options.authorizeSourceSync?.(input.runId, workspaceId, input.runLease?.leaseToken)
+        : isCompatibility
+          ? await options.authorizeCompatibilityCheck?.(input.runId, workspaceId, input.runLease?.leaseToken)
+          : input.capsuleId
+            ? await options.authorizeCapsuleRun?.(input.capsuleId, workspaceId)
+            : undefined;
+      if (!approvedAccountId) {
+        throw new OpenTofuControllerError(
+          "failed_precondition", "Choose and confirm the execution destination in Runner settings before running.",
+          { reason: "runner_profile_unavailable" },
         );
       }
 
-      const connections = await options.store.listConnections(workspaceId);
-      let connection = pickConnectionForWorkspace(connections, workspaceId);
-      if (!connection && options.store.getWorkspace && options.accountResourceReader) {
-        const workspace = await options.store.getWorkspace(workspaceId);
-        if (workspace?.ownerUserId) {
-          const owned = await options.accountResourceReader.listConnections(
-            workspace.ownerUserId,
-            { limit: 50 },
-          );
-          connection = owned.items.find(
-            (candidate) => isTakoformConnection(candidate) && candidate.scope === "personal",
-          );
-        }
-      }
-      if (!connection) {
-        throw new OpenTofuControllerError(
-          "failed_precondition",
-          "Connect Takoserver and activate billing before running this operation.",
-          { reason: "takoserver_connection_required" },
-        );
-      }
+      if (reviewed) return reviewed.provision(input, approvedAccountId);
+      const connection = await selectConnection(approvedAccountId, workspaceId);
 
       const mintProvider = TAKOFORM_PROVIDER_SOURCE_SET.has(connection.providerSource)
         ? connection.providerSource
@@ -534,6 +711,12 @@ export function createTakoformEphemeralRunnerManager(
         );
       }
       const hostOrigin = normalizeTakoformHostOrigin(rawEndpoint, { allowWorkersDev });
+      if (runnerHost && hostOrigin !== runnerHost.endpoint) {
+        throw new OpenTofuControllerError(
+          "failed_precondition", "The Runner connection points to another Host.",
+          { reason: "runner_connection_host_mismatch" },
+        );
+      }
       const accountUrl = billingUrlFor(
         options.env.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN,
         hostOrigin,
@@ -544,89 +727,15 @@ export function createTakoformEphemeralRunnerManager(
           ? Math.min(createTimeoutMs, Math.max(5_000, input.deadlineAt - now()))
           : createTimeoutMs;
       const createSignal = boundedSignal(input.signal, remainingCreate);
-      const baseUrl = await discoverBaseUrl(hostOrigin, createSignal);
-
-      // Fast pre-flight billing check BEFORE creating any Fly Machine container.
-      let statusAllowanceId: string | undefined;
-      try {
-        const billingRes = await fetcher(`${baseUrl}/billing/status`, {
-          method: "GET",
-          redirect: "manual",
-          signal: createSignal,
-          headers: { accept: "application/json", authorization: `Bearer ${token}` },
-        });
-        if (!isRedirectResponse(billingRes) && billingRes.ok) {
-          const billingBody = await readJsonSafe(billingRes);
-          if (isRecord(billingBody)) {
-            if (billingBody.paymentMethodReady === false) {
-              throw paymentRequiredError(
-                `A payment method is required on Takoserver before preparing apps. Set up billing at ${accountUrl}/payment-method and retry.`,
-              );
-            }
-            if (billingBody.allowanceReady === false) {
-              throw paymentRequiredError(
-                `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
-              );
-            }
-            if (typeof billingBody.allowanceId === "string" && IDENTIFIER_PATTERN.test(billingBody.allowanceId)) {
-              statusAllowanceId = billingBody.allowanceId;
-            }
-          }
-        } else {
-          await billingRes.body?.cancel().catch(() => {});
-        }
-      } catch (error) {
-        if (error instanceof OpenTofuControllerError) throw error;
-      }
-
-      let allowanceId = (allowanceIdEnv ? minted.env[allowanceIdEnv]?.trim() : undefined) || statusAllowanceId;
-      if (!allowanceId) {
-        const allowRes = await fetcher(`${baseUrl}/allowances?status=active`, {
-          method: "GET",
-          redirect: "manual",
-          signal: createSignal,
-          headers: { accept: "application/json", authorization: `Bearer ${token}` },
-        });
-        if (isRedirectResponse(allowRes) || !allowRes.ok) {
-          await allowRes.body?.cancel().catch(() => {});
-          throw paymentRequiredError(
-            `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
-          );
-        }
-        allowanceId = extractAllowanceId(await readJsonSafe(allowRes));
-      }
-      if (!allowanceId) {
-        throw paymentRequiredError(
-          `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
-        );
-      }
-
-      const offeringsRes = await fetcher(
-        `${baseUrl}/offerings?form=${encodeURIComponent(TAKOFORM_CONTAINER_FORM_URL)}`,
-        {
-          method: "GET",
-          redirect: "manual",
-          signal: createSignal,
-          headers: { accept: "application/json", authorization: `Bearer ${token}` },
-        },
+      const savedAllowance = allowanceIdEnv ? minted.env[allowanceIdEnv]?.trim() : undefined;
+      const { baseUrl, containerOffering, allowanceId } = await prepareDestination(
+        hostOrigin, token, savedAllowance, accountUrl, createSignal,
       );
-      if (isRedirectResponse(offeringsRes) || !offeringsRes.ok) {
-        await offeringsRes.body?.cancel().catch(() => {});
-        throw new OpenTofuControllerError(
-          "failed_precondition",
-          "Takoserver offerings catalog is unavailable.",
-          { reason: "runner_connection_unavailable" },
-        );
-      }
-      const containerOffering = extractContainerOffering(await readJsonSafe(offeringsRes));
-      if (!containerOffering) {
-        throw new OpenTofuControllerError(
-          "failed_precondition",
-          "Takoserver does not advertise a Container/2.0.0 offering.",
-          { reason: "runner_connection_unavailable" },
-        );
-      }
 
+      // An operator destination must never spend through the public retail
+      // Container offering, even if its private adapter was omitted.
+      if (runnerHost) throw new OpenTofuControllerError("failed_precondition",
+        "The reviewed execution Host is unavailable.", { reason: "runner_host_unavailable" });
       const runnerAuthToken = randomBearerToken();
       if (runnerAuthToken === token) {
         throw new Error("Generated runner auth token collided with host token");
@@ -667,7 +776,6 @@ export function createTakoformEphemeralRunnerManager(
               PORT: "8080",
               TAKOSUMI_RUNNER_START_SERVER: "1",
               TAKOSUMI_OPENTOFU_RUNNER: "takoform-container",
-              TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR: "/tmp/takosumi-provider-cache",
             },
             requiredSecrets: [RUNNER_AUTH_SECRET_NAME],
           },
@@ -684,13 +792,15 @@ export function createTakoformEphemeralRunnerManager(
         }),
       });
 
-      if (createRes.status === 402) {
+      if (!isRedirectResponse(createRes) && createRes.status === 402) {
         const problem = await readJsonSafe(createRes);
-        const detail =
-          isRecord(problem) && typeof problem.detail === "string" && problem.detail.trim()
-            ? problem.detail.trim()
-            : `A payment method and active Runtime billing allowance are required on Takoserver at ${accountUrl}.`;
-        throw paymentRequiredError(detail);
+        if (isRecord(problem) && (problem.code === "allowance_exhausted" ||
+            problem.code === "monthly_spending_limit" || problem.code === "insufficient_allowance")) {
+          throw new OpenTofuControllerError("failed_precondition", "The approved execution spending limit was reached.",
+            { reason: "runner_spending_limit_reached" });
+        }
+        // The Host response may contain private identifiers or an untrusted URL.
+        throw paymentRequiredError("Confirm the execution contract and spending limit before retrying.");
       }
       if (isRedirectResponse(createRes) || (createRes.status !== 200 && createRes.status !== 201 && createRes.status !== 202)) {
         await createRes.body?.cancel().catch(() => {});

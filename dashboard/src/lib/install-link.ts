@@ -144,6 +144,18 @@ export function parseInstallPrefillFromInput(
     return undefined;
   }
   if (url.protocol !== "https:") return undefined;
+  // The address bar of a GitHub branch or tag is not a Git URL. A longer path
+  // is ambiguous (branch names may contain "/"), so only one segment is read.
+  const page = url.host === "github.com" && !url.search && !url.hash && !url.username && !url.password
+    ? /^\/([^/]+\/[^/]+)\/tree\/([^/]+)\/?$/u.exec(url.pathname) : null;
+  if (page) {
+    try {
+      return parseInstallPrefill("?" + new URLSearchParams({
+        git: `https://github.com/${page[1]!.replace(/\.git$/u, "")}.git`, ref: decodeURIComponent(page[2]!) }));
+    } catch {
+      return undefined;
+    }
+  }
   if (!hasInstallPrefillParams(url.search)) return undefined;
   const prefill = parseInstallPrefill(url.search);
   if (!prefill || url.pathname !== "/install" || url.username || url.password ||

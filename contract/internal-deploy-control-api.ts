@@ -12,7 +12,7 @@ import type { JsonValue } from "./types.ts";
 import type { PublicCapsule } from "./install-configs.ts";
 import type { StateVersion } from "./state-versions.ts";
 import type { ProviderResolution } from "./provider-resolution.ts";
-import type { CapsuleProviderRequirement } from "./capsules.ts";
+import type { AppExecutionApproval, CapsuleProviderRequirement, CapsuleRootModuleVariableDeclaration } from "./capsules.ts";
 import type { PlanResourceScope } from "./plan-scope.ts";
 import type {
   RunExecutionArtifactIdentity,
@@ -271,8 +271,19 @@ export interface PlanRun {
    * are not safe to redispatch.
    */
   readonly executionInputsDigest?: string;
+  /**
+   * Value-free input contract retained for teardown of a protected module.
+   * The source and module are pinned by this Plan. Its file cache and transient
+   * preparation bundle can be retired as soon as the Apply commits.
+   */
+  readonly protectedModuleInputs?: {
+    readonly nonce: string;
+    readonly profileDigest: string;
+    readonly declarations: readonly CapsuleRootModuleVariableDeclaration[];
+  };
   /** Execution routing retained for reconciliation after private input retirement. */
   readonly runnerAssignment?: {
+    readonly appExecutionApproval?: AppExecutionApproval;
     readonly runnerProfileId: string;
     readonly executorId: string;
     readonly selfManaged: boolean;
@@ -450,11 +461,31 @@ export interface PlanRun {
 }
 
 /** Server-only owner and epoch proof for one explicitly confirmed first install. */
+export interface InitialInstallCreateScope {
+  readonly runnerProfileId: string;
+  readonly sourceCommit: string;
+  readonly connectionId: string;
+  readonly allowedResources: readonly { readonly providerSource: string; readonly type: string }[];
+  readonly maxAdditions: number;
+  /** Stable JSON digest of the reviewed, compiled MCP definition without
+   * bindings. The Run verifies the installing Principal separately. */
+  readonly installerMcp?: { readonly definitionDigest: string };
+}
+
+/** Compatibility lists declarations before OpenTofu evaluates count.
+ * An exact static inventory may include disabled resources. It is never
+ * forwarded as an Apply grant or merged into allowedResources. */
+export interface ReviewedInitialInstallScope extends InitialInstallCreateScope {
+  readonly declaredResources?: Readonly<Record<string, number>>;
+}
+
 export interface InitialInstallContinuation {
   readonly attemptId: string;
   readonly ownerAccountId: string;
   readonly ownershipEpoch: number;
   readonly managementEpoch: number;
+  /** Exact, server-minted authority for bounded first-install creation. Absent on historical no-op continuations. */
+  readonly authorizedCreate?: InitialInstallCreateScope & { readonly sourceSnapshotId: string };
 }
 
 /**
@@ -472,7 +503,8 @@ export interface PlanRunCapsuleContext {
 
 export type PublicPlanRun = Omit<
   PlanRun,
-  "runnerAssignment" | "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
+  "runnerAssignment" | "executionInputsDigest" | "protectedModuleInputs" | "providerLockArtifact" |
+  "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
 >;
 
 export interface PlanRunSummary {
@@ -490,6 +522,9 @@ export interface OpenTofuPlanArtifact {
     | string;
   readonly ref: string;
   readonly digest: string;
+  /** Reviewed OpenTofu executable identity selected before Plan init. */
+  readonly tofuVersion?: string;
+  readonly tofuSha256?: `sha256:${string}`;
   readonly contentType?: string;
   /**
    * Plaintext byte length of the saved Plan, the domain of `digest`. Rows
@@ -750,6 +785,10 @@ export interface PlanResourceChange {
   readonly actions: readonly string[];
   /** Value-free evidence that OpenTofu planned config-driven import. */
   readonly importing?: true;
+  /** Value-free evidence of OpenTofu's previous_address (moved resource). */
+  readonly moved?: true;
+  /** Projection encountered a malformed resource entry; unattended Apply must stop. */
+  readonly unverified?: true;
   /**
    * Sanitized non-secret provider scope metadata extracted from plan JSON when
    * available. Raw resource values are never persisted on the run.

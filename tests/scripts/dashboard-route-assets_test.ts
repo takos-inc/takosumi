@@ -9,7 +9,7 @@ function fixture(): Record<string, string> {
     "hosted-login", "ja-home", "install-return-context", "install-flow-helpers",
     "new-shared", "app-overview-core", "usage-quota", "usage-format", "app-identity",
     "hosted-browser-login", "SignInView", "StandaloneSignInMethods", "LegalView",
-    "ShellLayout", "AppListView", "RunView", "AppInstallPage", "StorePage",
+    "ShellLayout", "AppListView", "RunView", "AppInstallPage", "StorePage", "ProfileSection",
   ]) {
     files[`${name}-X.js`] = "";
   }
@@ -24,6 +24,29 @@ function fixture(): Record<string, string> {
 
 const verify = (files: Record<string, string>) =>
   checkDashboardRouteAssets(Object.keys(files), (name) => files[name]!);
+
+test("a speculative profile import cannot take ownership of the account route", () => {
+  const files = fixture();
+  files["AccountView-X.js"] = "";
+  files["ProfileSection-X.js"] = 'import "./links-X.js";';
+  files["links-X.js"] = 'export function preload() { return import("./AccountView-X.js"); }';
+  verify(files);
+  files["links-X.js"] = 'import "./AccountView-X.js";';
+  expect(() => verify(files)).toThrow(/ProfileSection.*statically imports.*AccountView/);
+});
+
+test("Vite preload checks accept exact template literals and reject incomplete quoting", () => {
+  const files = fixture();
+  const name = "startup-X.js";
+  const entry = files[name]!;
+  const target = '"./InstallView-X.js"';
+  const specifier = "`./InstallView-X.js`";
+  verify({ ...files, [name]: entry.replace(target, specifier) });
+  expect(() => verify({ ...files, [name]: entry.replace(target, '`./InstallView-X.js"') }))
+    .toThrow(/Missing Vite preload/);
+  expect(() => verify({ ...files, [name]: entry.replace(target, specifier).replace("mapDeps([0])", "mapDeps([0,2])") }))
+    .toThrow(/preloads deferred/);
+});
 
 test("checks built file identity, missing assets, consolidation and byte limits", () => {
   const files = fixture();

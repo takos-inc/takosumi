@@ -174,8 +174,9 @@ const sharedAppOrigin = "https://app-staging.takosumi.com";
 const sharedIssuerOrigin = "https://auth-staging.takos.jp";
 const sharedClientId = "takosumi-hosted-staging-v1";
 const issuerSessionCookie = "__Host-takosumi_session";
-const rpSessionCookie = "__Host-takosumi_hosted_session";
-const rpAttemptCookie = "__Host-takosumi_oidc_attempt";
+const rpSessionCookie = "__Host-takosumi_rp_session";
+const rpAttemptCookie = "__Host-takosumi_oidc_tx";
+const sharedSessionPath = "/__takosumi/platform/dashboard-session";
 const versionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 type BrowserState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 
@@ -253,7 +254,7 @@ function knownAppRead(url: URL): boolean {
   if (url.pathname === "/.well-known/takosumi") {
     return url.search === "" || url.search === "?include=capabilities";
   }
-  if (["/api/v1/capabilities", "/__takosumi/platform/contributions", "/api/v1/account/session/me"].includes(url.pathname)) return url.search === "";
+  if (["/api/v1/capabilities", "/__takosumi/platform/contributions", "/api/v1/account/session/me", sharedSessionPath].includes(url.pathname)) return url.search === "";
   if (url.pathname === "/api/v1/apps") return exactKeys(p, ["cursor", "limit", "projection"]) &&
     (p.get("projection") === null || p.get("projection") === "installed" || p.get("projection") === "home") &&
     (p.get("limit") === null || /^\d+$/u.test(p.get("limit")!)) && (p.get("cursor")?.length ?? 0) <= 2048;
@@ -283,9 +284,10 @@ function knownAppRead(url: URL): boolean {
 function assertAuthorization(url: URL, input: LiveInstallInputs): void {
   const p = url.searchParams;
   if (url.origin !== input.issuer || url.pathname !== "/oauth/authorize" || url.hash ||
-    !exactKeys(p, ["client_id", "redirect_uri", "response_type", "scope", "state", "nonce", "code_challenge", "code_challenge_method"]) ||
+    !exactKeys(p, ["client_id", "redirect_uri", "response_type", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "ui_locales"]) ||
+    (p.has("ui_locales") && p.get("ui_locales") !== "ja") ||
     p.get("client_id") !== sharedClientId || p.get("redirect_uri") !== input.app + "/auth/oidc/callback" ||
-    p.get("response_type") !== "code" || p.get("scope") !== "openid email offline_access" ||
+    p.get("response_type") !== "code" || p.get("scope") !== "openid email" ||
     p.get("code_challenge_method") !== "S256" ||
     !/^[A-Za-z0-9_-]{43}$/u.test(p.get("code_challenge") ?? "") ||
     ["state", "nonce"].some((key) => !p.get(key) || p.get(key)!.length > 512)) {
@@ -495,7 +497,7 @@ function allowSharedAuthRedirect(
     }, input, custody) === "rp-login";
   }
   if (sourceUrl.origin === input.app && sourceUrl.pathname === "/auth/oidc/login") {
-    if (status !== 303 || source.method !== "GET" || sourceKind !== "rp-login" || custody.authorization ||
+    if (status !== 302 || source.method !== "GET" || sourceKind !== "rp-login" || custody.authorization ||
       (counts.get("issuer-authorization") ?? 0) !== 0 || target.origin !== input.issuer || target.pathname !== "/oauth/authorize") return false;
     try { assertAuthorization(target, input); return true; } catch { return false; }
   }
@@ -513,7 +515,7 @@ function allowSharedAuthRedirect(
     return true;
   }
   if (sourceUrl.origin === input.app && sourceUrl.pathname === "/auth/oidc/callback") {
-    return status === 303 && source.method === "GET" && sourceKind === "rp-callback" &&
+    return status === 302 && source.method === "GET" && sourceKind === "rp-callback" &&
       target.href === input.app + input.returnPath;
   }
   return false;
@@ -783,10 +785,28 @@ export function registerLiveInstallReturnCase(mode: DashboardE2EMode): void {
             if (headers["x-takosumi-worker-version"] !== input.issuerVersion || ![200, 302, 303].includes(response.status())) failures.push("issuer response/version mismatch");
           }
           if (url.origin !== input.app) return;
-          if ((request.resourceType() === "document" || url.pathname.startsWith("/api/v1/")) && headers["x-takosumi-version-id"] !== input.workerVersion) failures.push("app response Version mismatch");
+          const dashboardSession = url.pathname === sharedSessionPath;
+          if ((request.resourceType() === "document" || url.pathname.startsWith("/api/v1/") ||
+            dashboardSession || url.pathname === "/auth/oidc/login") &&
+            headers["x-takosumi-version-id"] !== input.workerVersion) failures.push("app response Version mismatch");
           if (url.pathname === "/auth/oidc/callback") {
-            if (response.status() !== 303 || headers.location !== input.returnPath) failures.push("callback did not return the saved local destination");
+            if (response.status() !== 302 || headers.location !== input.app + input.returnPath) failures.push("callback did not return the saved local destination");
             else callbackSucceeded = true;
+          }
+          if (dashboardSession) {
+            const body: unknown = await response.json();
+            if (headers["x-takosumi-shared-dashboard-session"] !== "1" ||
+              !headers["cache-control"]?.includes("no-store") || !isRecord(body)) {
+              failures.push("missing shared dashboard session proof");
+            } else if (earlyReads.has(request)) {
+              if (response.status() === 401 && body.error === "unauthenticated") signedOutObserved = true;
+              else failures.push("expected signed-out shared dashboard entry");
+            } else if (response.status() === 200 && isRecord(body.session) && body.session.subject === input.account) {
+              // The compact bootstrap returns only the subject. The session/me
+              // read below must still verify both canonical account fields.
+              authenticatedBootstrap = true;
+            } else failures.push("shared dashboard account mismatch");
+            return;
           }
           const sessionRead = url.pathname === "/api/v1/account/session/me";
           const bootstrap = url.pathname === "/api/v1/dashboard/bootstrap";
@@ -897,7 +917,7 @@ function registerInstallReturnInputCases(): void {
     TAKOSUMI_E2E_INSTALL_RETURN_QUERY: "git=https%3A%2F%2Fgit.example.test%2Facme%2Fnotes.git&ref=v1&name=notes&product=notes-app&return_uri=notesapp%3A%2F%2Fconnect",
   });
   const cookie = () => ({ name: issuerSessionCookie, value: "synthetic-selector-input-only", domain: "auth-staging.takos.jp", path: "/", secure: true, httpOnly: true, sameSite: "Lax" as const, expires: 2000 });
-  const authorization = () => sharedIssuerOrigin + "/oauth/authorize?client_id=takosumi-hosted-staging-v1&redirect_uri=https%3A%2F%2Fapp-staging.takosumi.com%2Fauth%2Foidc%2Fcallback&response_type=code&scope=openid+email+offline_access&state=original-state&nonce=original-nonce&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256";
+  const authorization = () => sharedIssuerOrigin + "/oauth/authorize?client_id=takosumi-hosted-staging-v1&redirect_uri=https%3A%2F%2Fapp-staging.takosumi.com%2Fauth%2Foidc%2Fcallback&response_type=code&scope=openid+email&state=original-state&nonce=original-nonce&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256";
   const consent = (): TransportRequest => ({ url: authorization(), method: "POST", mainNavigation: true, resourceType: "document", origin: sharedIssuerOrigin, contentType: "application/x-www-form-urlencoded", body: "approve=yes&consent_transaction=hcons_actual_transaction" });
   test.describe("install-return isolated-input contracts", () => {
     test("issuer SSO selection excludes all RP cookies and origin storage", () => {
@@ -1043,7 +1063,7 @@ function registerInstallReturnInputCases(): void {
       expect(allowSharedAuthRedirect(source, 302, unsafeTarget, true, input, custody, counts, consentHandled, markConsentHandled)).toBe(false);
       expect(allowSharedAuthRedirect(source, 307, loginUrl, true, input, custody, counts, consentHandled, markConsentHandled)).toBe(false);
     });
-    test("RP login redirects to the fixed issuer authorization using its real 303 status", () => {
+    test("the external RP uses 302 to reach the fixed issuer and restore the exact install", () => {
       const input = liveInstallInputs(environment());
       const loginUrl = new URL(input.app + "/auth/oidc/login");
       loginUrl.searchParams.set("return", input.returnPath);
@@ -1055,8 +1075,14 @@ function registerInstallReturnInputCases(): void {
       const counts = new Map([["rp-login", 1]]);
       const consentHandled = () => false;
       const markConsentHandled = () => { throw new Error("authorization redirect cannot consume consent"); };
-      expect(allowSharedAuthRedirect(source, 303, target, true, input, custody, counts, consentHandled, markConsentHandled)).toBe(true);
-      expect(allowSharedAuthRedirect(source, 302, target, true, input, custody, counts, consentHandled, markConsentHandled)).toBe(false);
+      expect(allowSharedAuthRedirect(source, 302, target, true, input, custody, counts, consentHandled, markConsentHandled)).toBe(true);
+      expect(allowSharedAuthRedirect(source, 303, target, true, input, custody, counts, consentHandled, markConsentHandled)).toBe(false);
+      const callback = { ...source, url: input.app + "/auth/oidc/callback?code=test&state=original-state" };
+      const permit = (status: number, dest: string) => allowSharedAuthRedirect(callback, status, new URL(dest), true,
+        input, { authorization: target.href }, counts, consentHandled, markConsentHandled);
+      expect(permit(302, input.app + input.returnPath)).toBe(true);
+      expect(permit(303, input.app + input.returnPath)).toBe(false);
+      expect(permit(302, input.app + "/new")).toBe(false);
       expect(allowSharedAuthRedirect(source, 307, target, true, input, custody, counts, consentHandled, markConsentHandled)).toBe(false);
     });
     test("CDP response guard preserves allowed redirects and blocks unknown or body-replaying targets", async ({ browser }: { browser: Browser }) => {
@@ -1164,14 +1190,14 @@ function registerInstallReturnInputCases(): void {
     });
     test("browser transport recognizes existing bootstrap and Workspace REST reads", () => {
       const input = liveInstallInputs(environment());
-      for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/.well-known/takosumi?include=capabilities", "/api/v1/capabilities", "/api/v1/apps?projection=home"]) {
+      for (const path of [sharedSessionPath, "/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/.well-known/takosumi?include=capabilities", "/api/v1/capabilities", "/api/v1/apps?projection=home"]) {
         expect(classifyTransport({ url: input.app + path, method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toBe("app-read");
       }
       expect(() => classifyTransport({ url: input.app + "/api/v1/workspaces?limit=all", method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toThrow();
     });
     test("browser transport refuses unknown reads and foreign dynamic calls", () => {
       const input = liveInstallInputs(environment());
-      for (const url of [input.app + "/api/v1/unknown", input.app + "/api/v1/account/session/me?unknown=1", "https://provider.example.test/oauth/token"]) {
+      for (const url of [input.app + sharedSessionPath + "?unknown=1", input.app + "/api/v1/unknown", input.app + "/api/v1/account/session/me?unknown=1", "https://provider.example.test/oauth/token"]) {
         expect(() => classifyTransport({ url, method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toThrow();
       }
       for (const resourceType of ["script", "stylesheet", "font", "image", "media"]) {
@@ -1187,6 +1213,9 @@ function registerInstallReturnInputCases(): void {
     test("authorization and callback retain the fixed client and original state", () => {
       const input = liveInstallInputs(environment());
       expect(() => assertAuthorization(new URL(authorization()), input)).not.toThrow();
+      expect(() => assertAuthorization(new URL(authorization() + "&ui_locales=ja"), input)).not.toThrow();
+      expect(() => assertAuthorization(new URL(authorization() + "&ui_locales=unknown"), input)).toThrow();
+      expect(() => assertAuthorization(new URL(authorization().replace("openid+email", "openid+email+offline_access")), input)).toThrow();
       expect(() => assertAuthorization(new URL(authorization().replace(sharedClientId, "another-client")), input)).toThrow();
       expect(() => classifyTransport({ url: input.app + "/auth/oidc/callback?code=hcode_actual&state=other-state", method: "GET", resourceType: "document", mainNavigation: true }, input, { authorization: authorization() })).toThrow();
       expect(classifyTransport({ url: input.app + "/auth/oidc/callback?code=hcode_actual&state=original-state", method: "GET", resourceType: "document", mainNavigation: true }, input, { authorization: authorization() })).toBe("rp-callback");

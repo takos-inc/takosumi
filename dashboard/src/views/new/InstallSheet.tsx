@@ -36,6 +36,7 @@ import {
 } from "../../components/ui/index.ts";
 import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
 import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
+import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import { appStateSentence } from "../../lib/app-page.ts";
 import { getCapsuleApp } from "../../lib/control-api-app-view.ts";
@@ -48,9 +49,13 @@ import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { useInstallRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { listConnections } from "../../lib/control-api-connections-read.ts";
-import { installDestination } from "./install-destination.ts";
+import { verifiedInstallHostOrigin } from "../workspace/connections/takoform-direct-login.ts";
+import { ExecutionRecovery } from "./ExecutionRecovery.tsx";
+import { currentCustomerRunnerConsent, installDestination, installExecutionDecision } from "./install-destination.ts";
+import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
+import { readableAppTitle } from "../../lib/workspace-labels.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
@@ -61,6 +66,8 @@ import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
   appNameValue,
   attemptPastInputs,
+  planIncludedInInstall,
+  canHandOffInstall,
   attemptProblemKey,
   awaitingResubmission,
   connectionKey,
@@ -73,6 +80,7 @@ import {
   sheetVariables,
   variableInitialText,
   versionSummaryLabel,
+  preparationStatusKey,
   type ApplyBlock,
   type InstallProgress,
 } from "./install-attempt.ts";
@@ -119,6 +127,7 @@ const APPLY_WAIT_TEXT: Readonly<Record<ApplyBlock, MessageKey>> = {
   interfaces: "installStore.applyWait.interfaces",
   settings: "installStore.applyWait.settings",
   invalid: "installStore.applyWait.invalid",
+  approval: "installStore.applyWait.operatorConsent",
   checking: "installStore.applyWait.checking",
   editing: "installStore.applyWait.editing",
   replanning: "installStore.applyWait.replanning",
@@ -224,6 +233,9 @@ function ProgressLine(props: {
     kind !== "paused" && kind !== "replanPaused" && kind !== "failed";
   const showProgressCard = (kind: InstallProgress) =>
     !working(kind) || isActivelyWorking(props.attempt);
+  const planFailure = () => view().retryCode === "plan_run_failed";
+  const planRunId = () => props.attempt.response()?.installPlan.planRunId;
+  const compute = () => props.attempt.response()?.installPlan.runnerComputeProvider;
   return (
     <>
     <Show when={!props.hidden && (view().stage === "choose_module" || connectionOrLink(view().applyBlock))}>
@@ -243,6 +255,32 @@ function ProgressLine(props: {
               data-progress={kind()}
             >
               <span>{stoppedText(kind())}</span>
+              <Show when={kind() === "failed" && planFailure()}>
+                <div class="iv-plan-failure-help" data-testid="install-plan-failure-help">
+                  <Show when={planRunId()}>
+                    {(runId) => <div class="iv-plan-run-link"><Button variant="secondary" size="sm" href={runDetailsHref(runId(), props.handoff)}
+                      target="_blank" rel="noopener noreferrer" icon={<ExternalLink size={16} />}>
+                      {t("installStore.problem.openRun")}
+                    </Button></div>}
+                  </Show>
+                  <p>{t(planRunId() ? "installStore.problem.planRunHint" : "installStore.problem.planNoRunHint")}</p>
+                  <Show when={compute() === "operator"}><p>{t("installStore.problem.planSpendingOperator")}</p></Show>
+                  <Show when={compute() === "customer"}><p>{t("installStore.problem.planSpendingCustomer")}</p></Show>
+                  <div class="iv-plan-failure-actions">
+                    <Button variant="ghost" size="sm" href="/connections" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.problem.checkConnections")}
+                    </Button>
+                    <Button variant="ghost" size="sm" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.runnerSettings")}
+                    </Button>
+                    <Show when={compute() === "operator"}>
+                      <Button variant="ghost" size="sm" href={WORKSPACE_BILLING_ROUTE} target="_blank" rel="noopener noreferrer">
+                        {t("installStore.problem.checkUsage")}
+                      </Button>
+                    </Show>
+                  </div>
+                </div>
+              </Show>
               <Button
                 type="button"
                 variant="secondary"
@@ -262,7 +300,7 @@ function ProgressLine(props: {
                 {kind() === "failed" ? t("installStore.problem.retry") : t("installStore.continue")}
               </Button>
               {/* A failed Plan's reason and logs are on its run's page. */}
-              <Show when={kind() === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
+              <Show when={kind() === "failed" && !planFailure() ? planRunId() : undefined}>
                 {(runId) => (
                   <Button variant="ghost" size="sm" href={runDetailsHref(runId(), props.handoff)} icon={<ExternalLink size={16} />}>
                     {t("installStore.runDetails")}
@@ -276,9 +314,13 @@ function ProgressLine(props: {
             <InstallProgressCard
               stage="preparing"
               statusText={t(props.attempt.submittingInstall()
-                ? "installStore.progress.submitting" : "installStore.progress.preparingHuman")}
+                ? "installStore.progress.submitting" : preparationStatusKey(props.attempt.response()?.installPlan.phase))}
               id={APPLY_REASON_ID}
               dispatched={props.attempt.installDispatched()}
+              hint={!props.attempt.submittingInstall() &&
+                props.attempt.response()?.totalInstallMaximumMicros === 200_000 &&
+                props.attempt.response()?.userAction.kind === "wait"
+                ? t("installStore.progress.untilAccepted") : undefined}
               testId="install-progress"
               dataProgress={progress()}
               actions={props.attempt.submittingInstall() ? undefined : <StopButton attempt={props.attempt} />}
@@ -296,6 +338,7 @@ function connectionOrLink(block?: ApplyBlock) {
 }
 
 function InputHint(props: { readonly attempt: InstallAttempt }) {
+  const [lastHint, setLastHint] = createSignal<string>();
   const needsAccount = () => {
     const state = props.attempt.view();
     return state.applyBlock === "connections" && state.missingConnections[0]?.candidates.length === 0;
@@ -304,23 +347,35 @@ function InputHint(props: { readonly attempt: InstallAttempt }) {
     const state = props.attempt.view();
     // While an older coordinator waits for its auto-preview debounce,
     // keep the status row in place as the input loses focus.
-    if (state.applyBlock === "checking" && state.readyToConfirm) return t("installStore.applyWait.checking");
+    if ((state.applyBlock === "checking" && state.readyToConfirm) ||
+      (state.applyBlock === "approval" && (props.attempt.confirming() || props.attempt.driving() ||
+        props.attempt.loading() || props.attempt.submitPending() || props.attempt.mutating()))) {
+      return t("installStore.applyWait.checking");
+    }
     if (!state.applyBlock || state.progress) return;
     if (needsAccount()) {
       return t("installStore.applyWait.addConnection");
     }
     return t(APPLY_WAIT_TEXT[state.applyBlock]);
   };
+  // Committing a typed field on blur can clear the hint between pointerdown
+  // and click. Retain its space until this action leaves the screen, so the
+  // first click still lands on Review installation.
+  createEffect(() => {
+    const hint = inputHint();
+    if (hint) setLastHint(hint);
+  });
   return (
-    <Show when={inputHint()}>
+    <Show when={lastHint()}>
       {(hint) => (
         <div
           class="iv-input-hint"
           classList={{ "iv-single-connect-hint": needsAccount() && props.attempt.view().missingConnections.length === 1 }}
-          role="status"
+          role={inputHint() ? "status" : undefined}
+          style={{ visibility: inputHint() ? "visible" : "hidden" }}
           data-testid="install-input-needed"
         >
-          <span id={APPLY_REASON_ID} data-testid="install-apply-reason">{hint()}</span>
+          <span id={APPLY_REASON_ID} data-testid="install-apply-reason">{inputHint() ?? hint()}</span>
         </div>
       )}
     </Show>
@@ -335,7 +390,7 @@ function revealWhen(element: HTMLDetailsElement, needed: () => unknown) {
 /** Presentation only. Unknown and legacy profiles retain the general guidance. */
 function runnerCostHint(attempt: InstallAttempt) {
   switch (attempt.response()?.installPlan.runnerComputeProvider) {
-    case "operator": return t("installStore.runnerOperatorCost");
+    case "operator": return t("installStore.runnerOperatorSummary");
     case "customer": return t("installStore.runnerCustomerCost");
     default: return undefined;
   }
@@ -403,14 +458,97 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
 /** Keep the next input or install action in view until the Plan is ready. */
 function PlanPreview(props: {
   readonly attempt: InstallAttempt;
+  readonly cloudflareHosting: boolean;
   readonly detailsMount?: HTMLElement;
   readonly composing: boolean;
+  readonly onCustomerConsentVisible: (visible: boolean) => void;
 }) {
   const view = () => props.attempt.view();
   const block = () => view().applyBlock;
   const isWorking = () => isActivelyWorking(props.attempt);
+  const included = () => planIncludedInInstall(props.attempt.response());
+  const preparedHandoff = () => props.attempt.preparedCreateHandoffEligible();
+  const preparedInstallerMcp = () => preparedHandoff() && props.attempt.response()?.preparedInstallerMcp === true;
+  const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts()) || preparedHandoff();
+  const customerApprovalScope = createMemo(() => {
+    const plan = props.attempt.response()?.installPlan;
+    return plan?.customerApprovalRequired && plan.options.runnerProfileId
+      ? { id: plan.id, generation: plan.generation, profileId: plan.options.runnerProfileId,
+        workspaceId: plan.workspaceId || undefined }
+      : undefined;
+  }, undefined, { equals: (left, right) => left?.id === right?.id &&
+    left?.generation === right?.generation && left?.profileId === right?.profileId &&
+    left?.workspaceId === right?.workspaceId });
+  const session = currentSessionCheck();
+  const [destination, { refetch: refetchCustomerApproval }] = createResource(customerApprovalScope, async (scope) => {
+    try {
+      const isCurrent = () => session() && customerApprovalScope() === scope;
+      const settings = await readInstallRunnerSettings(scope.workspaceId, { isCurrent });
+      if (!isCurrent()) return undefined;
+      const profile = settings.profiles.find((profile) => profile.id === scope.profileId);
+      if (!profile?.connectionName || profile.operatorCompute ||
+        !settings.customerApprovalRequiredProfileIds?.includes(scope.profileId)) return { scope, state: "unavailable" } as const;
+      if (settings.preference?.runnerProfileId !== scope.profileId) {
+        return { scope, state: "changed", label: profile.connectionName } as const;
+      }
+      const decision = installExecutionDecision(scope.profileId, settings);
+      if (decision.kind !== "customer" || !decision.approvalRequired) return { scope, state: "unavailable" } as const;
+      const consent = await currentCustomerRunnerConsent(scope.profileId, settings, { isCurrent });
+      if (!consent || !isCurrent()) return { scope, state: "unavailable" } as const;
+      return { scope, state: "ready", label: decision.label, consent } as const;
+    } catch {
+      return { scope, state: "unavailable" } as const;
+    }
+  });
   const showSubmitInstall = () =>
     view().stage === "provide_inputs" && !isWorking();
+  // Keep the same settings link mounted during a return read, even if a
+  // pointer-down focused the window. A different plan never gets this label.
+  const visibleDestination = () => {
+    const result = destination.latest;
+    return result?.scope === customerApprovalScope() ? result : undefined;
+  };
+  const customerApproval = () => {
+    const result = visibleDestination();
+    return result?.state === "ready" ? result : undefined;
+  };
+  createEffect(() => props.onCustomerConsentVisible(Boolean(showSubmitInstall() && customerApprovalScope())));
+  // A settings visit may repair this exact destination. Only read on return.
+  // Never switch the prepared plan or start work on a focus event.
+  createEffect(() => {
+    if (!showSubmitInstall() || !customerApprovalScope()) return;
+    let away = document.hidden || !document.hasFocus();
+    const left = () => { away = true; };
+    const returned = () => {
+      if (document.hidden) return left();
+      if (!away || !session()) return;
+      away = false;
+      void refetchCustomerApproval();
+    };
+    window.addEventListener("blur", left);
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+    onCleanup(() => {
+      window.removeEventListener("blur", left);
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
+    });
+  });
+  onCleanup(() => props.onCustomerConsentVisible(false));
+  const showInlineHint = () => showSubmitInstall() && !connectionOrLink(block()) &&
+    (handoff() || !(props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+      view().readyToConfirm));
+  // The action announces only required blockers and extra permissions.
+  // Optional execution and price details stay in Install settings.
+  const installDescription = () => {
+    const hint = handoff() && view().readyToConfirm
+      ? "iv-background-note"
+      : (connectionOrLink(block()) || showInlineHint()) && block() && !view().progress
+      ? APPLY_REASON_ID : undefined;
+    return [hint, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined,
+      customerApprovalScope() ? "iv-customer-plan-consent" : undefined]
+      .filter(Boolean).join(" ") || undefined;
+  };
   const planned = () => (
     <details class="iv-disclosure iv-resource-disclosure" data-testid="install-planned-resources" ref={(element) => revealWhen(element, () => props.attempt.sheet()?.resources.some((resource) => !resource.allowed))}>
       <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
@@ -430,32 +568,92 @@ function PlanPreview(props: {
         <div class="iv-preparing-actions">
           {/* A hint above the fields moving away on blur would move Install
               between pointerdown and click. Use one line by the action. */}
-          <Show when={showSubmitInstall() && !connectionOrLink(block())}>
-            <Show when={props.attempt.response()?.canInstallInBackground && view().readyToConfirm}
+          <Show when={showInlineHint()}>
+            <Show when={handoff() && view().readyToConfirm}
               fallback={<InputHint attempt={props.attempt} />}>
-              <p class="iv-input-hint" role="status" id="iv-background-note">{t("installStore.progress.handoff")}</p>
+              <p class="iv-input-hint" role="status" id="iv-background-note">{t(preparedHandoff()
+                ? "installStore.progress.preparedCreateHandoff" : "installStore.progress.handoff")}</p>
             </Show>
           </Show>
           <div class="iv-action-row">
             <Show when={showSubmitInstall()}>
-              <Button
-                type="button"
-                variant="primary"
-                size="lg"
-                busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
-                aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm
-                  ? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}
-                disabled={
-                  props.composing ||
-                  !view().readyToConfirm ||
-                  (props.attempt.mutating() !== undefined &&
-                    props.attempt.mutating() !== "continue" &&
-                    props.attempt.mutating() !== "answer")
-                }
-                onClick={() => void props.attempt.submitInstall()}
-              >
-                {t("installStore.allowInstall")}
-              </Button>
+              <Show when={preparedInstallerMcp()}>
+                <p class="iv-setup-note" id="iv-installer-mcp-plan-consent" data-testid="install-prepared-installer-mcp-consent">
+                  {t("installStore.installerMcpConsent")}
+                </p>
+              </Show>
+              <Show when={customerApprovalScope()}>
+                <div class="iv-customer-consent" id="iv-customer-plan-consent" data-testid="install-customer-plan-consent">
+                  <Show when={customerApproval()} fallback={
+                    <Show when={visibleDestination() || !destination.loading} fallback={<p role="status">{t("installStore.executionChecking")}</p>}>
+                      <p role="status">
+                        <Show when={visibleDestination()?.label} fallback={t("installStore.executionUnavailable")}>
+                          {(label) => t("installStore.restorePreparedDestination", { name: label() })}
+                        </Show>
+                      </p>
+                    </Show>
+                  }>
+                    {(approved) => <>
+                      <p><strong>{t("installStore.runnerProfile")} · <bdi>{approved().label}</bdi></strong>{" "}
+                        {t("installStore.runnerCustomerPlanApproval")}</p>
+                    </>}
+                  </Show>
+                  <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
+                </div>
+              </Show>
+              <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+                (!included() || billingReadOnly())}>
+                <Show when={props.detailsMount}>
+                  {(mount) => <Portal mount={mount()}>
+                    <div class="iv-price-summary" data-testid="install-paid-plan-review">
+                      <p>{t("installStore.runnerOperatorSummary")}</p>
+                      <p class="iv-muted">{t(props.cloudflareHosting
+                        ? "installStore.ownCloudRuntime" : "installStore.planHostingCost")}</p>
+                      <p>{t("installStore.planExecutionConsentCap")}</p>
+                      <p>{t("installStore.planSharedBase")}</p>
+                    </div>
+                  </Portal>}
+                </Show>
+                <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
+                  <ExecutionRecovery operator reason={props.attempt.response()?.planExecutionReview?.status ?? "unavailable"}
+                    busy={props.attempt.loading() || Boolean(props.attempt.mutating()) || props.attempt.submitPending()}
+                    recheck={() => void props.attempt.reload()} />
+                </Show>
+                <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
+              </Show>
+              <Show when={customerApprovalScope() && visibleDestination() && !customerApproval() && !billingReadOnly()}
+                fallback={
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
+                    aria-describedby={installDescription()}
+                    disabled={
+                      props.composing ||
+                      !view().readyToConfirm ||
+                      (Boolean(customerApprovalScope()) && (destination.loading || !customerApproval() || billingReadOnly())) ||
+                      (props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+                        (props.attempt.response()?.planExecutionReview?.status !== "ready" || billingReadOnly())) ||
+                      (props.attempt.mutating() !== undefined &&
+                        props.attempt.mutating() !== "continue" &&
+                        props.attempt.mutating() !== "answer")
+                    }
+                    onClick={() => void props.attempt.submitInstall(undefined, customerApproval()?.consent).finally(() => {
+                      if (props.attempt.error() && customerApprovalScope()) void refetchCustomerApproval();
+                    })}
+                  >
+                    {t(included() && handoff()
+                      ? "installStore.allowInstall" : included() ? "installStore.reviewInputs" :
+                      props.attempt.response()?.installPlan.runnerComputeProvider === "operator"
+                        ? "installStore.planExecutionConsentButton" : "installStore.allowInstall")}
+                  </Button>
+                }>
+                <Button variant="primary" size="lg" href="/account#runner-settings" target="_blank" rel="noopener noreferrer"
+                  aria-describedby="iv-customer-plan-consent">
+                  {t("installStore.runnerSettings")}
+                </Button>
+              </Show>
             </Show>
             <StopButton attempt={props.attempt} />
           </div>
@@ -477,6 +675,7 @@ function PlanPreview(props: {
 function PlanReview(props: {
   readonly attempt: InstallAttempt;
   readonly action: ReviewRun;
+  readonly hostOriginFor: (selected: { readonly id: string; readonly status?: string }, providerSource: string) => string | undefined;
   readonly fromStore: boolean;
   readonly statusMount?: HTMLElement;
   readonly detailsMount?: HTMLElement;
@@ -636,7 +835,10 @@ function PlanReview(props: {
     const value = field?.set && field.sensitive === false && typeof field.value === "string" ? field.value : undefined;
     const parsed = value && URL.canParse(value) ? new URL(value) : undefined;
     const url = parsed?.protocol === "https:" && !parsed.port && parsed.origin === value ? value : undefined;
-    return { destinations: installDestinations(connections), url };
+    return { destinations: installDestinations(connections.map((connection) => ({
+      ...connection,
+      hostOrigin: props.hostOriginFor({ id: connection.connectionId }, connection.provider),
+    }))), url };
   };
   const placeStatus = (content: JSX.Element) => props.statusMount
     ? <Portal mount={props.statusMount}>{content}</Portal>
@@ -666,6 +868,8 @@ function PlanReview(props: {
           </dl>
         )}</Show>}
         planRunId={props.action.planRunId}
+        runnerComputeProvider={props.attempt.response()?.installPlan.planRunId === props.action.planRunId
+          ? props.attempt.response()?.installPlan.runnerComputeProvider : undefined}
         initialRunId={initialRunId}
         capsuleId={props.action.capsuleId}
         handoff={props.handoff}
@@ -757,6 +961,7 @@ export function InstallScreen(props: {
   onCleanup(() => { disposed = true; });
   const [statusMount, setStatusMount] = createSignal<HTMLElement>();
   const [detailsMount, setDetailsMount] = createSignal<HTMLElement>();
+  const [customerConsentVisible, setCustomerConsentVisible] = createSignal(false);
   const [applyActive, setApplyActive] = createSignal(false);
   const [progressOwned, setProgressOwned] = createSignal(false);
   const attempt = () => props.attempt;
@@ -1008,6 +1213,35 @@ export function InstallScreen(props: {
   const sameKeys = (left: readonly string[], right: readonly string[]) =>
     left.length === right.length && left.every((key, index) => key === right[index]);
   const rows = () => props.attempt.connectionRows();
+  const hostOriginScope = createMemo(() => {
+    const current = plan();
+    if (!current) return;
+    const requirements = rows();
+    const reviewed = summary()?.connections ?? [];
+    // The Cloudflare URL comes from the selected connection's settings.
+    // Only skip the separate Host lookup when every provider is Cloudflare.
+    if (installDestination([...requirements, ...reviewed].map(row => row.provider)) === "cloudflare") return;
+    const ids = [...new Set([
+      ...requirements.flatMap((row) => row.candidates.map((candidate) => candidate.id)),
+      ...reviewed.map((connection) => connection.connectionId),
+    ])].sort();
+    return ids.length ? JSON.stringify([current.id, current.generation, current.createdBy,
+      current.workspaceId, ids]) : undefined;
+  });
+  const [hostConnections] = createResource(hostOriginScope, async (scope) => {
+    const current = plan()!;
+    const session = currentSessionCheck();
+    const isCurrent = () => !disposed && session() && hostOriginScope() === scope;
+    const connections = await listConnections(current.workspaceId || undefined, { cache: "no-store", isCurrent });
+    return { isCurrent, connections };
+  });
+  const hostOriginFor = (selected: { readonly id: string; readonly status?: string }, providerSource: string) => {
+    const read = settledOrUndefined(hostConnections);
+    const current = plan();
+    return read?.isCurrent() && current
+      ? verifiedInstallHostOrigin(read.connections, selected, providerSource, current.createdBy, current.workspaceId)
+      : undefined;
+  };
   // Expired rows are never candidates. Keep one value-free lookup per
   // incomplete sheet and do not send an answer when the settings tab closes.
   const missingScope = createMemo(() => {
@@ -1146,7 +1380,8 @@ export function InstallScreen(props: {
           when={choosable()}
           fallback={
             <Show when={selected()}>
-              {(connection) => <p class="iv-connection-name">{installConnectionLabel(requirement().provider, connection().id, connection().displayName)}</p>}
+              {(connection) => <p class="iv-connection-name">{installConnectionLabel(requirement().provider, connection().id, connection().displayName,
+                hostOriginFor(connection(), requirement().provider))}</p>}
             </Show>
           }
         >
@@ -1168,14 +1403,16 @@ export function InstallScreen(props: {
               <For each={requirement().candidates}>
                 {(candidate) => (
                   <option value={candidate.id} selected={candidate.id === selected()?.id}>
-                    {installConnectionLabel(requirement().provider, candidate.id, candidate.displayName)}
+                    {installConnectionLabel(requirement().provider, candidate.id, candidate.displayName,
+                      hostOriginFor(candidate, requirement().provider))}
                   </option>
                 )}
               </For>
               <Show when={selected() && !requirement().candidates.some((candidate) => candidate.id === selected()!.id) ? selected() : undefined}>
                 {(optimistic) => (
                   <option value={optimistic().id} selected>
-                    {installConnectionLabel(requirement().provider, optimistic().id, optimistic().displayName)}
+                    {installConnectionLabel(requirement().provider, optimistic().id, optimistic().displayName,
+                      hostOriginFor(optimistic(), requirement().provider))}
                   </option>
                 )}
               </Show>
@@ -1227,7 +1464,9 @@ export function InstallScreen(props: {
             </p>
           )}
         </Show>
-        <DestinationHint attempt={props.attempt} providers={[requirement().provider]} />
+        <Show when={!selected()}>
+          <DestinationHint attempt={props.attempt} providers={[requirement().provider]} />
+        </Show>
         <Show when={rowErrors()[connectionKey(requirement())]}>
           {(message) => <p class="iv-error" role="alert">{message()}</p>}
         </Show>
@@ -1478,7 +1717,10 @@ export function InstallScreen(props: {
 
   // --- name and version ---------------------------------------------------------
   const currentName = () => sheet()?.name.current ?? plan()?.capsule.name ?? "";
-  const nameText = () => attempt().nameDraft() ?? currentName();
+  const [explicitName, setExplicitName] = createSignal<{ id?: string; value: string }>();
+  const generatedNameHidden = () => Boolean(currentName() && !readableAppTitle(currentName(), "") &&
+    !sheet()?.name.conflict && !(explicitName()?.id === plan()?.id && explicitName()?.value === currentName()));
+  const nameText = () => attempt().nameDraft() ?? (generatedNameHidden() ? "" : currentName());
   const nameError = () => {
     const typed = attempt().nameDraft()?.trim();
     if (typed !== undefined && typed !== currentName() && !appNameValue(typed)) return t("installStore.invalidName");
@@ -1496,6 +1738,7 @@ export function InstallScreen(props: {
     if (applyingProposedName() || busy()) return;
     setApplyingProposedName(true);
     try {
+      setExplicitName({ id: plan()?.id, value: name });
       attempt().setNameDraft(name);
       const saved = await attempt().saveName();
       if (saved && !disposed && button) {
@@ -1525,7 +1768,11 @@ export function InstallScreen(props: {
   };
   const versionText = () => attempt().versionDraft() ?? versionShown();
   const versionEvents = fieldEvents((value) => attempt().setVersionDraft(value), () => attempt().commitVersion());
-  const nameEvents = fieldEvents((value) => attempt().setNameDraft(value), () => void attempt().saveName());
+  const nameEvents = fieldEvents((value, composing) => {
+    const automatic = generatedNameHidden();
+    setExplicitName({ id: plan()?.id, value: value.trim() });
+    attempt().setNameDraft(automatic && !composing && value === "" ? undefined : value);
+  }, () => void attempt().saveName());
   const modulePath = () => sheet()?.modulePath ?? summary()?.modulePath ?? plan()?.installModulePath;
   const explicitlySelected = () => Boolean(plan()?.options.modulePath) && props.storeModulePath !== modulePath();
   const configurationLabel = () => {
@@ -1592,11 +1839,8 @@ export function InstallScreen(props: {
     // if they have already moved on while the form was downloading.
     if (document.activeElement === document.body) title.focus({ preventScroll: true });
   });
-  const showPrimaryConnections = () =>
-    prominentConnectionKeys().length > 0 ||
-    (!workingNow() && (summary()?.connections.length ?? 0) > 0);
-  // Keep the selected destination visible even when its controls are
-  // collapsed. Read the current sheet, never the previous review's target.
+  const showPrimaryConnections = () => prominentConnectionKeys().length > 0;
+  // Read the current sheet, never the previous review's target.
   const selectedTargets = createMemo(() => {
     if (workingNow() || summary() || moduleAction() || resubmitting() ||
         view().stage !== "provide_inputs") return [];
@@ -1605,11 +1849,13 @@ export function InstallScreen(props: {
       const selected = row && resolvedSelectedCandidate(row);
       return row && selected ? [{
         provider: row.provider, connectionId: selected.id, displayName: selected.displayName,
+        hostOrigin: hostOriginFor(selected, row.provider),
       }] : [];
     });
   });
   const showPrimaryInterfaces = () =>
-    !workingNow() && (interfaces().length > 0 || (summary()?.interfaces.length ?? 0) > 0);
+    !workingNow() && (view().applyBlock === "interfaces" || interfaces().some((row) =>
+      row.permissions.length > 0 || (!selectedInterfaceCandidate(row) && row.choice?.kind !== "later")));
   const showPrimarySettings = () =>
     !workingNow() && !summary() && requiredNames().length > 0;
   const hasTuckedRowError = () => {
@@ -1691,56 +1937,17 @@ export function InstallScreen(props: {
                 </Show>
               )}
             </For>
-            <For each={summary()?.connections}>
-              {(connection) => (
-                <article class="iv-connection-row" data-testid="install-required-connection"
-                  data-provider-source={connection.provider} data-module-local-name={connection.moduleLocalName}
-                  data-child-alias={connection.childAlias ?? ""} data-connection-state="selected">
-                  <div class="iv-connection-head">
-                    <strong>{readableProviderSourceLabel(connection.provider)}{connection.childAlias ? ` (${connection.childAlias})` : ""}</strong>
-                    <Show when={connection.autoSelected === true}>
-                      <Badge>{t("installStore.interfaces.automatic")}</Badge>
-                    </Show>
-                  </div>
-                  <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName)}</p>
-                  <DestinationHint attempt={props.attempt} providers={[connection.provider]} />
-                </article>
-              )}
-            </For>
             <Show when={!moduleAction() && !runnerCostHint(props.attempt) && view().applyBlock === "connections"}>
               <p class="iv-muted">{t("installStore.moduleHint")}</p>
             </Show>
           </section>
         </Show>
 
-        <Show when={selectedTargets().length}>
-          <div data-testid="install-selected-target">
-            <dl class="iv-install-target">
-              <dt>{t("installStore.planTarget")}</dt>
-              <dd>{installDestinations(selectedTargets()).join(locale() === "ja" ? "、" : ", ")}</dd>
-            </dl>
-            <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
-          </div>
-        </Show>
-        <Show when={!locked() && !moduleAction() && runnerCostHint(props.attempt)}>
-          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
-        </Show>
         <Show when={showPrimaryInterfaces()}>
           <section class="iv-sheet-block" aria-labelledby="iv-interfaces-title" data-testid="install-interfaces">
             <h3 id="iv-interfaces-title">{t("installStore.interfaces.title")}</h3>
             <For each={interfaceKeys()}>
               {(key, index) => <Show when={interfaceFor(key)}>{(requirement) => <InterfaceRow requirement={requirement()} index={index()} />}</Show>}
-            </For>
-            <For each={summary()?.interfaces}>
-              {(link) => (
-                <article class="iv-connection-row" data-testid="install-required-interface" data-requirement-key={link.requirementKey}>
-                  <div class="iv-connection-head">
-                    <strong>{interfaceLabel(link.requirementKey)}</strong>
-                    <Show when={link.autoSelected}><Badge>{t("installStore.interfaces.automatic")}</Badge></Show>
-                  </div>
-                  <p class="iv-connection-name">{link.choice.kind === "interface" ? link.displayName || link.choice.interfaceId : t("installStore.interfaces.later")}</p>
-                </article>
-              )}
             </For>
           </section>
         </Show>
@@ -1781,11 +1988,14 @@ export function InstallScreen(props: {
           </Show>
         </Show>
       }>
-        <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()} composing={!!activeComposition()} />}>
+        <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()}
+          cloudflareHosting={installDestination(rows().map(row => row.provider)) === "cloudflare"}
+          composing={!!activeComposition()} onCustomerConsentVisible={setCustomerConsentVisible} />}>
           {(action) => (
             <PlanReview
               attempt={props.attempt}
               action={action()}
+              hostOriginFor={hostOriginFor}
               fromStore={props.fromStore}
               statusMount={statusMount()}
               detailsMount={detailsMount()}
@@ -1807,15 +2017,77 @@ export function InstallScreen(props: {
         ref={(element) => revealWhen(element, detailsNeedsReveal)}
       >
         <summary>
-          <span>{t("installStore.showDetails")}</span>
+          <span>{t("installStore.installSettings")}</span>
           <ChevronDown size={16} aria-hidden="true" />
         </summary>
         <div class="iv-unified-details-body">
           <div class="iv-details-portal" ref={setDetailsMount} />
+          <Show when={summary()?.connections.length}>
+            <section class="iv-settings iv-connections" aria-label={t("installStore.cloudConnection")}>
+            <For each={summary()?.connections}>
+              {(connection) => (
+                <article class="iv-connection-row" data-testid="install-required-connection"
+                  data-provider-source={connection.provider} data-module-local-name={connection.moduleLocalName}
+                  data-child-alias={connection.childAlias ?? ""} data-connection-state="selected">
+                  <div class="iv-connection-head">
+                    <strong>{readableProviderSourceLabel(connection.provider)}{connection.childAlias ? ` (${connection.childAlias})` : ""}</strong>
+                    <Show when={connection.autoSelected === true}>
+                      <Badge>{t("installStore.interfaces.automatic")}</Badge>
+                    </Show>
+                  </div>
+                  <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName,
+                    hostOriginFor({ id: connection.connectionId }, connection.provider))}</p>
+                </article>
+              )}
+            </For>
+            </section>
+          </Show>
+        <Show when={selectedTargets().length}>
+          <div data-testid="install-selected-target">
+            <dl class="iv-install-target">
+              <dt>{t("installStore.planTarget")}</dt>
+              <dd>{installDestinations(selectedTargets()).join(locale() === "ja" ? "、" : ", ")}</dd>
+            </dl>
+            <Show when={props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
+              installDestination(selectedTargets().map(row => row.provider)) === "cloudflare"}>
+              <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
+            </Show>
+          </div>
+        </Show>
+        <Show when={!locked() && !moduleAction() && !customerConsentVisible() && props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
+          runnerCostHint(props.attempt)}>
+          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
+        </Show>
+          <Show when={summary()?.interfaces.length}>
+            <section class="iv-sheet-block" aria-label={t("installStore.interfaces.title")}>
+            <For each={summary()?.interfaces}>
+              {(link) => (
+                <article class="iv-connection-row" data-testid="install-required-interface" data-requirement-key={link.requirementKey}>
+                  <div class="iv-connection-head">
+                    <strong>{interfaceLabel(link.requirementKey)}</strong>
+                    <Show when={link.autoSelected}><Badge>{t("installStore.interfaces.automatic")}</Badge></Show>
+                  </div>
+                  <p class="iv-connection-name">{link.choice.kind === "interface" ? link.displayName || link.choice.interfaceId : t("installStore.interfaces.later")}</p>
+                </article>
+              )}
+            </For>
+            </section>
+          </Show>
           <Show when={props.provenance}>
             {(content) => <div class="iv-details-provenance">{content()}</div>}
           </Show>
 
+              <Show when={tuckedConnectionKeys().length > 0}>
+                <section class="iv-settings iv-connections" data-testid="install-resolved-connections" aria-label={t("installStore.cloudConnection")}>
+                  <For each={tuckedConnectionKeys()}>
+                    {(key) => (
+                      <Show when={requirementFor(key)}>
+                        {(requirement) => <ConnectionRow requirement={requirement()} />}
+                      </Show>
+                    )}
+                  </For>
+                </section>
+              </Show>
           <details
             class="iv-disclosure iv-sub-disclosure"
             data-testid="install-customization"
@@ -1829,17 +2101,6 @@ export function InstallScreen(props: {
               <ChevronDown size={16} aria-hidden="true" />
             </summary>
             <div class="iv-sub-disclosure-body">
-              <Show when={tuckedConnectionKeys().length > 0}>
-                <section class="iv-settings iv-connections" data-testid="install-resolved-connections" aria-label={t("installStore.cloudConnection")}>
-                  <For each={tuckedConnectionKeys()}>
-                    {(key) => (
-                      <Show when={requirementFor(key)}>
-                        {(requirement) => <ConnectionRow requirement={requirement()} />}
-                      </Show>
-                    )}
-                  </For>
-                </section>
-              </Show>
               <div class="iv-choices" data-testid="install-basics" role="group" aria-label={t("installStore.basicsTitle")}>
                 <details class="iv-choice iv-version-choice" data-testid="install-version-choice">
                   <summary><span>{t("installStore.versionLabel")}</span><strong>{versionSummaryLabel(versionText(), props.fromStore, t)}</strong><ChevronDown size={16} aria-hidden="true" /></summary>
@@ -1870,9 +2131,11 @@ export function InstallScreen(props: {
                 </div>
               </div>
               <section data-testid="install-name-settings">
-                <FormField label={t("installStore.name")} hint={t("installStore.nameHint")} error={nameError()} required>
+                <FormField label={t("installStore.name")} hint={generatedNameHidden() ? undefined : t("installStore.nameHint")}
+                  error={nameError()} required={!generatedNameHidden()}>
                   <Input
                     value={nameText()}
+                    placeholder={generatedNameHidden() ? t("installStore.nameAutomatic") : undefined}
                     spellcheck={false}
                     disabled={!sheet() || resubmitting() || locked()}
                     data-testid="install-app-name"

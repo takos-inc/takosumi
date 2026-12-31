@@ -139,8 +139,45 @@ Re-delivery reuses that identity. Apply admission checks the same reservation
 and the current authority under the store's normal concurrency controls.
 A pending reservation excludes competing manual Apply requests.
 
-This requires an unblocked zero estimate, passed policy, no required approval
-and three explicit zero counts for adds, changes and deletions. Every change
+For an operator-funded first install, the selected Host may offer one explicit
+combined execution consent. It covers two separate, metered work sessions:
+Source preparation up to $0.10 and Plan plus Apply up to $0.10, for a total
+maximum of $0.20. The Host verifies both current offers under the same payer,
+connection, image, price and organization before Takosumi saves a private
+second-stage price identity. Only the creator's later input-confirming action
+may promote that identity into the exact Plan approval; a read, retry or old
+preparation-only consent does not. A changed offer or funding status stops new
+work and requires a current explicit confirmation. The Run's Plan content and
+Apply approval remain separate; this consent never authorizes automatic Apply
+or any update, restore or destroy operation. Host reservations and settlement
+remain separate for the two work sessions.
+
+A separately reviewed Store release may also offer a first install that
+creates resources. The user sees the execution cap, hosting cost and any
+installer-only MCP permission together. The Host fixes the Git commit,
+module, deployment connection, allowed providers, resource types and
+maximum additions. The actual Plan must match that scope and have no
+modifications, replacements or deletions. Any separate required approval
+still blocks automatic Apply. A listing alone cannot grant permission.
+
+For a preparation-only purchase that has finished source sync and compatibility
+checks, the remaining Plan and Apply use a fresh single-session offer capped
+at $0.10. The Host verifies the current execution destination, funding,
+image and price. The coordinator binds the creator, authority, generation,
+previous preparation receipt, sync and compatibility records, snapshot,
+configuration, selected connection and exact create scope into the private
+review. It recomputes that review for the explicit install click. The old
+receipt is historical evidence only. It cannot pay for another job or prove
+the identity of a previous billing organization. A changed or missing
+current offer, changed connection, missing evidence or mismatched review
+cannot authorize a background install. The manual review path remains
+available where permitted. A Host without this second-stage operation
+cannot use its combined offer as a substitute. Reading the offer never
+starts a Run or extends the lifetime of the attempt.
+
+The ordinary automatic no-op path requires an unblocked zero estimate,
+passed policy, no required approval and three explicit zero counts for
+adds, changes and deletions. Every change
 entry must be a no-op without imports, or the change list must be empty. The
 digest-verified inputs must lack builds, lifecycle commands, runtime grants,
 private files, prior state, state adoption and Interface binding grants.
@@ -179,6 +216,15 @@ references prevent retirement until the operator migration has copied and repoin
 A daily sweep recovers interrupted retirement and expired unclaimed preflight Sources.
 Destroyed Capsules remain readable without adopted Source revision. Backups use the adopted
 snapshot, and update availability compares both ref and source subtree.
+For a public repository installed from a stable release as an immutable commit,
+the dashboard's explicit version check may compare the adopted commit against
+the stable SemVer tags advertised in one Git read. It offers a revision Plan
+only when the current commit has a matching stable tag and a strictly newer
+tag resolves to a different commit. The Plan pins that commit and still runs
+normal compatibility and review checks before Apply. An untagged pin or an
+unavailable tag read remains on manual version selection; a stale or failed
+app may still re-plan its current commit for recovery. The installed-app list
+does not poll public Git for update badges.
 
 Source sync checks the selected worktree's expanded file bytes before publishing
 or reusing an archive. Its limit is the lower of the Runner profile's
@@ -440,6 +486,10 @@ the account and configuration match for every affected binding. Missing or
 legacy evidence, changed metadata and ambiguous selections
 are refused. This option is not available to
 create/update, source-less legacy teardown, or automatic scheduled retries.
+When an ordinary Destroy failed after saving a partial state, a newly reviewed and
+approved ordinary Destroy can finish it without naming a replacement. Core requires
+the exact failed Destroy receipt, the current StateVersion and an identical provider
+binding digest; an unknown result or a changed connection is still refused.
 After a previous manual recovery saved a partial Destroy, the app owner can start the
 ordinary immediate removal review with the original bindings, including when the
 previously selected replacement is no longer usable.
@@ -520,9 +570,14 @@ Apply lineage; ordinary Apply/update remains blocked by the unknown outcome.
 For an unknown outcome from a failed Destroy, a new manual Destroy is admitted
 only when the exact provider-dispatched, provider-failed persisted-state audit
 receipt and execution receipt match the failed ApplyRun, current StateVersion,
-and both the applied and newly reviewed recovery Plans. Indeterminate or
-unpersisted failures remain fenced; ordinary Apply/update eligibility is not
-broadened.
+and both the applied and newly reviewed recovery Plans. A Destroy that was sent
+to the provider but returned neither a result nor state projects as
+`removal_unconfirmed`. Fifteen minutes after it ended, longer than any host
+keeps one Run, a newly approved manual Destroy of the same retained state with
+the same connections may finish it: Destroy refreshes that state and removes
+only what remains. Before then a new Destroy Plan is refused with
+`previous_removal_settling`. Failures that sent a lifecycle action and scheduled
+Destroys remain fenced; ordinary Apply/update eligibility is not broadened.
 Paired `pre_destroy` cleanup for an unexecuted `post_apply` may be recorded as
 not applicable only when the recovery lineage is exact, no Output exists, and
 no lifecycle-start/dispatch or positive provider-success evidence contradicts
@@ -663,9 +718,12 @@ Idempotency-Key: <opaque-key>
 The caller first reads the Capsule and uses the returned opaque
 `installConfigReAdoption.authorityGuard`. The guard is usable as-is; it does
 not require the caller to know or submit the private InstallConfig digest. The
-closed request body is `baseInstallConfigId`, `sourceSnapshotId`, bounded
-non-secret `reason`, optional `reviewedUserVariables`, and
-`expected.authorityGuard`. When present, `reviewedUserVariables` is the exact
+closed request body accepts `baseInstallConfigId`, `sourceSnapshotId`, bounded
+non-secret `reason`, optional `reviewedUserVariables`, optional
+`moduleSecretValues`, and `expected.authorityGuard`. A reviewed context may
+also identify either `target=current` or a `revisionPlanId`. The server
+reads that exact applied or proposed revision and verifies the report's
+scope before using it. When present, `reviewedUserVariables` is the exact
 complete replacement set for non-secret inputs declared by that pinned
 repository module with `source.kind=user`. Every required input must be present.
 Omitting an optional input unsets it; an unchanged optional value must be
@@ -677,6 +735,14 @@ is bounded before digest to 32 levels, 4,096 nodes, 256 UTF-8 bytes per key, and
 mapping-based re-adoption behavior. The exact set is part of the request digest
 and same-key replay identity. The operation is not an InstallConfig patch and
 does not apply infrastructure.
+
+Only the installed app's current owner may supply `moduleSecretValues`.
+The full set is transient and matches the reviewed, required, sensitive,
+ephemeral string declarations. The request digest covers the change intent
+and field names. Replay compares the supplied values with the original
+sealed generation. Neither plaintext nor a password-derived digest is stored
+in the request history. The predecessor's ownership and management epochs
+prevent a transfer away and back from restoring access to its old values.
 
 The operation creates one immutable, derived InstallConfig target and then
 performs one authority-fenced Capsule rebind. The memory, PostgreSQL, and D1

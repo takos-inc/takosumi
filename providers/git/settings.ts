@@ -1,4 +1,5 @@
 import type { ConnectionScopeHints } from "takosumi-contract/connections";
+import { isIpv4Literal, parseIpv6 } from "takosumi-contract/reference/ip-classification";
 import {
   assertHostNotBlocked,
   BlockedHostError,
@@ -58,7 +59,8 @@ export function parsePublicHttpsGitRepositoryUrl(
     parsed.username.length > 0 ||
     parsed.password.length > 0 ||
     parsed.search.length > 0 ||
-    parsed.hash.length > 0
+    parsed.hash.length > 0 ||
+    parsed.pathname === "/"
   ) {
     return undefined;
   }
@@ -71,7 +73,9 @@ export function parsePublicHttpsGitRepositoryUrl(
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
-    host.endsWith(".home.arpa")
+    host.endsWith(".home.arpa") ||
+    isIpv4Literal(host) || parseIpv6(host.replace(/^\[|\]$/gu, "")) !== null ||
+    /(?:^|\.)(?:localdomain|intranet|lan|corp|home|svc)$/u.test(host)
   ) {
     return undefined;
   }
@@ -94,6 +98,8 @@ export function parsePublicHttpsGitRepositoryUrl(
 export function gitHostScope(url: string | undefined): string | undefined {
   return parsePublicHttpsGitRepositoryUrl(url)?.host.toLowerCase();
 }
+
+export const publicGitHttpsRepositoryUrl = parsePublicHttpsGitRepositoryUrl;
 
 function stringSetting(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0

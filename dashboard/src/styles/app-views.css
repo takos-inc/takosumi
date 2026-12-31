@@ -87,6 +87,36 @@
   background: color-mix(in srgb, var(--tg-fg) 4%, var(--tg-bg-elev));
   color: var(--tg-fg);
 }
+/* Manage only. The action stays aligned even for long repository names. */
+.av-recoveries {
+  margin-block: var(--tg-s-5);
+  max-width: 42rem;
+}
+.av-recovery-heading,
+.av-recoveries li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tg-s-3);
+  padding-block: var(--tg-s-2);
+}
+.av-recovery-heading { flex-wrap: wrap; }
+.av-recoveries ul { list-style: none; margin: 0; padding: 0; }
+.av-recoveries li { border-top: 1px solid var(--tg-line); }
+.av-recoveries li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}
+.av-recoveries bdi { color: var(--tg-fg); font-weight: 600; }
+.av-recoveries li > a {
+  flex: none;
+  min-height: var(--tg-control-height);
+  max-width: 50%;
+  white-space: normal;
+}
+
 /* ===== app launcher (home) =====
  * A phone-home-screen grid: each app is one tappable icon tile (icon + name),
  * with compact sharing and state captions. */
@@ -152,7 +182,7 @@
   min-height: 44px;
   padding-inline: var(--tg-s-4);
   border: 1px solid var(--tg-accent-emphasis);
-  border-radius: var(--tg-r-md);
+  border-radius: var(--tg-r-full);
   background: var(--tg-accent-emphasis);
   color: var(--tg-accent-fg);
   -webkit-text-fill-color: var(--tg-accent-fg);
@@ -201,6 +231,7 @@
    action under the pointer. Share the existing search row when both fit,
    wrapping cleanly on very narrow or zoomed viewports so search stays usable. */
 .av-home-tools {
+  margin-bottom: var(--tg-s-2);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -246,14 +277,16 @@
 }
 .av-home-search > svg {
   position: absolute;
-  left: var(--tg-s-3);
+  left: var(--tg-s-4);
   pointer-events: none;
 }
 .av-home-search input {
   min-width: 0;
   min-height: 44px;
-  padding-inline: calc(var(--tg-s-3) + 18px + var(--tg-s-2)) var(--tg-s-3);
+  border-radius: var(--tg-r-full);
+  padding-inline: calc(var(--tg-s-4) + 18px + var(--tg-s-2)) var(--tg-s-4);
 }
+.av-home-search input:not(:focus) { border-color: var(--tg-line); }
 .av-home-search:has(button) input {
   padding-inline-end: var(--tg-s-7);
 }
@@ -294,56 +327,51 @@
 .av-search-empty-wrap .av-search-empty {
   margin-block: 0;
 }
-/* A calm app-launcher grid: each app is one crisp icon tile (icon + name) with
-   a quiet semantic state dot/caption underneath. Keep --home-column-min in px,
-   rem, or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
+/* One entry per row on phones. HomeAppGrid reads these dimensions to lay
+   out only the visible rows and keep a focused or returning app in place. */
 .av-launcher {
-  --home-column-min: 10rem;
-  --home-row-gap: var(--tg-s-4);
+  --home-column-min: 18.5rem;
+  --home-row-gap: 0px;
+  --home-face: 3.25rem;
+  --home-gutter: 0.875rem;
   list-style: none;
   margin: 0;
-  padding: var(--tg-s-1) 0 0;
+  padding: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-  gap: var(--home-row-gap);
-  justify-items: center;
+  gap: var(--home-row-gap) 2.25rem;
 }
 .av-launcher > li {
   display: flex;
-  justify-content: center;
   width: 100%;
   min-width: 0;
+  box-shadow: inset 0 -1px var(--tg-line-subtle);
 }
 .av-tile-wrap {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  grid-template-rows: minmax(0, 1fr) auto;
   width: 100%;
-  max-width: 12.5rem;
   min-width: 0;
-  gap: var(--tg-s-1);
   height: 100%;
 }
 .av-tile {
   display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
-  gap: var(--tg-s-2);
-  width: 100%;
-  max-width: 12.5rem;
+  gap: var(--home-gutter);
   min-width: 0;
   min-height: 44px;
-  padding: var(--tg-s-3) var(--tg-s-2) var(--tg-s-2);
+  flex: 1 1 auto;
+  grid-column: 1;
+  grid-row: 1;
+  padding-inline-end: var(--tg-s-1);
   border: 0;
-  border-radius: var(--tg-r-lg);
+  border-radius: var(--tg-r-md);
   background: transparent;
   color: var(--tg-fg);
-  font-family: var(--tg-font-body);
-  font-size: inherit;
-  text-align: center;
+  font: inherit;
+  text-align: start;
   cursor: pointer;
   transition: background var(--tg-dur) var(--tg-ease);
   -webkit-touch-callout: none;
@@ -358,27 +386,21 @@
   outline: 2px solid var(--tg-accent);
   outline-offset: 3px;
 }
-/* Visible ⋮ menu button on every Home tile (44x44 hit target, visual dot in top-right). */
+/* The menu has its own hit target, never an overlay on the launch icon. */
 .av-tile-menu-btn {
-  position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 2;
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
+  grid-column: 2;
+  grid-row: 1 / -1;
+  align-self: center;
+  display: grid;
+  place-items: center;
   width: 44px;
   height: 44px;
-  padding: 6px;
+  padding: 0;
   border: 0;
-  border-radius: var(--tg-r-md);
+  border-radius: var(--tg-r-full);
   background: transparent;
   color: var(--tg-fg-muted);
   cursor: pointer;
-  opacity: 0.78;
-  transition:
-    opacity var(--tg-dur) var(--tg-ease),
-    color var(--tg-dur) var(--tg-ease);
 }
 .av-tile-menu-dot {
   display: grid;
@@ -387,11 +409,6 @@
   height: 26px;
   border-radius: var(--tg-r-full);
   transition: background var(--tg-dur) var(--tg-ease);
-}
-.av-tile-wrap:hover .av-tile-menu-btn,
-.av-tile-wrap:focus-within .av-tile-menu-btn,
-.av-tile-menu-btn[aria-expanded="true"] {
-  opacity: 1;
 }
 .av-tile-menu-btn:hover .av-tile-menu-dot,
 .av-tile-menu-btn:focus-visible .av-tile-menu-dot,
@@ -405,14 +422,6 @@
 .av-tile-menu-btn:focus-visible .av-tile-menu-dot {
   outline: 2px solid var(--tg-accent);
   outline-offset: 1px;
-}
-@media (hover: none), (pointer: coarse) {
-  /* A 44px overlay steals taps on the icon itself. Long press and Manage
-     cover touch. Retain a named, visible button when navigating by keyboard. */
-  .av-tile-wrap .av-tile-menu-btn:not(:focus-visible) {
-    pointer-events: none;
-    opacity: 0;
-  }
 }
 /* Keep the icon and label fixed when switching modes. */
 .av-tile-manage-badge {
@@ -437,22 +446,17 @@
 }
 .av-tile[aria-busy="true"] .tg-spinner { color: var(--tg-bg); }
 .route-progress.active:has(+ .app-shell-content .av-tile[aria-busy="true"]) { display: none; }
-/* App icon face: a crisp rounded square with tactile hairline + specular top edge. */
 .av-tile-face,
-.av-tile-skel {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 4rem;
-  height: 4rem;
-}
+.av-tile-skel,
 .av-tile-icon {
   position: relative;
   flex: none;
   display: grid;
   place-items: center;
-  width: 4rem;
-  height: 4rem;
+  width: var(--home-face);
+  height: var(--home-face);
+}
+.av-tile-icon {
   aspect-ratio: 1 / 1;
   border-radius: var(--tg-r-xl);
   background: var(--tg-tile-face);
@@ -470,7 +474,7 @@
   line-height: 1;
   font-family: var(--tg-font-display);
   font-weight: 700;
-  font-size: 1.5rem;
+  font-size: min(1.1875rem, 22px);
   letter-spacing: -0.03em;
 }
 .av-tile-k-worker {
@@ -489,9 +493,9 @@
   box-shadow: var(--tg-tile-shadow);
 }
 .av-tile-k-default {
-  background: var(--tg-k-default-bg);
-  color: var(--tg-k-default-fg);
-  box-shadow: var(--tg-tile-shadow);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  box-shadow: none;
 }
 
 /* An app that cannot be opened yet keeps its tile, quieter; its tap opens the app page. */
@@ -504,7 +508,7 @@
 .av-tile-label {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
+  justify-items: start;
   gap: 2px;
   width: 100%;
   min-width: 0;
@@ -516,16 +520,16 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  font-size: var(--tg-fs-sm);
+  font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: 1.28;
+  line-height: 1.2;
   color: var(--tg-fg);
   white-space: normal;
   text-overflow: unset;
   overflow: hidden;
   overflow-wrap: anywhere;
-  text-align: center;
+  text-align: start;
 }
 .av-tile-skel {
   aspect-ratio: 1 / 1;
@@ -559,17 +563,13 @@
   .av-start-secondary {
     width: 100%;
   }
-  .av-launcher {
-    --home-column-min: 112px;
-    column-gap: var(--tg-s-3);
-  }
 }
 
-/* Launcher tile captions under the name: a quiet semantic dot + clamped state. */
+/* Keep recovery and ownership visible without repeating an alarm banner. */
 .av-tile-captions {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: start;
   gap: 1px;
   width: 100%;
   max-width: 100%;
@@ -583,24 +583,29 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  font-size: var(--tg-fs-xs);
-  font-weight: 500;
-  line-height: 1.3;
-  color: var(--tg-fg-subtle);
+  font-size: 0.8125rem;
+  font-weight: 450;
+  line-height: 1.2;
+  color: var(--tg-fg-muted);
   white-space: normal;
-  text-wrap: balance;
+  text-wrap: pretty;
   overflow: hidden;
   overflow-wrap: anywhere;
-  text-align: center;
+  text-align: start;
 }
 .av-tile-owner {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 4px;
+  font-size: var(--tg-fs-xs);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* Shared entries can use all five lines with a two-line name and status. */
+.av-tile-captions:has(.av-tile-owner) .av-tile-state {
+  font-size: 0.75rem;
+  line-height: 1.12;
 }
 .av-tile-owner > svg {
   flex-shrink: 0;
@@ -609,27 +614,28 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.av-tile-state-info::before,
-.av-tile-state-warn::before,
-.av-tile-state-alert::before {
+/* A failed update can leave an authorized screen live. Keep recovery a
+   distinct link below its name, independent from launching the old app. */
+.av-tile-wrap > .av-tile-state-alert {
+  grid-column: 1;
+  grid-row: 2;
+  margin-inline-start: calc(var(--home-face) + var(--home-gutter));
+  width: auto;
+  min-height: 24px;
+  color: var(--tg-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.av-tile-state-info { color: var(--tg-info); }
+.av-tile-state-info::before {
   content: "";
   display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--tg-r-full);
+  width: 0.4em;
+  height: 0.4em;
+  margin-inline-end: 0.4em;
+  vertical-align: 0.15em;
   background: currentColor;
-  margin-inline-end: 5px;
-  vertical-align: 1px;
-}
-.av-tile-state-info {
-  color: var(--tg-info);
-}
-.av-tile-state-warn {
-  color: var(--tg-warn-text);
-}
-.av-tile-state-alert {
-  color: var(--tg-danger-text);
-  font-weight: 600;
+  border-radius: 50%;
 }
 
 /* Virtualized home grid container + manage toolbar (merged with primary launcher rules above). */
@@ -639,7 +645,7 @@
   border-radius: var(--tg-r-sm);
 }
 .av-home-grid {
-  --home-row-height: 11.5rem;
+  --home-row-height: 5rem;
   grid-auto-rows: var(--home-row-height);
   /* Natural height on first paint. Virtual rows keep the same dimensions
      as the visible ones, even when text is enlarged without a resize. */
@@ -664,7 +670,7 @@
   min-width: 44px;
   min-height: 44px;
   padding-inline: var(--tg-s-3);
-  border: 1px solid var(--tg-line);
+  border: 1px solid transparent;
   border-radius: var(--tg-r-md);
   background: transparent;
   color: var(--tg-fg-muted);
@@ -678,7 +684,7 @@
     color var(--tg-dur) var(--tg-ease);
 }
 /* Reserve the width of the localized action without exposing a control
-   before the first list has supplied any apps. */
+   while the first list is pending. A loaded empty library supports recovery. */
 .av-home-manage-toggle:disabled { visibility: hidden; }
 .av-home-grid[aria-hidden="true"] { height: auto; pointer-events: none; }
 .av-home-manage-toggle[aria-pressed="true"] {
@@ -710,34 +716,14 @@
     border-radius: var(--tg-r-full);
   }
   .av-home-add > span { display: none; }
-  .av-launcher { --home-column-min: 108px; --home-row-gap: var(--tg-s-2); column-gap: var(--tg-s-2); }
-  .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
-  .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
-  .av-tile-icon { width: 3.5rem; height: 3.5rem; }
-  .av-tile-menu-btn { padding: 2px 0 0; }
-  .av-tile-menu-dot { width: 20px; height: 20px; }
-  .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) var(--tg-s-1) var(--tg-s-1); }
-  .av-tile-name { font-size: 0.8125rem; }
-  .av-home-grid { --home-row-height: 10.75rem; }
-}
-@media (max-width: 480px) {
-  .av-launcher { --home-column-min: 100px; }
-}
-@media (max-width: 360px) {
-  .av-launcher { --home-column-min: 88px; }
+  .av-launcher { --home-column-min: 100%; --home-face: 3rem; }
 }
 @container dashboard-shell (width < 18rem) {
   .av-section-head h1 { font-size: var(--tg-fs-lg); }
-  .av-launcher { --home-column-min: 46%; }
-  /* The face stops growing at 80px. Keep space for two lines of name,
-     two lines of status, and owner without scaling the empty space like a second icon. */
-  .av-home-grid { --home-row-height: min(11rem, calc(80px + 5.5rem + 32px)); }
-  /* Two full-width initials must fit even after the icon reaches 80px. */
-  .av-tile-mono { font-size: min(1.5rem, 32px); }
-  .av-tile-face, .av-tile-skel, .av-tile-icon {
-    width: min(3.5rem, 80px);
-    height: min(3.5rem, 80px);
-  }
+  .av-launcher { --home-face: 48px; --home-gutter: 10px; }
+  /* Two lines each for name and status plus the shared-app owner, including
+     when only text size has changed and the viewport is still 320px. */
+  .av-home-grid { --home-row-height: 6rem; }
 }
 
 /* Synchronous fallback popover when lazy HomeTileContextMenu fails to load. */

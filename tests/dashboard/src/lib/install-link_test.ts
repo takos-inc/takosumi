@@ -224,6 +224,18 @@ describe("parseInstallPrefillFromInput", () => {
     });
   });
 
+  test("reads the address of a GitHub branch or tag page", () => {
+    for (const page of ["https://github.com/acme/repo/tree/v1.2.0", "https://github.com/acme/repo/tree/v1.2.0/"]) {
+      expect(parseInstallPrefillFromInput(page)).toEqual({
+        git: "https://github.com/acme/repo.git", ref: "v1.2.0", sourcePath: ".", path: "",
+      });
+    }
+    for (const other of ["https://github.com/acme/repo/tree/feature/x", "https://github.com/acme/repo",
+      "https://git.example.com/acme/repo/tree/main", "https://github.com/acme/repo/tree/%0a"]) {
+      expect(parseInstallPrefillFromInput(other)).toBeUndefined();
+    }
+  });
+
   test("leaves a plain Git URL on the normal input path", () => {
     expect(
       parseInstallPrefillFromInput("https://github.com/acme/repo.git"),

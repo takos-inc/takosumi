@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   rankStoreListings,
+  rankStoreMatches,
+  retainSpotlightSelection,
   scoreStoreListing,
   selectAlgorithmicSpotlight,
   type RankableStoreListing,
@@ -32,6 +34,41 @@ function makeListing(
 }
 
 describe("store algorithmic ranking and spotlight", () => {
+  test("the first visible spotlight keeps card positions when installed status arrives", () => {
+    const catalog = Array.from({ length: 6 }, (_, index) => makeListing(`app/${index}`, {
+      category: `category-${index}`,
+      serverRank: index,
+      serverRecommended: true,
+    }));
+    let installed = new Set<string>();
+    const choose = () => selectAlgorithmicSpotlight(catalog, {
+      locale: "ja", nowMs: NOW, useServerOrder: true,
+      isInstalled: (listing) => installed.has(listing.id),
+    });
+    const identity = (listing: RankableStoreListing) => `${listing.id}:${listing.source.url}`;
+    const first = retainSpotlightSelection(catalog, undefined, identity, choose);
+    expect(first.items.map((item) => item.id)).toEqual(["app/0", "app/1"]);
+    installed = new Set(["app/0"]);
+    expect(choose().map((item) => item.id)).toEqual(["app/1", "app/2"]);
+    const settled = retainSpotlightSelection(catalog, first.keys, identity, choose);
+    expect(settled.items.map((item) => item.id)).toEqual(["app/0", "app/1"]);
+    // The card uses current metadata and installed status may change separately.
+    const updated = catalog.map((item) => item.id === "app/0"
+      ? { ...item, name: { ja: "更新された名前", en: "Updated name" } } : item);
+    expect(retainSpotlightSelection(updated, first.keys, identity, choose).items[0]?.name.ja).toBe("更新された名前");
+    // An expired/mismatched source or a now-in-development listing is never kept.
+    const changed = catalog.map((item) => item.id === "app/0"
+      ? { ...item, source: { url: "https://github.com/example/replaced" } }
+      : item.id === "app/1" ? { ...item, badges: ["in_development"] } : item);
+    expect(retainSpotlightSelection(changed, first.keys, identity, choose,
+      (item) => item.badges?.includes("in_development") !== true).items).toEqual([]);
+    // Search/filter/sort starts a new placement using the latest inventory.
+    expect(retainSpotlightSelection(catalog, undefined, identity, choose).items.map((item) => item.id))
+      .toEqual(["app/1", "app/2"]);
+    // Even no Spotlight at first paint is a stable placement until the user changes the view.
+    expect(retainSpotlightSelection(catalog, [], identity, choose).items).toEqual([]);
+  });
+
   test("blends server recommended rank with real badges, recency, and completeness", () => {
     const serverTop = makeListing("app/server-top", {
       serverRank: 0,
@@ -128,6 +165,48 @@ describe("store algorithmic ranking and spotlight", () => {
     const first = rankStoreListings([c, b, a], { locale: "en", nowMs: NOW, useServerOrder: false });
     const second = rankStoreListings([a, c, b], { locale: "en", nowMs: NOW, useServerOrder: false });
     expect(first.map((item) => item.id)).toEqual(second.map((item) => item.id));
+  });
+
+  test("recommended search puts exact localized app names and canonical slugs before publisher matches", () => {
+    const publisherMatch = makeListing("publisher/other", {
+      publisher: { handle: "takos", displayName: "Takos" },
+      updatedAt: "2026-12-10T11:59:00.000Z",
+    });
+    const prefixMatch = makeListing("publisher/takos-tools", {
+      suggestedName: "takos-tools",
+      name: { ja: "Takos Tools", en: "Takos Tools" },
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+    const exactName = makeListing("publisher/exact-app", {
+      suggestedName: "exact-app",
+      name: { ja: "Ｔａｋｏｓ", en: "Takos" },
+      updatedAt: "2026-11-01T00:00:00.000Z",
+    });
+    const exactSlug = makeListing("publisher/takos", {
+      suggestedName: "another-label",
+      name: { ja: "別の表示名", en: "Another display name" },
+    });
+    const exactJapaneseName = makeListing("publisher/jp-app", {
+      suggestedName: "jp-app",
+      name: { ja: "たこす", en: "Unrelated English name" },
+    });
+    const shortName = makeListing("publisher/t", {
+      name: { ja: "た", en: "T" }, source: { url: "https://example.test", path: "deploy/takos" },
+    });
+    const catalog = [publisherMatch, shortName, prefixMatch, exactName, exactSlug, exactJapaneseName];
+    const rank = (query: string) => rankStoreMatches(catalog, query).map((item) => item.id);
+    expect(rankStoreMatches(catalog, "  ")).toBe(catalog);
+    expect(rank("Takos")).toEqual([
+      exactName.id, exactSlug.id, prefixMatch.id, publisherMatch.id, shortName.id, exactJapaneseName.id,
+    ]);
+    expect(rank("PUBLISHER/TAKOS")[0]).toBe(exactSlug.id);
+    expect(rank(" Takos   tools ")[0]).toBe(prefixMatch.id);
+
+    expect(rank("Takos").slice(0, 2).sort()).toEqual(["publisher/exact-app", "publisher/takos"]);
+    expect(rank("ＴＡＫＯＳ").slice(0, 2).sort()).toEqual(["publisher/exact-app", "publisher/takos"]);
+    expect(rank("Takos tools")[0]).toBe("publisher/takos-tools");
+    expect(rank("tools")[0]).toBe("publisher/takos-tools");
+    expect(rank("たこす")[0]).toBe("publisher/jp-app");
   });
 
   test("activates Spotlight only when at least 6 ready listings exist", () => {

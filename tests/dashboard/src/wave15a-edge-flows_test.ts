@@ -15,6 +15,7 @@ import { ApiError } from "../../../dashboard/src/lib/account-api-error.ts";
 import { OfflineRouteError } from "../../../dashboard/src/lib/offline.ts";
 import {
   initTcsState,
+  tcsCatalogHealth,
   loadMoreTcs,
   retryFailedTcs,
 } from "../../../dashboard/src/lib/tcs-aggregate.ts";
@@ -253,6 +254,14 @@ describe("Wave 15A: Store Edge Flows & A11y", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
     };
 
+    expect(tcsCatalogHealth(initial)).toMatchObject({ failed: [], unavailable: false, partial: false });
+    const oneOnline = { ...initial, status: [
+      { base: servers[0]!.base, isDefault: true, ok: true },
+      initial.status[1]!,
+    ] };
+    expect(tcsCatalogHealth(oneOnline)).toMatchObject({ failed: [], unavailable: false, partial: false });
+    expect(tcsCatalogHealth(oneOnline, servers[1]!.base).unavailable).toBe(false);
+
     // Pending servers are not treated as failed retries.
     let fetchCalls = 0;
     let resolveSecond!: (res: Response) => void;
@@ -333,7 +342,7 @@ describe("Wave 15A: Store Edge Flows & A11y", () => {
     expect(src).toContain("reloadForStaleAsset(error)");
     expect(src).toContain("reloadDashboard(error)");
     expect(src).toContain("cancelDashboardRecovery(error)");
-    expect(src).toContain("agg().status.some((st) => !st.ok && !st.pending)");
+    expect(src).toContain("tcsCatalogHealth(agg(), activeStore())");
     expect(src).toContain('{agg().loading ? s("loadingAnnounce", props.locale) : s("loadMore", props.locale)}');
     expect(src).not.toContain('agg().loading ? "…"');
   });

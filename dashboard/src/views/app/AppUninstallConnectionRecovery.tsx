@@ -336,6 +336,8 @@ export default function AppUninstallConnectionRecovery(props: {
           >
             {t("app.uninstall.refreshConnections")}
           </Button>
+        </Show>
+        <Show when={available() || inventory.error}>
           <Button variant="secondary" href={uninstallConnectionsHref(capsuleId())} disabled={props.disabled}>
             {t("app.uninstall.viewConnections")}
           </Button>

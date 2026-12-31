@@ -86,7 +86,8 @@ describe("workspace and account surfaces", () => {
     expect(connectionCreateFormSource).toContain("<Show when={props.onCancel}>");
     expect(en["conn.add.open"]).toBe("Add a connection");
     expect(ja["conn.add.open"]).toBe("接続を追加");
-    expect(ja["conn.empty.title"]).toBe("まだクラウドをつないでいません");
+    expect(ja["conn.empty.title"]).toBe("接続はまだありません");
+    expect(ja["conn.empty.message"]).toContain("Provider 接続");
     expect(ja["conn.empty.message"]).not.toMatch(/policy|approval|billing/u);
   });
 

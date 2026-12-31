@@ -12,9 +12,11 @@ import {
   type RunType,
 } from "../../lib/control-api-core.ts";
 import { createCapsuleDestroyRecoveryPlan, getStateVersion } from "../../lib/control-api-apps.ts";
+import { AppExecutionReviewCancelled, withAppExecutionReview } from "../../lib/app-execution-review.ts";
+import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { findSourceSnapshotsByIds } from "../../lib/control-api-install.ts";
 import { getRun } from "../../lib/control-api-runs.ts";
-import { versionLabel } from "../../lib/app-page.ts";
+import { openableScreens, versionLabel } from "../../lib/app-page.ts";
 import { appUninstallRecoveryMode, readUninstallPreflight } from "../../lib/capsule-uninstall.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { routeModule } from "../../lib/route-module.ts";
@@ -169,6 +171,7 @@ export default function AppReviewPanel(props: {
 }): JSX.Element {
   const active = () => props.active;
   const ctrl = props.controller;
+  const { confirm } = useConfirmDialog();
   const errorFallback = (closeable: boolean) => (error: unknown, retry: () => void) => (
     <LazySectionError
       error={error}
@@ -254,10 +257,20 @@ export default function AppReviewPanel(props: {
                     if (!isCurrent() || !fresh || !ctrl.matchesUninstallReplacementRows(fresh, replacements)) {
                       throw new Error(t("app.uninstall.replacementAppliedEvidenceUnavailable"));
                     }
-                    return extractRunId(await createCapsuleDestroyRecoveryPlan(fresh.capsuleId, replacements, {
-                      isCurrent,
-                      beforeDispatch: () => { reviewHold = holdUninstallReview(ctrl.uninstallReviewScope(heldReview.planRunId)); },
-                    }));
+                    try {
+                      return await withAppExecutionReview({
+                        action: "destroy-plan", capsuleId: fresh.capsuleId, isCurrent, confirm,
+                        send: async (approvalHeader) => extractRunId(await createCapsuleDestroyRecoveryPlan(
+                          fresh.capsuleId, replacements, {
+                            isCurrent,
+                            beforeDispatch: () => { reviewHold = holdUninstallReview(ctrl.uninstallReviewScope(heldReview.planRunId)); },
+                            ...(approvalHeader ? { headers: { "X-Takosumi-Execution-Approval": approvalHeader } } : {}),
+                          })),
+                      });
+                    } catch (cause) {
+                      if (cause instanceof AppExecutionReviewCancelled) reviewHold?.release();
+                      throw cause;
+                    }
                   }, {
                     restartable: false,
                     action: "uninstall_now",
@@ -297,6 +310,22 @@ export default function AppReviewPanel(props: {
             <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
               <InstallExecution
                 purpose={active().purpose}
+                recoveringSavedState={ctrl.app()?.status === "error" && ctrl.app()?.applied}
+                canStillOpen={(run) => {
+                  const view = ctrl.app();
+                  return ctrl.ownsPage() && view?.capsuleId === run.capsuleId &&
+                    view?.workspaceId === run.workspaceId && view?.status === "active" && view.applied &&
+                    view.problems.some(problem => problem.runId === run.id && problem.dismissible) &&
+                    openableScreens(view.screens).length > 0;
+                }}
+                canCancelRecovery={(plan) => {
+                  const view = ctrl.app();
+                  return ctrl.ownsPage() && ctrl.isOwner() && ctrl.review() === active() &&
+                    plan.id === active().planRunId && plan.workspaceId === ctrl.workspaceId() &&
+                    plan.capsuleId === ctrl.capsuleId() && view?.latestRun?.id === plan.id &&
+                    view.latestRun.status === "waiting_approval" &&
+                    view.progress.review?.runId === plan.id && !view.progress.run && !view.progress.revisionPreparing;
+                }}
                 planRunId={active().planRunId}
                 {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
                 capsuleId={ctrl.capsuleId()}

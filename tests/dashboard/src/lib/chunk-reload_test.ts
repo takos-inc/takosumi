@@ -1,6 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { routeModule } from "../../../../dashboard/src/lib/route-module.ts";
-import { isLikelyStaleAssetError } from "../../../../dashboard/src/lib/chunk-reload.ts";
+import { isLikelyStaleAssetError, safeSavedInstallRecovery } from "../../../../dashboard/src/lib/chunk-reload.ts";
+
+test("saved-attempt recovery never includes another query, fragment or mounted input", () => {
+  const base = "https://app.example.test/new?installPlan=gip_0123456789abcdef";
+  const allowed = new URL(base);
+  expect(safeSavedInstallRecovery(allowed, base, false)).toBe(true);
+  for (const href of [
+    base + "&git=https%3A%2F%2Fexample.test%2Fapp.git",
+    base + "#settings",
+    base.replace("/new?", "/sign-in?"),
+    base.replace("gip_0123456789abcdef", "gip_0123456789abcdef&installPlan=gip_aaaaaaaaaaaaaaaa"),
+    base.replace("?installPlan=", "?callback=ok&installPlan="),
+  ]) expect(safeSavedInstallRecovery(new URL(href), href, false), href).toBe(false);
+  expect(safeSavedInstallRecovery(allowed, base, true)).toBe(false);
+  expect(safeSavedInstallRecovery(allowed, "https://other.example.test/new?installPlan=gip_0123456789abcdef", false)).toBe(false);
+});
 
 describe("stale asset reload detection", () => {
   test("detects Vite dynamic import failures", () => {

@@ -128,8 +128,16 @@ and select the app icon to check progress.
 
 If a decision is needed, the app shows the estimate and changes. Open
 **Show details** for the list of resources. Review any provider charges and
-choose **Confirm and install** to continue. On servers without background
-installation, keep this page open until the Apply is accepted.
+choose **Confirm and install** to continue. If installing would modify existing
+resources, the screen shows how many would change. Check the list before
+selecting **Install with changes**.
+
+On servers without background installation, keep the page open until the
+Apply is accepted. Your first click can cover the entire installation if the
+plan needs no additional approval, has no execution fee and lists only
+new or unchanged resources. Your cloud provider may still charge for them.
+An incomplete list or unexpected operation leaves the plan open for review.
+Reopening the page never authorizes a new Apply.
 
 [![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en.png){.light-only}
 [![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en-dark.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en-dark.png){.dark-only}

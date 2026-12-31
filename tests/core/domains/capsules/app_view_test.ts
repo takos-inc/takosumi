@@ -9,6 +9,7 @@ import {
   CAPSULE_APP_INSTALL_STALL_AFTER_MS,
   CAPSULE_APP_LIFECYCLE_RUN_TYPES,
   deriveCapsuleAppStatus,
+  endedCurrentStateRetryPlanHint,
   isDismissibleReadOnlyPlanFailure,
   liveCapsuleUninstall,
   reviewablePlan,
@@ -538,6 +539,16 @@ const ROWS: readonly Row[] = [
     action: "cancel_uninstall",
     problems: ["uninstall_blocked"],
   })),
+  {
+    name: "a new removal plan after a removal that was refused before it started",
+    facts: facts({
+      capsule: { ...APPLIED, status: "error" },
+      latestRun: run({ type: "destroy_plan", status: "waiting_approval" }),
+    }),
+    state: "uninstalling",
+    action: "review",
+    problems: [],
+  },
   // two-stage uninstall: teardown
   {
     name: "teardown running",
@@ -643,6 +654,13 @@ const ROWS: readonly Row[] = [
     action: "reinstall",
     problems: [],
   },
+  {
+    name: "managed OIDC login issuer mismatch",
+    facts: facts({ oidcIssuerMismatch: true, screenCount: 1 }),
+    state: "needs_attention",
+    action: "none",
+    problems: ["oidc_issuer_mismatch"],
+  },
 ];
 
 for (const row of ROWS) {
@@ -733,6 +751,48 @@ test("a failed run takes priority over link repair, while an unapplied plan keep
   expect(transient.problems[0]?.severity).toBe("warning");
 });
 
+test("a cancelled partial-state retry still points to the failed first Apply", () => {
+  const cancelled = run({ id: "plan_cancelled", type: "plan", status: "cancelled",
+    finishedAt: RECENT, origin: { kind: "rollback", stateVersionId: "sv_partial" },
+    baseStateGeneration: 1 });
+  const original = run({ id: "apply_partial", type: "apply", status: "failed",
+    errorCode: "provider_apply_failed" });
+  const capsule = { ...APPLIED, status: "error" as const, currentStateVersionId: "sv_partial" };
+  const repaired = deriveCapsuleAppStatus(facts({ capsule, latestRun: cancelled,
+    currentStateFailedApply: original }));
+  expect(repaired).toMatchObject({ state: "needs_attention", primaryAction: "retry",
+    problems: [{ code: "run_failed", runId: original.id, runType: "apply" }] });
+  for (const changed of [
+    { currentStateFailedApply: undefined },
+    { latestRun: { ...cancelled, finishedAt: undefined } },
+    { latestRun: { ...cancelled, origin: { kind: "rollback" as const, stateVersionId: "sv_else" } } },
+    { capsule: { ...capsule, currentStateGeneration: 2 } },
+  ]) {
+    const result = deriveCapsuleAppStatus(facts({ capsule, latestRun: cancelled,
+      currentStateFailedApply: original, ...changed }));
+    expect(result.problems).not.toContainEqual(expect.objectContaining({ runId: original.id }));
+  }
+});
+
+test("a runner-rejected rollback is only a public hint for the current partial State", () => {
+  const capsule = { ...APPLIED, status: "error" as const, currentStateVersionId: "sv_partial" };
+  const failed = run({ id: "plan_failed", type: "plan", status: "failed",
+    errorCode: "runner_rejected", finishedAt: RECENT,
+    origin: { kind: "rollback", stateVersionId: "sv_partial" }, baseStateGeneration: 1 });
+  expect(endedCurrentStateRetryPlanHint(capsule, failed)).toBe(true);
+  const original = run({ id: "apply_partial", type: "apply", status: "failed",
+    errorCode: "provider_apply_failed" });
+  expect(deriveCapsuleAppStatus(facts({ capsule, latestRun: failed,
+    currentStateFailedApply: original })).problems).toContainEqual(
+      expect.objectContaining({ runId: original.id, runType: "apply" }));
+  for (const changed of [
+    { errorCode: "plan_failed" }, { status: "running" as const },
+    { finishedAt: undefined }, { baseStateGeneration: 2 },
+    { origin: { kind: "rollback" as const, stateVersionId: "sv_other" } },
+  ]) expect(endedCurrentStateRetryPlanHint(capsule, { ...failed, ...changed })).toBe(false);
+  expect(endedCurrentStateRetryPlanHint({ ...capsule, currentStateGeneration: 2 }, failed)).toBe(false);
+});
+
 test("an unapplied review does not hide connection or Capsule errors", () => {
   const review = run({ type: "plan", status: "succeeded" });
   const connection = deriveCapsuleAppStatus(facts({
@@ -753,6 +813,17 @@ test("an unapplied review does not hide connection or Capsule errors", () => {
   expect(errored.state).toBe("needs_attention");
   expect(errored.primaryAction).toBe("retry");
   expect(errored.problems[0]?.code).toBe("capsule_error");
+});
+
+test("a runtime safety mismatch does not dismiss the problem or reassure the owner", () => {
+  for (const type of ["plan", "destroy_plan", "apply", "destroy_apply"] as const) {
+    const latestRun = run({ type, status: "failed", errorCode: "runtime_safety_mismatch" });
+    expect(isDismissibleReadOnlyPlanFailure(APPLIED, latestRun)).toBe(false);
+    expect(deriveCapsuleAppStatus(facts({ latestRun, dismissedPlanRunId: latestRun.id }))).toMatchObject({
+      state: "needs_attention", primaryAction: "none",
+      problems: [{ severity: "error", errorCode: "runtime_safety_mismatch" }],
+    });
+  }
 });
 
 test("the app keeps an indeterminate mutation visible without offering a retry", () => {
@@ -1079,4 +1150,57 @@ test("honesty red lines are NEVER demoted or dismissible", () => {
     expect(problem?.severity, tc.name).toBe("error");
     expect(problem?.dismissible, tc.name).toBeUndefined();
   }
+});
+
+test("a verified app OIDC issuer mismatch blocks Open without hiding lifecycle or connection priority", () => {
+  const mismatch = facts({ oidcIssuerMismatch: true, screenCount: 1 });
+  expect(deriveCapsuleAppStatus(mismatch)).toMatchObject({
+    state: "needs_attention",
+    primaryAction: "none",
+    problems: [{ code: "oidc_issuer_mismatch", severity: "error" }],
+  });
+  expect(deriveCapsuleAppStatus(facts({
+    capsule: { ...APPLIED, status: "stale" },
+    oidcIssuerMismatch: true,
+    screenCount: 1,
+  })).problems.map((problem) => problem.code)).toContain("oidc_issuer_mismatch");
+
+  const connection = deriveCapsuleAppStatus(facts({
+    oidcIssuerMismatch: true,
+    screenCount: 1,
+    connectionIssues: [{ provider: "cloudflare", connectionId: "conn_missing", status: "missing" }],
+  }));
+  expect(connection).toMatchObject({ state: "needs_attention", primaryAction: "fix_connection" });
+  expect(connection.problems.map((problem) => problem.code)).toEqual([
+    "connection_unavailable", "oidc_issuer_mismatch",
+  ]);
+
+  const failedUpdate = deriveCapsuleAppStatus(facts({
+    oidcIssuerMismatch: true,
+    latestRun: run({ id: "update_failed", type: "apply", status: "failed", errorCode: "apply_failed" }),
+    screenCount: 1,
+  }));
+  expect(failedUpdate.state).toBe("needs_attention");
+  expect(failedUpdate.primaryAction).toBe("retry");
+  expect(failedUpdate.problems.map((problem) => problem.code)).toEqual([
+    "run_failed", "oidc_issuer_mismatch",
+  ]);
+
+  const preparing = deriveCapsuleAppStatus(facts({
+    oidcIssuerMismatch: true,
+    revisionPreparing: true,
+    screenCount: 1,
+  }));
+  expect(preparing.state).toBe("updating");
+  expect(preparing.primaryAction).toBe("none");
+  expect(preparing.problems.map((problem) => problem.code)).toContain("oidc_issuer_mismatch");
+
+  const stopped = deriveCapsuleAppStatus(facts({
+    capsule: { ...APPLIED, status: "disabled" }, oidcIssuerMismatch: true,
+  }));
+  expect(stopped).toMatchObject({ state: "stopped", primaryAction: "none", problems: [] });
+  const unapplied = deriveCapsuleAppStatus(facts({
+    capsule: UNAPPLIED, oidcIssuerMismatch: true,
+  }));
+  expect(unapplied.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
 });

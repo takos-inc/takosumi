@@ -114,6 +114,8 @@ export function resourceChangesFromPlanJson(
   providerSource?: string;
   actions: string[];
   importing?: true;
+  moved?: true;
+  unverified?: true;
   scope?: { facts: Record<string, string | number | boolean> };
 }> {
   const parsed = JSON.parse(planJson) as {
@@ -125,6 +127,8 @@ export function resourceChangesFromPlanJson(
     providerSource?: string;
     actions: string[];
     importing?: true;
+    moved?: true;
+    unverified?: true;
     scope?: { facts: Record<string, string | number | boolean> };
   }> = [];
   if (!Array.isArray(parsed.resource_changes)) return out;
@@ -135,7 +139,17 @@ export function resourceChangesFromPlanJson(
     const change = recordField(changeRecord, "change");
     const actions = recordField(change, "actions");
     const importing = recordField(change, "importing");
-    if (!address || !type || !Array.isArray(actions)) continue;
+    const moved = isRecord(changeRecord) && Object.hasOwn(changeRecord, "previous_address");
+    const deposed = isRecord(changeRecord) && Object.hasOwn(changeRecord, "deposed");
+    const ambiguousImport = isRecord(change) && Object.hasOwn(change, "importing") && !isRecord(importing);
+    const nonemptyBeforeCreate = Array.isArray(actions) && actions.length === 1 &&
+      actions[0] === "create" && isRecord(change) &&
+      Object.hasOwn(change, "before") && change.before !== null;
+    if (!address || !type || !Array.isArray(actions) ||
+      actions.some((action) => typeof action !== "string" || !action)) {
+      out.push({ address: address ?? "", type: type ?? "", actions: [], unverified: true });
+      continue;
+    }
     const resourceChange = {
       address,
       type,
@@ -144,6 +158,10 @@ export function resourceChangesFromPlanJson(
         (action): action is string => typeof action === "string",
       ),
       ...(isRecord(importing) ? { importing: true as const } : {}),
+      ...(moved ? { moved: true as const } : {}),
+      // Keep readable changes and redacted scope facts for manual review.
+      // Contradictory evidence must never qualify as an unattended creation.
+      ...(deposed || ambiguousImport || nonemptyBeforeCreate ? { unverified: true as const } : {}),
       ...scopeProjectionForPlanResource(type, change, scopeSelectors),
     };
     out.push(resourceChange);

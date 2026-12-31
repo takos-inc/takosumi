@@ -162,6 +162,7 @@ export async function capsuleRunRuntimeSafetyMatches(
     readonly phase: CapsuleRunCredentialPhase;
     readonly planOperation: "create" | "update" | "destroy" | undefined;
     readonly plannedCapsuleStateVersionId: string | null | undefined;
+    readonly now?: number;
   },
 ): Promise<boolean> {
   const { capsule, runId, phase, planOperation, plannedCapsuleStateVersionId } = input;
@@ -229,12 +230,22 @@ export async function capsuleRunRuntimeSafetyMatches(
     plannedCapsuleStateVersionId !== capsule.currentStateVersionId
   ) return false;
   if (priorSafety.runType === "destroy_apply") {
-    return persistedProviderPartialDestroyRecoveryMatches(
-      store,
-      priorSafety.runId,
-      capsule,
-      runId,
-      plannedCapsuleStateVersionId,
+    return (
+      (await persistedProviderPartialDestroyRecoveryMatches(
+        store,
+        priorSafety.runId,
+        capsule,
+        runId,
+        plannedCapsuleStateVersionId,
+      )) ||
+      (await unconfirmedDestroyRetryMatches(
+        store,
+        priorSafety.runId,
+        capsule,
+        runId,
+        plannedCapsuleStateVersionId,
+        input.now ?? Date.now(),
+      ))
     );
   }
   if (priorSafety.runType !== "apply") return false;
@@ -383,16 +394,97 @@ async function persistedProviderPartialDestroyRecoveryMatches(
     recoveryPlan.appliedApplyRunId !== undefined ||
     recoveryPlan.origin?.kind === "scheduled_uninstall" ||
     recoveryPlan.createdBy === "system:scheduled-uninstall" ||
-    !recovery || recovery.appliedPlanRunId !== appliedPlan.id ||
-    recovery.appliedProviderBindingsDigest !==
-      appliedPlan.resolvedProviderBindingsDigest ||
-    recovery.replacements.length === 0 ||
+    (recovery === undefined
+      // An ordinary retry replaces nothing: it must use exactly the
+      // connections of the failed Destroy, itself without a replacement.
+      ? appliedPlan.destroyConnectionRecovery !== undefined ||
+        recoveryPlan.resolvedProviderBindingsDigest !==
+          appliedPlan.resolvedProviderBindingsDigest
+      : recovery.appliedPlanRunId !== appliedPlan.id ||
+        recovery.appliedProviderBindingsDigest !==
+          appliedPlan.resolvedProviderBindingsDigest ||
+        recovery.replacements.length === 0) ||
     destroyApply.expected.resolvedProviderBindingsDigest !==
       recoveryPlan.resolvedProviderBindingsDigest ||
     destroyApply.expected.capsuleExecutionAuthorityEpoch !==
       recoveryPlan.capsuleExecutionAuthorityEpoch
   ) return false;
   return true;
+}
+
+/**
+ * No host keeps one Run going longer than this. After it, a Destroy whose
+ * result was lost can no longer be changing resources.
+ */
+export const UNCONFIRMED_DESTROY_SETTLE_MS = 15 * 60_000;
+
+/** The provider work of this failed Destroy was sent, but neither its result
+ * nor its state came back. */
+export function destroyResultUnconfirmed(run: ApplyRun): boolean {
+  return run.operation === "destroy" && run.status === "failed" &&
+    run.finishedAt !== undefined &&
+    run.executionEvidence === undefined &&
+    run.stateVersionId === undefined && run.outputId === undefined &&
+    run.auditEvents.some((event) =>
+      event.type === "destroy.failed" && event.data?.providerDispatched === true) &&
+    !run.auditEvents.some((event) =>
+      event.data?.lifecycleActionDispatched === true ||
+      event.data?.actionDispatched === true);
+}
+
+/** When a new Destroy may follow one whose result was lost. */
+export function unconfirmedDestroySettlesAt(run: ApplyRun): number | undefined {
+  return destroyResultUnconfirmed(run) ? run.finishedAt! + UNCONFIRMED_DESTROY_SETTLE_MS : undefined;
+}
+
+/**
+ * A Destroy converges: it refreshes the retained state and removes only what is
+ * still there. Once the lost one can no longer be running, a newly approved
+ * manual Destroy of the same state with the same connections may finish it.
+ * The lost Destroy was itself dispatched, so it had passed this check.
+ */
+async function unconfirmedDestroyRetryMatches(
+  store: CapsuleRunCredentialLedger,
+  failedDestroyApplyRunId: string,
+  capsule: Capsule,
+  destroyApplyRunId: string,
+  plannedStateVersionId: string,
+  now: number,
+): Promise<boolean> {
+  const [failed, retry] = await Promise.all([
+    store.getApplyRun(failedDestroyApplyRunId),
+    store.getApplyRun(destroyApplyRunId),
+  ]);
+  const settlesAt = failed && unconfirmedDestroySettlesAt(failed);
+  if (
+    !failed || settlesAt === undefined || settlesAt > now ||
+    failed.workspaceId !== capsule.workspaceId || failed.capsuleId !== capsule.id ||
+    failed.expected.currentStateVersionId !== plannedStateVersionId ||
+    !retry || retry.id !== destroyApplyRunId ||
+    retry.status !== "running" || retry.operation !== "destroy" ||
+    retry.workspaceId !== capsule.workspaceId || retry.capsuleId !== capsule.id ||
+    retry.expected.planRunId !== retry.planRunId ||
+    retry.expected.currentStateVersionId !== plannedStateVersionId
+  ) return false;
+  const [failedPlan, plan] = await Promise.all([
+    store.getPlanRun(failed.planRunId),
+    store.getPlanRun(retry.planRunId),
+  ]);
+  return failedPlan?.operation === "destroy" && failedPlan.capsuleId === capsule.id &&
+    failedPlan.destroyConnectionRecovery === undefined &&
+    failedPlan.resolvedProviderBindingsDigest !== undefined &&
+    plan?.operation === "destroy" && plan.status === "succeeded" &&
+    plan.workspaceId === capsule.workspaceId && plan.capsuleId === capsule.id &&
+    plan.approval !== undefined && plan.appliedApplyRunId === undefined &&
+    plan.origin?.kind !== "scheduled_uninstall" &&
+    plan.createdBy !== "system:scheduled-uninstall" &&
+    plan.destroyConnectionRecovery === undefined &&
+    plan.baseStateGeneration === capsule.currentStateGeneration &&
+    plan.capsuleCurrentStateVersionId === plannedStateVersionId &&
+    plan.resolvedProviderBindingsDigest === failedPlan.resolvedProviderBindingsDigest &&
+    retry.expected.resolvedProviderBindingsDigest === plan.resolvedProviderBindingsDigest &&
+    retry.expected.capsuleExecutionAuthorityEpoch !== undefined &&
+    retry.expected.capsuleExecutionAuthorityEpoch === plan.capsuleExecutionAuthorityEpoch;
 }
 
 /** A recovered initial create has no provider-success receipt. Only a newly

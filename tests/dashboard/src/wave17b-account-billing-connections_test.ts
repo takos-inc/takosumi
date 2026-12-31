@@ -175,7 +175,9 @@ describe("Wave 17B — Rank 2 & C10A-05: Account subpage decoupling, CSS hygiene
     expect(accountView).toContain('sectionOrPath === "profile" || sectionOrPath === "me"');
     expect(accountView).toContain("ProfileSection.preload()");
     expect(accountView).toContain('preloadAccountSection("profile")');
-    expect(accountView).toContain("<ProfileSection session={props.session} />");
+    expect(accountView).toContain("preloadSection={preloadAccountSection}");
+    expect(profileSection).toContain("props.preloadSection(id)");
+    expect(profileSection).not.toContain("../AccountView.tsx");
 
     expect(profileSection).toContain('import "../../../styles/account-views.css";');
     expect(profileSection).toContain(

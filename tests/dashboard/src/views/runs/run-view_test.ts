@@ -191,8 +191,9 @@ describe("RunView", () => {
     expect(decisionActionsSource).toContain('import("./run-retry-actions.ts")');
     expect(retryActionsSource).toContain("defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys,");
     expect(decisionActionsSource).toContain("rollbackAttemptKeys.clear();");
-    expect(retryActionsSource).toContain("retryPlanForRun(currentRun, capsule, retryApi, isCurrent)");
-    expect(retryActionsSource).toContain("const capsule = await getCapsule(instId, { isCurrent });");
+    expect(retryActionsSource).toContain("retryPlanForRun(currentRun, capsule, retryApi, isCurrent, { confirm: input.confirm }, input.offer)");
+    expect(retryActionsSource).toContain('if (change?.kind === "revision")');
+    expect(retryActionsSource).toContain('const capsule = await getCapsule(instId, { isCurrent, cache: "no-store" });');
   });
 
   test("a failed first-install Plan abandons its stale snapshot before rebuilding from latest source", () => {

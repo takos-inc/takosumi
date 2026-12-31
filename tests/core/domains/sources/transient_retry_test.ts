@@ -7,6 +7,7 @@ import {
 import { SourceLifecycleService } from "../../../../core/domains/deploy-control/source_lifecycle.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import {
+  OpenTofuControllerError,
   OpenTofuRunnerExecutionError,
   OpenTofuRunnerInfrastructureError,
 } from "../../../../core/domains/deploy-control/errors.ts";
@@ -37,6 +38,19 @@ test("resolvePublicHttpsStableSemverTag retries transient 429/503 and network er
   expect(resolved).toEqual({ tag: "v1.2.3", commit: COMMIT_A });
   expect(calls).toBe(3);
   expect(sleeps).toEqual([250, 750]);
+});
+
+test("Smart HTTP release lookup compares the exact installed commit with annotated and lightweight tags", async () => {
+  const installed = "b".repeat(40);
+  const latest = "c".repeat(40);
+  const refs = `${"a".repeat(40)}\trefs/tags/v1.0.0\n${installed}\trefs/tags/v1.0.0^{}\n${latest}\trefs/tags/v1.1.0\n`;
+  const resolved = await resolvePublicHttpsStableSemverTag({
+    url: "https://github.com/example/app.git",
+    currentCommit: installed,
+    fetchImpl: (async () => new Response(refs, { status: 200 })) as unknown as typeof fetch,
+  });
+  expect(resolved).toEqual({ tag: "v1.1.0", commit: latest,
+    currentTag: "v1.0.0", newerThanCurrent: true });
 });
 
 test("resolvePublicHttpsStableSemverTag does not retry permanent 404 errors", async () => {
@@ -242,6 +256,32 @@ test("SourceLifecycleService retries transient runner failures in-place without 
   const failed = await permLifecycle.runQueuedSourceSync(syncResp2.run.id);
   expect(failed?.status).toBe("failed");
   expect(permCalls).toBe(1);
+
+  // A paid Host refuses the same task twice; the first failure is the answer.
+  const syncResp3 = await sources.createSync(created.source.id, { intent: "observe" });
+  let paidCalls = 0;
+  const paidLifecycle = new SourceLifecycleService({
+    store,
+    now: () => 4_000,
+    newId: (p) => `${p}_paid`,
+    runRenewalIntervalMs: 0,
+    sourcesService: sources,
+    requireVault: () => ({}) as ConnectionVault,
+    shouldProcessRun: (status) => status === "queued",
+    sleep: async () => {},
+    runner: {
+      plan: () => Promise.resolve({}),
+      apply: () => Promise.resolve({}),
+      sourceSync: async () => {
+        paidCalls += 1;
+        if (paidCalls === 1) throw new Error("runner failed with status 500: clone failed");
+        throw new OpenTofuControllerError("failed_precondition", "refused", { reason: "runner_host_unavailable" });
+      },
+    },
+  });
+  const paid = await paidLifecycle.runQueuedSourceSync(syncResp3.run.id);
+  expect(paid?.errorCode).toBe("source_sync_failed");
+  expect(paidCalls).toBe(2);
 });
 
 test("SourcesService compatibility_check retries transient source reads in-place without extra Run rows", async () => {

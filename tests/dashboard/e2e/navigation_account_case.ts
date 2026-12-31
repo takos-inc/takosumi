@@ -186,6 +186,49 @@ export function registerNavigationAccountCases(mode: string): void {
   test.describe("Navigation, connections and account", () => {
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
+    for (const mobile of [true, false]) {
+      test(`account portal groups subscription and statements without assuming a missing card (${mobile ? "read only" : "web"})`, async ({ page }) => {
+        const fixture = await accountFixture(page);
+        const errors = collectPageErrors(page);
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.addInitScript((readOnly) => {
+          localStorage.setItem("tg_lang", "en");
+          if (readOnly) Object.defineProperty(navigator, "userAgentData", {
+            configurable: true, value: { mobile: true, platform: "Android" },
+          });
+        }, mobile);
+        const account = "https://billing.example.test";
+        await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
+          json: createTakosumiWellKnownDocument({
+            origin: new URL(route.request().url()).origin,
+            extensions: ["takosumi.standalone-account.v1"],
+            endpoints: { "takosumi.standalone-account.v1": account },
+          }, true),
+        }));
+        await page.goto("/account/usage");
+        const management = page.getByTestId("management-usage");
+        await expect(management).toBeVisible();
+        await expect(management).toContainText("free");
+        const portal = page.getByRole("region", { name: "Cloud subscription and statements" });
+        if (mobile) {
+          await expect(management).toContainText("read-only");
+          await expect(portal).toHaveCount(0);
+          await expect(page.locator('a[href^="https://billing.example.test/"]')).toHaveCount(0);
+        } else {
+          await expect(portal).toContainText("billing.example.test");
+          const subscription = portal.getByRole("link", { name: "View subscription and statements" });
+          await expect(subscription).toHaveAttribute("href", account + "/account");
+          await expect(subscription).toHaveAttribute("rel", "noopener noreferrer");
+          await expect(portal.getByRole("link", { name: "Manage payment method" }))
+            .toHaveAttribute("href", account + "/account/payment-method");
+          await expect(portal).not.toContainText("Add a payment method");
+          expect(await portal.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        }
+        expect(fixture.mutations).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
     test("public legal navigation appears while operator discovery is pending", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const discovery = Promise.withResolvers<void>();
@@ -462,32 +505,38 @@ export function registerNavigationAccountCases(mode: string): void {
             await expect(order).toHaveValue("created");
             await options.click();
           }
-          let previousColumns = 0;
           for (const width of [320, 375, 414, 768, 1440]) {
             const label = `${name}-${language}-${theme}-${width}`;
             await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
             if (name === "home") {
               const apps = page.getByTestId("home-app");
-              await expect(apps).toHaveCount(homeApps.length);
-              for (const app of await apps.all()) await expect(app).toBeVisible();
-              const layout = () => apps.evaluateAll((nodes) => {
-                const bounds = nodes.map((node) => node.getBoundingClientRect());
-                return {
-                  columns: new Set(bounds.map((rect) => Math.round(rect.left))).size,
-                  rows: new Set(bounds.map((rect) => Math.round(rect.top))).size,
-                };
+              // At one column the last rows are intentionally virtualized.
+              // Visit both ends and prove the complete set, with no overlap
+              // between the app link and the separate touch menu.
+              const columns = width <= 414 ? 1 : width === 768 ? 2 : 3;
+              const expected = homeApps.map(app => app.capsuleId).sort();
+              const sample = () => apps.evaluateAll(nodes => nodes.map(node => {
+                const box = node.getBoundingClientRect();
+                const open = node.querySelector(".av-tile")!.getBoundingClientRect();
+                const menu = node.querySelector(".av-tile-menu-btn")!.getBoundingClientRect();
+                return { id: node.getAttribute("data-capsule-id"), x: Math.round(box.left),
+                  y: Math.round(box.top + scrollY), reachable: open.width >= 44 && open.height >= 44 &&
+                    menu.width >= 44 && menu.height >= 44 && open.right <= menu.left + 1 &&
+                    menu.right <= innerWidth + 1 && open.left >= -1 };
+              }));
+              await expect.poll(async () => new Set((await sample()).map(row => row.x)).size,
+                `${label} Home columns`).toBe(columns);
+              const head = await sample();
+              await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+              await expect.poll(async () => {
+                const rows = [...head, ...await sample()];
+                return { ids: Array.from(new Set(rows.map(row => row.id))).sort(),
+                  rows: new Set(rows.map(row => row.y)).size, reachable: rows.every(row => row.reachable) };
+              }, `${label} Home layout`).toEqual({
+                ids: expected, rows: Math.ceil(homeApps.length / columns), reachable: true,
               });
-              const columns = expect.poll(async () => (await layout()).columns, `${label} Home columns`);
-              if (width <= 414) {
-                await columns.toBe(3);
-              } else if (width === 768) {
-                await columns.toBeGreaterThanOrEqual(previousColumns);
-              } else {
-                await columns.toBeGreaterThan(previousColumns);
-              }
-              const measured = await layout();
-              expect(measured.rows, `${label} Home rows`).toBe(Math.ceil(homeApps.length / measured.columns));
-              previousColumns = measured.columns;
+              await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+              await expect.poll(async () => (await sample())[0]?.id).toBe(head[0]?.id);
             }
             await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth), label).toBeLessThanOrEqual(1);
             const size = await primary.boundingBox();
@@ -508,6 +557,31 @@ export function registerNavigationAccountCases(mode: string): void {
         expect(errors).toEqual([]);
       });
     }
+
+    test("first-party billing opens from the main menu without prefetching financial data", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize(DESKTOP);
+      const billingCalls: string[] = [];
+      await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
+        json: createTakosumiWellKnownDocument({
+          origin: new URL(route.request().url()).origin,
+          extensions: ["takosumi.standalone-account.v1", "takosumi.web-billing.v1"],
+          endpoints: { "takosumi.standalone-account.v1": "https://billing.example.test" },
+        }, true),
+      }));
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        billingCalls.push(route.request().method());
+        return route.fulfill({ status: 404, json: { code: "not_found" } });
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: /ユーザーメニュー|User menu/u }).click();
+      const shortcut = page.getByRole("group", { name: /ユーザーメニュー|User menu/u }).getByRole("link", { name: "料金と利用量" });
+      await expect(shortcut).toHaveAttribute("href", "/account/usage");
+      expect(billingCalls).toEqual([]);
+      await shortcut.click();
+      await expect(page).toHaveURL(/\/account\/usage$/u);
+      await expect.poll(() => billingCalls).toEqual(["GET"]);
+    });
 
     test("primary navigation has no workspace switcher and Home lists owned and shared apps", async ({ page }) => {
       const errors = collectPageErrors(page);
@@ -536,6 +610,7 @@ export function registerNavigationAccountCases(mode: string): void {
       const menu = page.getByRole("group", { name: /ユーザーメニュー|User menu/u });
       await expect(menu.getByRole("link", { name: "アカウント" })).toHaveAttribute("href", "/account");
       await expect(menu).not.toContainText("デプロイ履歴");
+      await expect(menu.getByRole("link", { name: "料金と利用量" })).toHaveCount(0);
       await page.keyboard.press("Escape");
       await shot(page, "nav-desktop-app-ownership");
 
@@ -743,7 +818,7 @@ export function registerNavigationAccountCases(mode: string): void {
         });
         await page.goto("/connections", { waitUntil: "domcontentloaded" });
         await page.getByRole("button", { name: "Add a connection" }).click();
-        await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
+        await page.getByRole("combobox", { name: "Provider to connect" }).selectOption("takoform-v1");
         const form = page.getByTestId("takoform-v1-direct-login");
         const connectHost = form.getByRole("button", { name: "Connect to Workspace Host" });
         const notice = form.getByText(/Connecting does not start a subscription/u);
@@ -865,7 +940,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Add a connection" }).click();
-      const providerSelect = page.getByLabel("Cloud to connect");
+      const providerSelect = page.getByRole("combobox", { name: "Provider to connect" });
       await expect(providerSelect).toHaveValue(/.+/u);
       await expect(providerSelect).not.toHaveValue("takoform-v1");
       await providerSelect.selectOption("takoform-v1");

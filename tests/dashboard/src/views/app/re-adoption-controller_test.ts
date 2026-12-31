@@ -3,9 +3,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chunkLoadErrorMessage, isChunkLoadError } from "../../../../../dashboard/src/lib/chunk-error.ts";
 import { ControlApiError, getCapsuleApp, getCapsuleInstallConfigReAdoptionContext, isRevisionAlreadyCurrent } from "../../../../../dashboard/src/lib/control-api.ts";
-import { buildReAdoptionInputs, initialReAdoptionDrafts, reAdoptionRevisionFromError } from "../../../../../dashboard/src/lib/re-adoption-inputs.ts";
+import { buildReAdoptionInputs, buildReAdoptionModuleSecrets, initialReAdoptionDrafts, prepareSecretRevisionInputs, reAdoptionRevisionFromError } from "../../../../../dashboard/src/lib/re-adoption-inputs.ts";
 import { createReAdoptionPlanSubmission } from "../../../../../dashboard/src/lib/re-adoption-plan.ts";
+import { AppExecutionReviewCancelled } from "../../../../../dashboard/src/lib/app-execution-review.ts";
 import { reAdoptionContext } from "../../../fixtures/re-adoption-context.ts";
+import { randomUuid } from "../../../../../dashboard/src/lib/random-uuid.ts";
 
 const root = new URL("../../../../../", import.meta.url);
 // Resolve the UI's declared dependency from its own package, not root deps.
@@ -20,7 +22,7 @@ function between(source: string, start: string, end: string) {
 const transpile = (source: string) => new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(source);
 const startSource = between(page, "  const startReview = async (", "\n  // After a review ends");
 const pageOwnership = between(page, "  const ownsPage = ", "\n  const capsuleId = ");
-const formSource = between(form, "  const [context, setContext]", "\n  return (");
+const formSource = between(form, "  const [context, setContext]", "\n  type ReAdoptionVariable");
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -28,26 +30,26 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 function controllers() {
   let target: string | undefined, review: { planRunId: string } | undefined;
   let starting: unknown;
-  const scope = { capsuleId: "capsule_a", revisionPlanId: "revision_failed", principalId: "person_a", busy: false };
-  const startReview = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "isChunkLoadError", "chunkLoadErrorMessage", "friendlyError", "t", "queueMicrotask", "disposed", "ControlApiError", "refetchApp", "reviewScopeEpoch", "starting", "review", "setReservedReviewCheck", "setPendingRevision", `${transpile(pageOwnership + startSource)}; return startReview;`)(
+  const scope = { capsuleId: "capsule_a", revisionPlanId: "revision_failed" as string | undefined, target: undefined as "current" | undefined, principalId: "person_a", busy: false };
+  const startReview = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "isChunkLoadError", "chunkLoadErrorMessage", "friendlyError", "t", "queueMicrotask", "disposed", "ControlApiError", "refetchApp", "reviewScopeEpoch", "starting", "review", "setReservedReviewCheck", "setPendingRevision", "setRevisionReadback", "AppExecutionReviewCancelled", `${transpile(pageOwnership + startSource)}; return startReview;`)(
     () => scope.capsuleId, () => ({ sourceId: "source_a" }), scope, () => scope.busy, () => "owner", () => true,
     (value: unknown) => { starting = value; scope.busy = value !== undefined; }, () => {}, () => {},
     (value: { planRunId: string }) => { review = value; }, (value: string) => { target = value; },
     reAdoptionRevisionFromError, isRevisionAlreadyCurrent, isChunkLoadError, chunkLoadErrorMessage, () => ({ message: "fixture error" }), (key: string) => key, () => {},
     false, ControlApiError, () => getCapsuleApp(scope.capsuleId), 0, () => starting, () => review,
-    () => {}, () => {},
+    () => {}, () => {}, (value: unknown) => expect(value).toBeUndefined(), AppExecutionReviewCancelled,
   ) as (section: string, purpose: string, create: () => Promise<string>) => Promise<void>;
   let dispose!: () => void;
   const formProps = {
-    get capsuleId() { return scope.capsuleId; }, get revisionPlanId() { return scope.revisionPlanId; },
+    get capsuleId() { return scope.capsuleId; }, get revisionPlanId() { return scope.revisionPlanId; }, get target() { return scope.target; },
     get principalId() { return scope.principalId; }, get busy() { return scope.busy; },
     onReview: (create: () => Promise<string>) => startReview("version", "update", create), onChanged() {},
   };
   const controller = createRoot((cleanup: () => void) => {
     dispose = cleanup;
-    return new Function("props", "createEffect", "createSignal", "on", "onCleanup", "getCapsuleInstallConfigReAdoptionContext", "friendlyError", "t", "buildReAdoptionInputs", "initialReAdoptionDrafts", "createReAdoptionPlanSubmission", "ControlApiError", "reAdoptionRevisionFromError", `${transpile(formSource)}; return { read, submit, edit, context, currentContext, drafts, operation, canRead };`)(
+    return new Function("props", "createEffect", "createSignal", "on", "onCleanup", "getCapsuleInstallConfigReAdoptionContext", "friendlyError", "t", "buildReAdoptionInputs", "buildReAdoptionModuleSecrets", "initialReAdoptionDrafts", "prepareSecretRevisionInputs", "randomUuid", "createReAdoptionPlanSubmission", "ControlApiError", "reAdoptionRevisionFromError", `${transpile(formSource)}; return { read, submit, edit, editModuleSecret, toggleModuleSecretReplacement, context, currentContext, drafts, moduleSecretDrafts, replaceModuleSecrets, setReplaceModuleSecrets, operation, canRead };`)(
       formProps, createEffect, createSignal, on, onCleanup, getCapsuleInstallConfigReAdoptionContext, () => ({ message: "fixture error" }), (key: string) => key,
-      buildReAdoptionInputs, initialReAdoptionDrafts, createReAdoptionPlanSubmission, ControlApiError, reAdoptionRevisionFromError,
+      buildReAdoptionInputs, buildReAdoptionModuleSecrets, initialReAdoptionDrafts, prepareSecretRevisionInputs, randomUuid, createReAdoptionPlanSubmission, ControlApiError, reAdoptionRevisionFromError,
     );
   });
   return { scope, startReview, controller, target: () => target, review: () => review, dispose };
@@ -84,7 +86,8 @@ test("actual page failure opens target inputs and explicit form submission reach
     expect(state.review()).toBeUndefined();
     expect(page).toContain("const target = reAdoptionRevisionFromError(cause, forCapsule, capsule()?.sourceId)");
     expect(page).toContain("<AppReAdoptionInputs");
-    expect(page).toContain('onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}');
+    expect(page).toContain('onReview={(create, privateInput) => startReview("version", "update", create, {');
+    expect(page).toContain('when={isOwner() && view().hasModuleSecrets === true}');
     await state.controller.read();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.path).toBe("/api/v1/capsules/capsule_a/install-config-re-adoption-context?revisionPlanId=revision_failed");
@@ -93,7 +96,7 @@ test("actual page failure opens target inputs and explicit form submission reach
     state.controller.edit("release_note", { mode: "set", text: "fixture-note" });
     await state.controller.submit();
     expect(state.review()?.planRunId).toBe("plan_target");
-    expect(calls[1]!.body).toEqual({ baseInstallConfigId: "generic_service", sourceSnapshotId: "snapshot_two", reason: "Review declared target user inputs",
+    expect(calls[1]!.body).toEqual({ revisionPlanId: "revision_failed", baseInstallConfigId: "generic_service", sourceSnapshotId: "snapshot_two", reason: "Review declared target user inputs",
       reviewedUserVariables: { release_note: "fixture-note", optional_flag: false, empty_value: "", json_value: null }, expected: { authorityGuard: "fixture-current-guard" } });
     expect(calls[2]!.body).toEqual({ ref: "release/v2" });
     expect(calls).toHaveLength(3);
@@ -131,6 +134,19 @@ test("only a structured failed same-app source revision can open the input conte
     { message: "revision_failed" },
   ]) expect(reAdoptionRevisionFromError(new ControlApiError(409, "plan_run_failed", "fixture", bad), "capsule_a", "source_a")).toBeUndefined();
   expect(reAdoptionRevisionFromError(new Error("revision_failed"), "capsule_a", "source_a")).toBeUndefined();
+  const protectedInputs = { nextAction: "none", revisionPlan: { ...body.revisionPlan, phase: "failed",
+    diagnostic: { code: "revision_protected_input_required" } } };
+  expect(reAdoptionRevisionFromError(new ControlApiError(409, "revision_protected_input_required", "fixture", protectedInputs),
+    "capsule_a", "source_a")).toBe("revision_failed");
+  for (const nextAction of ["review_run", "reconcile", undefined]) {
+    const malformed = { ...protectedInputs, nextAction };
+    expect(reAdoptionRevisionFromError(new ControlApiError(409, "revision_protected_input_required", "fixture", malformed),
+      "capsule_a", "source_a")).toBeUndefined();
+  }
+  for (const code of ["revision_protected_input_changed", "capsule_update_held"]) {
+    expect(reAdoptionRevisionFromError(new ControlApiError(409, code, "fixture", protectedInputs),
+      "capsule_a", "source_a")).toBeUndefined();
+  }
 });
 
 test("an up-to-date notice opens target inputs only with retained compatibility evidence", () => {
@@ -239,24 +255,28 @@ async function reactiveControllers(
   const harness = solid.createRoot((cleanup) => {
     dispose = cleanup;
     const [capsuleId, setCapsuleId] = solid.createSignal("capsule_a");
-    const [revisionPlanId, setRevisionPlanId] = solid.createSignal("revision_failed");
+    const [revisionPlanId, setRevisionPlanId] = solid.createSignal<string | undefined>("revision_failed");
+    const [target, setTarget] = solid.createSignal<"current" | undefined>();
     const [principalId, setPrincipalId] = solid.createSignal<string | undefined>("person_a");
     const [busy, setBusy] = solid.createSignal(false);
     let reviewEpoch = 0;
     const formProps = {
       get capsuleId() { return capsuleId(); },
       get revisionPlanId() { return revisionPlanId(); },
+      get target() { return target(); },
       get principalId() { return principalId(); },
       get busy() { return busy(); },
       onReview: async (create: (isCurrent: () => boolean) => Promise<string>) => {
         const epoch = ++reviewEpoch;
         const forCapsule = capsuleId();
         const forRevision = revisionPlanId();
+        const forTarget = target();
         const forPrincipal = principalId();
         const isCurrent = () =>
           reviewEpoch === epoch &&
           capsuleId() === forCapsule &&
           revisionPlanId() === forRevision &&
+          target() === forTarget &&
           principalId() === forPrincipal;
         reviewError = undefined;
         try {
@@ -270,19 +290,19 @@ async function reactiveControllers(
     const controller = new Function(
       "props", "createEffect", "createSignal", "on", "onCleanup",
       "getCapsuleInstallConfigReAdoptionContext", "friendlyError", "t",
-      "buildReAdoptionInputs", "initialReAdoptionDrafts", "createReAdoptionPlanSubmission",
+      "buildReAdoptionInputs", "buildReAdoptionModuleSecrets", "initialReAdoptionDrafts", "prepareSecretRevisionInputs", "randomUuid", "createReAdoptionPlanSubmission",
       "ControlApiError", "reAdoptionRevisionFromError",
-      `${transpile(formSource)}; return { read, submit, edit, context, currentContext, drafts, operation, canRead, canReplace, completedPlanId, error, reading };`,
+      `${transpile(formSource)}; return { read, submit, edit, editModuleSecret, toggleModuleSecretReplacement, context, currentContext, drafts, moduleSecretDrafts, replaceModuleSecrets, setReplaceModuleSecrets, operation, canRead, canReplace, completedPlanId, error, reading };`,
     )(
       formProps, solid.createEffect, solid.createSignal, solid.on, solid.onCleanup,
       getCapsuleInstallConfigReAdoptionContext,
       (cause: unknown) => ({ message: cause instanceof Error ? cause.message : "fixture error" }),
       (key: string) => key,
-      buildReAdoptionInputs, initialReAdoptionDrafts,
+      buildReAdoptionInputs, buildReAdoptionModuleSecrets, initialReAdoptionDrafts, prepareSecretRevisionInputs, randomUuid,
       overrides.createSubmission ?? createReAdoptionPlanSubmission,
       ControlApiError, reAdoptionRevisionFromError,
     );
-    return { controller, setCapsuleId, setRevisionPlanId, setPrincipalId, setBusy, changedCount: () => changedCount, reviewError: () => reviewError };
+    return { controller, setCapsuleId, setRevisionPlanId, setTarget, setPrincipalId, setBusy, changedCount: () => changedCount, reviewError: () => reviewError };
   });
   return { ...harness, dispose };
 }
@@ -405,6 +425,73 @@ test("scope round-trip A -> B -> A clears stale context/drafts and fences slow r
   } finally {
     state.dispose();
   }
+});
+
+test("current owner secret rotation reads only on request and sends the complete secret set only with protected adoption", async () => {
+  const state = await reactiveControllers();
+  state.setRevisionPlanId(undefined);
+  state.setTarget("current");
+  const calls: Array<{ path: string; method: string; body?: unknown }> = [];
+  const current = {
+    ...reAdoptionContext(),
+    target: "current" as const,
+    revisionPlanId: undefined,
+    variables: reAdoptionContext().variables.map(variable => ({
+      ...variable,
+      currentValue: { status: "present" as const,
+        value: variable.name === "optional_flag" ? false : variable.name === "empty_value" ? "" :
+          variable.name === "json_value" ? null : "saved-release-note" },
+    })).concat([{ name: "private_inputs_version", type: "string" as const, required: false, sensitive: false as const,
+      userEditable: true as const, advanced: true, format: "secret_revision",
+      currentValue: { status: "present" as const, value: "generation-one" } }]),
+    moduleSecretInputs: [
+      { name: "admin_passcode", label: { en: "Admin passcode" } },
+      { name: "service_token", label: { en: "Service token" } },
+    ],
+    moduleSecretInputRequired: false,
+  };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input), method = init?.method ?? "GET";
+    const call = { path, method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) };
+    calls.push(call);
+    if (method === "GET") return json({ installConfigReAdoptionContext: current });
+    if (path.endsWith("/install-config-re-adoptions")) return json(adoption());
+    if (path.endsWith("/revision-plans")) return json(planned(), 201);
+    throw new Error("unexpected request");
+  }) as typeof fetch;
+  try {
+    expect(calls).toHaveLength(0); // No background request for a settings entry.
+    await state.controller.read();
+    expect(calls[0]!.path).toBe("/api/v1/capsules/capsule_a/install-config-re-adoption-context?target=current");
+    await state.controller.submit();
+    expect(calls).toHaveLength(1); // Keeping the sealed generation is the default.
+    state.controller.toggleModuleSecretReplacement();
+    state.controller.editModuleSecret("admin_passcode", "fixture-admin-passcode");
+    state.controller.editModuleSecret("service_token", "fixture-service-token");
+    const generatedRevision = state.controller.drafts().private_inputs_version?.text;
+    expect(generatedRevision).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+    await state.controller.submit();
+    expect(state.reviewError()).toBeUndefined();
+    expect(calls).toHaveLength(3);
+    expect(calls[1]!.body).toMatchObject({
+      reviewedUserVariables: { release_note: "saved-release-note", optional_flag: false, empty_value: "", json_value: null },
+      moduleSecretValues: { admin_passcode: "fixture-admin-passcode", service_token: "fixture-service-token" },
+    });
+    expect((calls[1]!.body as { reviewedUserVariables: Record<string, unknown> }).reviewedUserVariables.private_inputs_version).toBe(generatedRevision);
+    expect(JSON.stringify(calls[2]!.body)).not.toContain("fixture-admin-passcode");
+    expect(state.controller.moduleSecretDrafts()).toEqual({});
+  } finally { state.dispose(); }
+});
+
+test("private setting inputs are owner gated, masked, browser-memory-only, and reviewed without automatic Apply", () => {
+  expect(page).toContain('when={isOwner() && view().hasModuleSecrets === true}');
+  expect(page).toContain('target="current"');
+  expect(form).toContain('type="password" autocomplete="new-password"');
+  expect(form).not.toContain("localStorage");
+  expect(form).not.toContain("sessionStorage");
+  expect(form).toContain("moduleSecretValues: moduleSecrets.values");
+  expect(form).toContain("props.onReview(async");
+  expect(form).not.toContain("applyGitRevisionPlan");
 });
 
 test("scope round-trip A -> B -> A fences in-flight submit rejections and resolutions from before the switch", async () => {

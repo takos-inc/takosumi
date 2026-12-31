@@ -1,6 +1,7 @@
 import { InMemoryAppOwnershipStore, type AppOwnershipStore } from "../app-ownership/store.ts";
 import { InMemoryOpenTofuControlStore } from "../deploy-control/store.ts";
 import type { GitInstallPlanStore } from "../install-plans/store.ts";
+import { revisionSourceEvidence } from "../install-plans/revision-evidence.ts";
 import { isInstallPlanSourceReservation } from "../install-plans/source-reservation.ts";
 import { sourceCreatorPlanAllowsRetirement, sourceCreatorPlanMatchesSource } from "./retirement_policy.ts";
 /**
@@ -28,12 +29,15 @@ import type {
   SourceSyncRun,
 } from "takosumi-contract/sources";
 import type {
+  AppExecutionApproval,
   Capsule,
   CapsuleCompatibilityReport,
   CapsuleCompatibilityReportResponse,
   CreateSourceCompatibilityCheckRequest,
 } from "takosumi-contract/capsules";
 import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
+import { assertAppExecutionApproval } from "../deploy-control/app_execution_approval.ts";
+import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../deploy-control/runner_profiles.ts";
 import type { PolicyConfig } from "takosumi-contract/install-configs";
 import { timingSafeEqualHex } from "takosumi-contract/internal/crypto";
 import {
@@ -75,8 +79,10 @@ import {
 import { evaluateSourceUrl } from "./url-policy.ts";
 import {
   applyOperatorProviderPolicyCeiling,
+  customerComputeExecutionCeiling,
   effectiveProviderPolicy,
   intersectAllowedProvidersWithCeiling,
+  policyForTrustedCustomerCompute,
   type OperatorProviderPolicyCeiling,
 } from "../deploy-control/provider_policy.ts";
 import {
@@ -93,7 +99,7 @@ import {
 } from "../../adapters/storage/artifact-references.ts";
 import { stableStringify } from "../../shared/runtime/digest.ts";
 import { CAPSULE_SOURCE_REVISION_LINEAGE_MISMATCH_REASON } from "../deploy-control/capsule_source_revision.ts";
-import { convergeOwnedSourceLane } from "../deploy-control/owned_source_lane.ts";
+import { convergeOwnedSourceLane, isLiveSourceLaneCapsule } from "../deploy-control/owned_source_lane.ts";
 import { createSourceReconciliationRuns, isImmutableSourceRevision } from "./source_reconciliation.ts";
 import type { AppListViewer } from "../app-ownership/list-visibility.ts";
 
@@ -135,6 +141,7 @@ export type ReadCapsuleSourceFiles = (
 interface CapsuleSourceFileReadOptions {
   readonly modulePath?: string;
   readonly runId?: string;
+  readonly runLease?: { readonly runId: string; readonly leaseToken: string };
   readonly requireProviderMirror?: true;
   readonly allowedProviders?: readonly string[];
 }
@@ -159,6 +166,8 @@ export type CompatibilityCheckManagementContext =
       readonly kind: "captured";
       /** Missing original authority permits only exact terminal evidence reads. */
       readonly authority: WorkspaceManagementAuthority | null;
+      /** Private Accounts review for an app-owned configuration check. */
+      readonly appExecutionApproval?: AppExecutionApproval;
     };
 
 export type InstallPlanCompatibilityCheckRequest =
@@ -190,6 +199,14 @@ export interface SourcesServiceDependencies {
   readonly appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
   readonly store: OpenTofuControlStore;
   readonly plans?: Pick<GitInstallPlanStore, "get">;
+  /** Host-owned executor/connection registry check. Missing means no grant. */
+  readonly trustedCustomerCompute?: (input: {
+    readonly runnerProfileId: string;
+    readonly ownerAccountId: string;
+    readonly workspaceId: string;
+  }) => Promise<boolean>;
+  /** Trusted runtime policy for background observation; no user spending grant. */
+  readonly scheduledSourceSyncProfileId?: (runnerProfileId: string | undefined) => Promise<string | undefined>;
   /** Host authority for opaque durable source-archive references. */
   readonly artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly enqueueSourceSync?: EnqueueSourceSync;
@@ -221,6 +238,8 @@ export class SourcesService {
   readonly #appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
   readonly #store: OpenTofuControlStore;
   readonly #plans?: Pick<GitInstallPlanStore, "get">;
+  readonly #trustedCustomerCompute?: SourcesServiceDependencies["trustedCustomerCompute"];
+  readonly #scheduledSourceSyncProfileId?: SourcesServiceDependencies["scheduledSourceSyncProfileId"];
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #enqueue: EnqueueSourceSync;
   readonly #compatibilityAnalyzer: CapsuleCompatibilityAnalyzer;
@@ -243,6 +262,8 @@ export class SourcesService {
     this.#appOwnership = deps.appOwnership ?? (deps.store instanceof InMemoryOpenTofuControlStore
       ? new InMemoryAppOwnershipStore(deps.store) : undefined);
     this.#plans = deps.plans;
+    this.#trustedCustomerCompute = deps.trustedCustomerCompute;
+    this.#scheduledSourceSyncProfileId = deps.scheduledSourceSyncProfileId;
     this.#artifactReferenceAllocator = deps.artifactReferenceAllocator;
     this.#enqueue = deps.enqueueSourceSync ?? (() => Promise.resolve());
     this.#compatibilityAnalyzer =
@@ -987,6 +1008,10 @@ export class SourcesService {
     let stored = await this.#requireSource(sourceId);
     try {
       const authority = await this.#captureWorkspaceManagementAuthority(stored.workspaceId);
+      // Scheduled and webhook observations carry no customer spending
+      // confirmation. Check the saved Runner before touching lanes or
+      // allocating a Run. Only scheduled deferrals advance the fairness cursor.
+      const unattendedDeferred = !(await this.#canScheduleSourceSync(stored)).eligible;
       if (options.scheduled) {
         const result = await this.#store.writeSourceConfiguration({
           source: { ...stored, lastAutoSyncAttemptAt: this.#now().toISOString() },
@@ -997,6 +1022,7 @@ export class SourcesService {
         // write wins; read once rather than failing observation for this tick.
         stored = result.status === "conflict" ? await this.#requireSource(sourceId) : result.source;
       }
+      if (unattendedDeferred) return [];
       stored = await convergeOwnedSourceLane(this.#store, sourceId, this.#now) ?? stored;
       return await createSourceReconciliationRuns(
         stored,
@@ -1011,6 +1037,7 @@ export class SourcesService {
             authority,
             actorAccountId,
             options.scheduled === true,
+            true,
           ),
       );
     } catch (error) {
@@ -1032,6 +1059,24 @@ export class SourcesService {
     }
   }
 
+  async #canScheduleSourceSync(source: StoredSource): Promise<{ readonly eligible: boolean; readonly runnerProfileId?: string }> {
+    if (!this.#scheduledSourceSyncProfileId) return { eligible: true };
+    try {
+      const capsule = source.ownerCapsuleId
+        ? await this.#store.getCapsule(source.ownerCapsuleId) : undefined;
+      if (source.ownerCapsuleId && (!capsule || capsule.sourceId !== source.id ||
+        capsule.workspaceId !== source.workspaceId || !isLiveSourceLaneCapsule(capsule) ||
+        !capsule.currentStateVersionId)) return { eligible: false };
+      const config = capsule ? await this.#store.getInstallConfig(capsule.installConfigId) : undefined;
+      if (capsule && (!config || config.id !== capsule.installConfigId || (config.workspaceId !== undefined &&
+        config.workspaceId !== source.workspaceId))) return { eligible: false };
+      const runnerProfileId = await this.#scheduledSourceSyncProfileId(config?.runnerId);
+      return runnerProfileId ? { eligible: true, runnerProfileId } : { eligible: false };
+    } catch {
+      return { eligible: false };
+    }
+  }
+
   async #createSync(
     sourceId: string,
     options: CreateSourceSyncRequest & { readonly dedupe?: boolean },
@@ -1039,11 +1084,18 @@ export class SourcesService {
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
     actorAccountId?: string,
     scheduled = false,
+    unattended = false,
   ): Promise<CreateSourceSyncResponse> {
     const stored = await this.#requireSource(sourceId);
     if (stored.status !== "active" || stored.retiringAt) {
       throw new OpenTofuControllerError("failed_precondition",
         `Source ${sourceId} is not active`, { reason: "source_not_active" });
+    }
+    const unattendedSelection = unattended ? await this.#canScheduleSourceSync(stored) : undefined;
+    if (unattended && !unattendedSelection?.eligible) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The saved execution destination cannot start an unattended Source sync.",
+        { reason: "runner_profile_unavailable" });
     }
     if (expectedWorkspaceManagementAuthority !== undefined) {
       assertWorkspaceManagementAuthorityInput(
@@ -1104,6 +1156,26 @@ export class SourcesService {
       );
     }
     const coordinator = parseSourceSyncCoordinator(options.coordinator);
+    if (coordinator?.coordinatorPlanId) {
+      const revision = await this.#plans?.get(coordinator.coordinatorPlanId);
+      if (!revision || revision.operation !== "revision" || !revision.revision ||
+        !revision.sourceId || !revision.capsuleId || !revision.installConfigId ||
+        revision.phase !== "syncing_source" || revision.workspaceId !== stored.workspaceId ||
+        revision.sourceId !== stored.id || revision.capsuleId !== stored.ownerCapsuleId ||
+        revision.actorSubject !== actorAccountId ||
+        revision.revision.targetRef !== coordinator.ref ||
+        revision.source.ref !== coordinator.ref || revision.source.path !== coordinator.path) {
+        throw new OpenTofuControllerError("failed_precondition", "Revision Source sync authority changed.",
+          { reason: "source_sync_identity_conflict" });
+      }
+      const evidence = await revisionSourceEvidence({ ...revision,
+        sourceId: revision.sourceId, capsuleId: revision.capsuleId,
+        installConfigId: revision.installConfigId, revision: revision.revision });
+      if (evidence.runId !== coordinator.runId || evidence.snapshotId !== coordinator.snapshotId) {
+        throw new OpenTofuControllerError("failed_precondition", "Revision Source sync identity changed.",
+          { reason: "source_sync_identity_conflict" });
+      }
+    }
     const tracked = trackedAddress
       ? parseTrackedSourceAddress(trackedAddress)
       : undefined;
@@ -1137,6 +1209,8 @@ export class SourcesService {
           );
         }
         if (
+          (!unattended || !this.#scheduledSourceSyncProfileId ||
+            existing.runnerProfileId === unattendedSelection?.runnerProfileId) &&
           await this.#canReenqueueExistingSourceSyncRun(
             existing,
             workspaceManagementAuthority,
@@ -1161,6 +1235,8 @@ export class SourcesService {
       );
       if (existing) {
         if (
+          (!unattended || !this.#scheduledSourceSyncProfileId ||
+            existing.runnerProfileId === unattendedSelection?.runnerProfileId) &&
           await this.#canReenqueueExistingSourceSyncRun(
             existing,
             workspaceManagementAuthority,
@@ -1218,15 +1294,59 @@ export class SourcesService {
       ? await this.#store.getCapsule(stored.ownerCapsuleId)
       : undefined;
     const ownership = ownerCapsule ? await this.#appOwnership?.getOwnership(ownerCapsule.id) : undefined;
+    const reservedInstaller = stored.ownerCapsuleId && !ownerCapsule
+      ? await this.#reservedSourceInstaller(stored)
+      : undefined;
     const appAuthorityRequired = ownership !== undefined;
     // A Source is reserved before its initial Capsule exists. Legacy Capsules
     // also retain their Workspace admission until the ownership expand lands.
     if (appAuthorityRequired && (!actorAccountId?.trim() ||
       !ownership.ownerAccountId || ownership.managementState !== "active" ||
-      !Number.isSafeInteger(ownership.ownershipEpoch) || ownership.ownershipEpoch < 0)) {
+      !Number.isSafeInteger(ownership.ownershipEpoch) || ownership.ownershipEpoch < 0 ||
+      !Number.isSafeInteger(ownership.managementEpoch) || ownership.managementEpoch < 0)) {
       throw new OpenTofuControllerError("failed_precondition",
         "App-owned Source sync requires a trusted current actor and ownership epoch.",
         { reason: "app_access_denied" });
+    }
+    if (coordinator?.runnerProfileId &&
+      (!actorAccountId?.trim() || !stored.ownerCapsuleId ||
+        (!ownership && reservedInstaller !== actorAccountId))) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The selected Runner is not authorized for this Source owner.",
+        { reason: "runner_profile_unavailable" });
+    }
+    let runnerProfileId = coordinator?.runnerProfileId;
+    if (!runnerProfileId && ownerCapsule) {
+      const installConfig = await this.#store.getInstallConfig(ownerCapsule.installConfigId);
+      if (installConfig?.id === ownerCapsule.installConfigId &&
+        (installConfig.workspaceId === undefined || installConfig.workspaceId === stored.workspaceId)) {
+        runnerProfileId = installConfig.runnerId;
+      }
+    }
+    if (!runnerProfileId && !ownerCapsule && stored.createdByInstallPlanId && stored.ownerCapsuleId) {
+      const creator = await this.#plans?.get(stored.createdByInstallPlanId);
+      if (creator && sourceCreatorPlanMatchesSource(stored, creator) &&
+        creator.options.runnerProfileId && (ownership || reservedInstaller === creator.createdBy)) {
+        runnerProfileId = creator.options.runnerProfileId;
+      }
+    }
+    if (runnerProfileId) {
+      const profile = await this.#store.getRunnerProfile(runnerProfileId);
+      if (!profile || profile.lifecycle.state !== "active" || profile.availability.state !== "available") {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The selected Runner is unavailable for Source sync.",
+          { reason: "runner_profile_unavailable" });
+      }
+    }
+    if (unattended && intent === "observe" && this.#scheduledSourceSyncProfileId) {
+      const currentProfileId = await this.#scheduledSourceSyncProfileId(runnerProfileId);
+      if (!currentProfileId || currentProfileId !== unattendedSelection?.runnerProfileId ||
+        (runnerProfileId && runnerProfileId !== currentProfileId)) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The saved execution destination changed before unattended Source sync.",
+          { reason: "runner_profile_unavailable" });
+      }
+      runnerProfileId = currentProfileId;
     }
     if (!this.#artifactReferenceAllocator) {
       throw new OpenTofuControllerError(
@@ -1249,7 +1369,13 @@ export class SourcesService {
       kind: "source_sync",
       workspaceId: stored.workspaceId,
       sourceId,
-      ...(ownership ? { actorAccountId, ownershipEpoch: ownership.ownershipEpoch } : {}),
+      ...(coordinator?.coordinatorPlanId ? { coordinatorPlanId: coordinator.coordinatorPlanId } : {}),
+      ...(runnerProfileId ? { runnerProfileId } : {}),
+      ...((ownership || reservedInstaller === actorAccountId) && actorAccountId ? { actorAccountId } : {}),
+      ...(ownership ? {
+        ownershipEpoch: ownership.ownershipEpoch,
+        appManagementEpoch: ownership.managementEpoch,
+      } : {}),
       url: stored.url,
       ref: runRef,
       path: runPath,
@@ -1386,6 +1512,8 @@ export class SourcesService {
       : await this.#compatibilityContextForInstallConfig(
           stored.workspaceId,
           request.installConfigId,
+          stored,
+          installPlanIdentity,
         );
     // Module path precedence mirrors policy precedence: an existing Capsule
     // executes its own InstallConfig path, so a caller-supplied path must not
@@ -1401,10 +1529,178 @@ export class SourcesService {
       ...(capsuleId ? { capsuleId } : {}),
       ...(modulePath ? { modulePath } : {}),
       ...(context.policy ? { policy: context.policy } : {}),
+      ...(context.commandCeiling ? { commandCeiling: context.commandCeiling } : {}),
       ...(installPlanIdentity ? { installPlanIdentity } : {}),
+      ...(managementContext.kind === "captured" && managementContext.appExecutionApproval
+        ? { appExecutionApproval: managementContext.appExecutionApproval } : {}),
+      ...(request.installConfigId ? { installConfigId: request.installConfigId } : {}),
       authority,
       allowRunningRecovery: managementContext.kind === "captured" && installPlanIdentity !== undefined,
     });
+  }
+
+  /** Execution authority for one new compatibility Run, never a UI-supplied Host choice. */
+  async #compatibilityExecution(input: {
+    readonly snapshot: SourceSnapshot;
+    readonly workspaceId: string;
+    readonly sourceId: string;
+    readonly capsuleId?: string;
+    readonly modulePath?: string;
+    readonly policy?: PolicyConfig;
+    readonly installPlanIdentity?: InstallPlanCompatibilityIdentity;
+    readonly installConfigId?: string;
+    readonly appExecutionApproval?: AppExecutionApproval;
+    readonly authority?: WorkspaceManagementAuthority;
+  }, runId: string): Promise<{
+    readonly fields: Partial<Run> & {
+      readonly appExecutionApproval?: AppExecutionApproval;
+      readonly capsuleExecutionAuthorityEpoch?: number;
+    };
+    readonly leaseToken?: string;
+  }> {
+    const source = await this.#store.getSource(input.sourceId);
+    if (!source || source.workspaceId !== input.workspaceId || source.status !== "active") {
+      throw new OpenTofuControllerError("failed_precondition", "Compatibility Source changed before execution.",
+        { reason: "source_identity_changed" });
+    }
+    const capsule = source.ownerCapsuleId ? await this.#store.getCapsule(source.ownerCapsuleId) : undefined;
+    if (input.appExecutionApproval && !capsule) {
+      throw new OpenTofuControllerError("failed_precondition", "App compatibility authority changed.",
+        { reason: "runner_profile_unavailable" });
+    }
+    let runnerProfileId: string | undefined;
+    let actorAccountId: string | undefined;
+    let installPlanId: string | undefined;
+    let ownershipEpoch: number | undefined;
+    let appManagementEpoch: number | undefined;
+    let capsuleExecutionAuthorityEpoch: number | undefined;
+    if (capsule) {
+      const [ownership, config] = await Promise.all([
+        this.#appOwnership?.getOwnership(capsule.id),
+        this.#store.getInstallConfig(capsule.installConfigId),
+      ]);
+      runnerProfileId = config?.runnerId ??
+        (input.appExecutionApproval ? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID : undefined);
+      if (input.appExecutionApproval) {
+        const approval = input.appExecutionApproval;
+        const configuration = approval.configuration;
+        const suffix = runId.replace(/^ccr_/u, "");
+        const [workspace, management, executionEpoch] = await Promise.all([
+          this.#store.getWorkspace(input.workspaceId),
+          this.#store.getWorkspaceManagement(input.workspaceId),
+          this.#store.getCapsuleExecutionAuthorityEpoch(capsule.id),
+        ]);
+        if (!input.installPlanIdentity || input.capsuleId !== undefined ||
+          approval.action !== "configuration" || !configuration ||
+          input.installPlanIdentity.createdBy !==
+            `capsule-configuration-plan:${configuration.targetInstallConfigId}:${suffix}` ||
+          configuration.sourceSnapshotId !== input.snapshot.id ||
+          configuration.modulePath !== normalizeCompatibilityReportModulePath(input.modulePath) ||
+          configuration.compatibilityRunId !== runId ||
+          configuration.planRunId !== `plan_${suffix}` ||
+          input.installConfigId !== capsule.installConfigId ||
+          !input.authority || !management || management.managementState !== "active" ||
+          input.authority.workspaceId !== input.workspaceId ||
+          input.authority.managementEpoch !== management.managementEpoch ||
+          !workspace || workspace.archivedAt !== undefined ||
+          !ownership || ownership.ownerAccountId !== approval.actor ||
+          ownership.managementState !== "active" ||
+          source.ownerCapsuleId !== capsule.id ||
+          capsule.sourceId !== source.id || capsule.workspaceId !== input.workspaceId ||
+          capsule.status === "destroyed" || capsule.status === "uninstalled" ||
+          input.snapshot.sourceId !== source.id ||
+          input.snapshot.workspaceId !== input.workspaceId ||
+          input.snapshot.origin !== "git" || input.snapshot.url !== source.url ||
+          !config || config.id !== input.installConfigId ||
+          (config.workspaceId !== undefined && config.workspaceId !== input.workspaceId) ||
+          !runnerProfileId || runnerProfileId !== approval.runnerProfileId ||
+          !Number.isSafeInteger(executionEpoch) || (executionEpoch ?? 0) < 1) {
+          throw new OpenTofuControllerError("failed_precondition", "App compatibility authority changed.",
+            { reason: "runner_profile_unavailable" });
+        }
+        assertAppExecutionApproval(approval, {
+          actor: approval.actor, workspaceId: input.workspaceId,
+          workspaceManagementEpoch: management.managementEpoch,
+          capsuleId: capsule.id, ownerAccountId: ownership.ownerAccountId,
+          ownershipEpoch: ownership.ownershipEpoch,
+          appManagementEpoch: ownership.managementEpoch,
+          managementState: ownership.managementState,
+          operation: capsule.currentStateGeneration === 0 ? "create" : "update",
+          origin: { kind: "configuration" },
+          runnerProfileId, computeProvider: approval.computeProvider,
+          baseStateGeneration: capsule.currentStateGeneration,
+          currentStateVersionId: capsule.currentStateVersionId ?? null,
+        });
+        actorAccountId = approval.actor;
+        ownershipEpoch = ownership.ownershipEpoch;
+        appManagementEpoch = ownership.managementEpoch;
+        capsuleExecutionAuthorityEpoch = executionEpoch;
+      }
+      if (runnerProfileId) {
+        if (!ownership || ownership.managementState !== "active" ||
+          (input.appExecutionApproval === undefined && input.capsuleId !== capsule.id) ||
+          capsule.workspaceId !== source.workspaceId || capsule.sourceId !== source.id ||
+          capsule.status === "destroyed" || config?.id !== capsule.installConfigId) {
+          throw new OpenTofuControllerError("failed_precondition", "App execution authority changed.",
+            { reason: "runner_profile_unavailable" });
+        }
+        actorAccountId = ownership.ownerAccountId;
+        ownershipEpoch = ownership.ownershipEpoch;
+        appManagementEpoch = ownership.managementEpoch;
+      }
+    } else if (source.ownerCapsuleId && source.createdByInstallPlanId && input.installPlanIdentity) {
+      const creator = await this.#plans?.get(source.createdByInstallPlanId);
+      runnerProfileId = creator?.options.runnerProfileId;
+      if (runnerProfileId) {
+        if (!creator || !sourceCreatorPlanMatchesSource(source, creator) ||
+          (creator.phase !== "compiling_install" && creator.phase !== "analyzing_compatibility") ||
+          creator.sourceSnapshotId !== input.snapshot.id || creator.creationAttempted ||
+          !(Date.parse(creator.expiresAt ?? "") > this.#now().getTime()) ||
+          input.installPlanIdentity.createdBy !==
+            `git-install-plan:${creator.id}:${runId.replace(/^ccr_/u, "")}`) {
+          throw new OpenTofuControllerError("failed_precondition", "Install execution authority changed.",
+            { reason: "runner_profile_unavailable" });
+        }
+        actorAccountId = creator.actorSubject;
+        installPlanId = creator.id;
+      }
+    }
+    if (!runnerProfileId) {
+      const originRun = await this.#store.getSourceSyncRun(input.snapshot.fetchedByRunId);
+      if (originRun?.runnerProfileId) {
+        throw new OpenTofuControllerError("failed_precondition", "Compatibility Runner selection changed.",
+          { reason: "runner_profile_unavailable" });
+      }
+      return { fields: {} };
+    }
+    const profile = await this.#store.getRunnerProfile(runnerProfileId);
+    if (!profile || profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
+      !actorAccountId?.trim() || !source.ownerCapsuleId) {
+      throw new OpenTofuControllerError("failed_precondition", "Selected compatibility Runner is unavailable.",
+        { reason: "runner_profile_unavailable" });
+    }
+    const allowedProviders = intersectAllowedProvidersWithCeiling(
+      this.#operatorProviderPolicy?.allowedProviders,
+      input.policy?.allowedProviders,
+    );
+    return {
+      leaseToken: crypto.randomUUID().replaceAll("-", ""),
+      fields: {
+        runnerProfileId,
+        actorAccountId,
+        ownerCapsuleId: source.ownerCapsuleId,
+        ...(ownershipEpoch !== undefined ? { ownershipEpoch, appManagementEpoch } : {}),
+        sourceArchiveRef: input.snapshot.archiveRef,
+        modulePath: normalizeCompatibilityReportModulePath(input.modulePath),
+        requireProviderMirror: input.policy?.providerInstallation?.requireMirror === true ||
+          this.#operatorProviderPolicy?.requireMirror === true,
+        ...(allowedProviders !== undefined ? { allowedProviders: [...new Set(allowedProviders)].sort() } : {}),
+        ...(installPlanId ? { installPlanId } : {}),
+        ...(input.appExecutionApproval ? { appExecutionApproval: input.appExecutionApproval,
+          capsuleExecutionAuthorityEpoch } : {}),
+        heartbeatAt: this.#now().getTime(),
+      },
+    };
   }
 
   /** Shared read-only Capsule compatibility analysis for a Git SourceSnapshot. */
@@ -1415,7 +1711,10 @@ export class SourcesService {
     readonly capsuleId?: string;
     readonly modulePath?: string;
     readonly policy?: PolicyConfig;
+    readonly commandCeiling?: OperatorProviderPolicyCeiling;
     readonly installPlanIdentity?: InstallPlanCompatibilityIdentity;
+    readonly installConfigId?: string;
+    readonly appExecutionApproval?: AppExecutionApproval;
     readonly authority: WorkspaceManagementAuthority | undefined;
     readonly allowRunningRecovery: boolean;
   }): Promise<CapsuleCompatibilityReportResponse> {
@@ -1445,7 +1744,11 @@ export class SourcesService {
     }
 
     const nowIso = this.#now().toISOString();
-    const runningRun: Run = {
+    const execution = await this.#compatibilityExecution(input, runId);
+    const runningRun: Run & {
+      readonly appExecutionApproval?: AppExecutionApproval;
+      readonly capsuleExecutionAuthorityEpoch?: number;
+    } = {
       id: runId,
       workspaceId,
       sourceId: input.sourceId,
@@ -1453,13 +1756,14 @@ export class SourcesService {
       type: "compatibility_check",
       status: "running",
       sourceSnapshotId: snapshot.id,
+      ...execution.fields,
       createdBy: input.installPlanIdentity?.createdBy ?? "system",
       createdAt: nowIso,
       startedAt: nowIso,
     };
     let admission;
     try {
-      admission = await this.#store.beginCompatibilityCheckRun(runningRun, input.authority);
+      admission = await this.#store.beginCompatibilityCheckRun(runningRun, input.authority, execution.leaseToken);
     } catch (error) {
       if (error instanceof WorkspaceManagementAdmissionConflictError) {
         throw workspaceManagementAdmissionConflictError();
@@ -1480,12 +1784,13 @@ export class SourcesService {
         snapshot,
         {
           runId,
+          ...(execution.leaseToken ? { runLease: { runId, leaseToken: execution.leaseToken } } : {}),
           ...(input.modulePath ? { modulePath: input.modulePath } : {}),
-          ...(input.policy?.providerInstallation?.requireMirror === true
+          ...(execution.fields.requireProviderMirror === true || input.policy?.providerInstallation?.requireMirror === true
             ? { requireProviderMirror: true }
             : {}),
-          ...(input.policy?.allowedProviders !== undefined
-            ? { allowedProviders: input.policy.allowedProviders }
+          ...(execution.fields.allowedProviders !== undefined || input.policy?.allowedProviders !== undefined
+            ? { allowedProviders: execution.fields.allowedProviders ?? input.policy!.allowedProviders }
             : {}),
         },
         async (files) =>
@@ -1495,9 +1800,12 @@ export class SourcesService {
             files,
             ...(input.modulePath ? { modulePath: input.modulePath } : {}),
             ...(input.policy ? { policy: input.policy } : {}),
-            ...(this.#operatorProviderPolicy?.forbidLocalExec === true
-              ? { forbidLocalExec: true }
-              : {}),
+            forbidLocalExecProvisioner:
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidLocalExecProvisioner ??
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidLocalExec ?? false,
+            forbidExternalDataSource:
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidExternalDataSource ??
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidLocalExec ?? false,
           }),
       );
     const analysis = analysisAttempt.analysis;
@@ -1537,6 +1845,7 @@ export class SourcesService {
         expectedRunningRun: activeRun,
         terminalRun: succeededRun,
         report,
+        ...(execution.leaseToken ? { leaseToken: execution.leaseToken } : {}),
       });
     } catch (error) {
       // A lost commit acknowledgement is not a failed analysis. Only exact
@@ -1675,7 +1984,7 @@ export class SourcesService {
     let lastError: unknown;
     for (
       let attempt = 0;
-      attempt <= COMPATIBILITY_READ_MAX_TRANSIENT_RETRIES;
+      attempt <= (options.runLease ? 0 : COMPATIBILITY_READ_MAX_TRANSIENT_RETRIES);
       attempt += 1
     ) {
       try {
@@ -1710,6 +2019,7 @@ export class SourcesService {
   ): Promise<{
     readonly policy?: PolicyConfig;
     readonly modulePath?: string;
+    readonly commandCeiling?: OperatorProviderPolicyCeiling;
   }> {
     if (!capsuleId) return {};
     const capsule = await this.#store.getCapsule(capsuleId);
@@ -1731,15 +2041,43 @@ export class SourcesService {
         `capsule ${capsuleId} does not use source ${source.id}`,
       );
     }
-    const [workspace, config] = await Promise.all([
+    const [workspace, config, ownership] = await Promise.all([
       this.#store.getWorkspace(capsule.workspaceId),
       this.#store.getInstallConfig(capsule.installConfigId),
+      this.#appOwnership?.getOwnership(capsule.id),
     ]);
+    const bindingSet = await this.#store.getProviderBindingSetByCapsule(capsule.id, capsule.environment);
+    let bindingsSafe = !bindingSet ||
+      (bindingSet.workspaceId === capsule.workspaceId && bindingSet.capsuleId === capsule.id &&
+        bindingSet.environment === capsule.environment);
+    for (const binding of bindingSet?.bindings ?? []) {
+      const connection = await this.#store.getConnection(binding.connectionId);
+      if (!connection || connection.status !== "verified" || connection.scope === "operator" ||
+        (connection.scope === "personal" && connection.ownerAccountId !== ownership?.ownerAccountId) ||
+        (connection.scope === "workspace" && connection.workspaceId !== capsule.workspaceId)) {
+        bindingsSafe = false;
+        break;
+      }
+    }
+    const trusted = Boolean(bindingsSafe && config?.runnerId && ownership?.managementState === "active" &&
+      ownership.ownerAccountId === workspace?.ownerUserId &&
+      ownership.ownerAccountId && this.#trustedCustomerCompute &&
+      await this.#trustedCustomerCompute({
+        runnerProfileId: config.runnerId,
+        ownerAccountId: ownership.ownerAccountId,
+        workspaceId: capsule.workspaceId,
+      }));
+    const commandCeiling = customerComputeExecutionCeiling(
+      this.#operatorProviderPolicy, workspace?.policy, trusted,
+    );
     return {
-      policy: applyOperatorProviderPolicyCeiling(
+      policy: policyForTrustedCustomerCompute(
         effectiveProviderPolicy(workspace?.policy, config?.policy),
+        workspace?.policy,
         this.#operatorProviderPolicy,
+        trusted,
       ),
+      ...(commandCeiling ? { commandCeiling } : {}),
       ...(config?.modulePath ? { modulePath: config.modulePath } : {}),
     };
   }
@@ -1771,9 +2109,12 @@ export class SourcesService {
   async #compatibilityContextForInstallConfig(
     workspaceId: string,
     installConfigId: string | undefined,
+    source?: StoredSource,
+    installPlanIdentity?: InstallPlanCompatibilityIdentity,
   ): Promise<{
     readonly policy?: PolicyConfig;
     readonly modulePath?: string;
+    readonly commandCeiling?: OperatorProviderPolicyCeiling;
   }> {
     if (!installConfigId) {
       const workspace = await this.#store.getWorkspace(workspaceId);
@@ -1804,11 +2145,29 @@ export class SourcesService {
       );
     }
     const workspace = await this.#store.getWorkspace(workspaceId);
+    const creator = source?.createdByInstallPlanId && installPlanIdentity
+      ? await this.#plans?.get(source.createdByInstallPlanId) : undefined;
+    const trusted = Boolean(creator && source &&
+      creator.options.runnerProfileId && creator.actorSubject &&
+      creator.actorSubject === workspace?.ownerUserId &&
+      sourceCreatorPlanMatchesSource(source, creator) &&
+      this.#trustedCustomerCompute &&
+      await this.#trustedCustomerCompute({
+        runnerProfileId: creator.options.runnerProfileId,
+        ownerAccountId: creator.actorSubject,
+        workspaceId,
+      }));
+    const commandCeiling = customerComputeExecutionCeiling(
+      this.#operatorProviderPolicy, workspace?.policy, trusted,
+    );
     return {
-      policy: applyOperatorProviderPolicyCeiling(
+      policy: policyForTrustedCustomerCompute(
         effectiveProviderPolicy(workspace?.policy, config.policy),
+        workspace?.policy,
         this.#operatorProviderPolicy,
+        trusted,
       ),
+      ...(commandCeiling ? { commandCeiling } : {}),
       ...(config.modulePath ? { modulePath: config.modulePath } : {}),
     };
   }
@@ -1857,17 +2216,21 @@ export class SourcesService {
     const normalizedOptions =
       modulePath ||
       options?.runId ||
+      options?.runLease ||
       requireProviderMirror ||
       allowedProviders !== undefined
         ? {
             ...(modulePath ? { modulePath } : {}),
             ...(options?.runId ? { runId: options.runId } : {}),
+            ...(options?.runLease ? { runLease: options.runLease } : {}),
             ...(requireProviderMirror
               ? { requireProviderMirror: true as const }
               : {}),
             ...(allowedProviders !== undefined ? { allowedProviders } : {}),
           }
         : undefined;
+    // One paid launch belongs to one lease, never to a cached prior read.
+    if (options?.runLease) return this.#readCapsuleSourceFiles(sourceSnapshot, normalizedOptions);
     const allowedKey =
       allowedProviders !== undefined ? allowedProviders.join(",") : "*";
     const key = `${sourceSnapshot.id}\0${modulePath ?? ""}\0${requireProviderMirror}\0${allowedKey}`;
@@ -2264,10 +2627,16 @@ function parseSourceSyncCoordinator(
     !path ||
     !/^ssr_[0-9A-Za-z]{8,64}$/u.test(value.runId) ||
     !/^snap_[0-9A-Za-z]{8,64}$/u.test(value.snapshotId)
+    || (value.coordinatorPlanId !== undefined &&
+      !/^grp_[0-9a-f]{16}$/u.test(value.coordinatorPlanId))
+    || (value.runnerProfileId !== undefined &&
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value.runnerProfileId))
   ) {
     return undefined;
   }
-  return { ref, path, runId: value.runId, snapshotId: value.snapshotId };
+  return { ref, path, runId: value.runId, snapshotId: value.snapshotId,
+    ...(value.coordinatorPlanId ? { coordinatorPlanId: value.coordinatorPlanId } : {}),
+    ...(value.runnerProfileId ? { runnerProfileId: value.runnerProfileId } : {}) };
 }
 
 function sourceSyncMatchesCoordinator(
@@ -2280,9 +2649,12 @@ function sourceSyncMatchesCoordinator(
     (run.requestedSnapshotId ?? run.snapshotId) === coordinator.snapshotId &&
     run.workspaceId === source.workspaceId &&
     run.sourceId === source.id &&
+    run.coordinatorPlanId === coordinator.coordinatorPlanId &&
     run.url === source.url &&
     run.ref === coordinator.ref &&
     run.path === coordinator.path &&
+    (run.runnerProfileId === coordinator.runnerProfileId ||
+      (run.runnerProfileId === undefined && (run.status === "succeeded" || run.status === "failed"))) &&
     run.intent === "manual_plan"
   );
 }

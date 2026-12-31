@@ -90,6 +90,13 @@ test("the current authority accepts only the Authorization bearer and never fall
   const token = "opaque.current.header-only";
   const sessionId = "sess_current_cookie";
   seedSession(store, sessionId);
+  store.saveAccount({
+    subject: "tsub_current_header_only",
+    email: "kept@example.test",
+    emailVerified: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_current_header_only",
     tokenPrefix: "display-only",

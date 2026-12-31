@@ -4,6 +4,7 @@
  * default ref holds for an installed app.
  */
 import { describe, expect, test } from "bun:test";
+import { initialRetryScope, readInitialRetryOffer, sameRetryScope } from "../../../../../dashboard/src/lib/initial-retry-offer.ts";
 import {
   defaultRetryPlanApi,
   retryChangeForRun,
@@ -56,6 +57,33 @@ const plan = (origin: Run["origin"]): Run =>
   run({ id: "run_plan_failed", type: "plan", status: "succeeded", ...(origin ? { origin } : {}) });
 
 describe("retryPlanForRun", () => {
+  test("an inline retry is bound to the unapplied app, failed attempt and payer", async () => {
+    const app = capsule({ currentStateGeneration: 0, currentStateVersionId: undefined,
+      compatibilityReportId: "r1", operatorApprovalRequired: true });
+    const prior = run({ type: "apply", planRunId: "plan_before", baseStateGeneration: undefined,
+      sourceSnapshotId: "source1", compatibilityReportId: "r1", errorCode: "runner_mutation_not_dispatched" });
+    const scope = initialRetryScope(prior, app)!;
+    expect(scope).toMatchObject({ runId: prior.id, reviewedPlanId: "plan_before", computeProvider: "operator" });
+    expect(sameRetryScope(scope, initialRetryScope({ ...prior }, { ...app }))).toBe(true);
+    for (const change of [
+      { currentStateGeneration: 1 }, { currentStateVersionId: "saved" }, { workspaceId: "other" },
+      { compatibilityReportId: "r2" }, { customerApprovalRequired: true as const },
+      { operatorApprovalRequired: "unavailable" as const },
+    ]) expect(initialRetryScope(prior, { ...app, ...change })).toBeUndefined();
+    expect(initialRetryScope({ ...prior, planRunId: undefined }, app)).toBeUndefined();
+    expect(initialRetryScope({ ...prior, errorCode: "runner_mutation_indeterminate" }, app)).toBeUndefined();
+    const customer = { ...app, operatorApprovalRequired: false as const, customerApprovalRequired: true as const };
+    expect(sameRetryScope(scope, initialRetryScope(prior, customer))).toBe(false);
+    const p = run({ id: "plan_before", type: "plan", status: "succeeded", baseStateGeneration: 0,
+      sourceSnapshotId: "source1", compatibilityReportId: "r1" });
+    const { calls, api } = recorder({ plan_before: p });
+    const earlier = { ...scope, kind: "existing" as const, existingPlanRunId: "plan_accepted" };
+    await expect(retryPlanForRun(prior, customer, api, undefined, undefined, earlier))
+      .rejects.toMatchObject({ code: "app_execution_review_changed" });
+    expect(await retryPlanForRun(prior, app, api, undefined, undefined, earlier)).toBe("plan_accepted");
+    expect(calls).toEqual(["read plan_before", "read plan_before"]);
+  });
+
   test("keeps a rollback attempt until the active view receives a Plan id", async () => {
     const realFetch = globalThis.fetch;
     const prior = run({ type: "plan", origin: { kind: "rollback", stateVersionId: "sv_1" } });
@@ -276,6 +304,46 @@ describe("retryPlanForRun", () => {
     },
   );
 
+  test("a failed initial Plan waits for exact execution consent and preserves its retry key and body", async () => {
+    const realFetch = globalThis.fetch;
+    const prior = run({ type: "plan", baseStateGeneration: 0, sourceSnapshotId: "snap_initial",
+      compatibilityReportId: "rep_initial" });
+    const target = capsule({ currentStateGeneration: 0, currentStateVersionId: undefined,
+      status: "pending", compatibilityReportId: "rep_initial" });
+    const reviewId = `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`;
+    const requests: { body: unknown; key: string | null; approval: string | null }[] = [];
+    globalThis.fetch = (async (input, init) => {
+      if (String(input) === "/auth/oidc/session") return Response.json({ authenticated: true });
+      expect(String(input)).toBe("/api/v1/capsules/cap_a/retry-initial-plan");
+      const headers = new Headers(init?.headers);
+      requests.push({ body: init?.body, key: headers.get("idempotency-key"),
+        approval: headers.get("x-takosumi-execution-approval") });
+      return requests.length === 1
+        ? Response.json({ error: { code: "app_execution_review_required", details: { executionReview: {
+            reviewId, action: "retry-initial", capsuleId: "cap_a", runnerProfileId: "runner_1",
+            computeProvider: "operator", destinationLabel: "Takoserver",
+          } } } }, { status: 409 })
+        : Response.json({ run: { id: "run_approved" } }, { status: 201 });
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      let confirmations = 0;
+      const result = await retryPlanForRun(prior, target, defaultRetryPlanApi(), () => true, {
+        confirm: async () => { confirmations++; return true; },
+      });
+      expect(result).toBe("run_approved");
+      expect(confirmations).toBe(1);
+      expect(requests).toEqual([
+        { body: '{"compatibilityReportId":"rep_initial"}', key: `install-retry:${prior.id}`, approval: null },
+        { body: '{"compatibilityReportId":"rep_initial"}', key: `install-retry:${prior.id}`,
+          approval: `confirm:${reviewId}` },
+      ]);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
+  });
+
   test.each(["apply", "destroy_apply"] as const)(
     "an indeterminate %s cannot start a replacement Plan",
     async type => {
@@ -303,6 +371,15 @@ describe("retryPlanForRun", () => {
       expect(await retryPlanForRun(run({ type }), capsule(), api)).toBe("run_destroy");
       expect(calls).toEqual(["destroy cap_a"]);
     }
+  });
+
+  test("only a removal refused before dispatch may be planned again after a safety refusal", async () => {
+    const { api, calls } = recorder();
+    const refused = { status: "failed", errorCode: "runtime_safety_mismatch" } as const;
+    expect(await retryPlanForRun(run({ type: "destroy_apply", ...refused }), capsule(), api)).toBe("run_destroy");
+    await expect(retryPlanForRun(run({ type: "apply", ...refused }), capsule(), api))
+      .rejects.toMatchObject({ code: "runtime_safety_mismatch" });
+    expect(calls).toEqual(["destroy cap_a"]);
   });
 
   test("a failed version change plans the same ref again, never the default ref", async () => {
@@ -407,6 +484,328 @@ describe("retryPlanForRun", () => {
   };
   const firstInstallWithPartialState = capsule({
     currentStateGeneration: 1, currentStateVersionId: firstApplyState.id,
+  });
+
+  const partialApp = {
+    ...firstInstallWithPartialState, compatibilityReportId: firstInstallPlan.compatibilityReportId,
+    operatorApprovalRequired: true as const,
+  };
+  const digest = `sha256:${"a".repeat(64)}` as const;
+  const artifact = { digest, immutable: true as const };
+  const partialApply = run({
+    ...failedFirstApply, sourceSnapshotId: firstInstallPlan.sourceSnapshotId,
+    executionEvidence: {
+      format: "takosumi.run-execution-evidence/v1", action: "apply", outcome: "provider_failed_state_persisted",
+      runId: failedFirstApply.id, planRunId: firstInstallPlan.id, plan: { digest, artifactDigest: digest },
+      authority: { runnerProfileId: "runner_a", executorId: "executor_a", controllerArtifact: artifact,
+        executorArtifact: artifact, runnerArtifact: artifact, providerArtifacts: [] },
+      receipt: { operationId: failedFirstApply.id, version: 1, fence: 1 },
+      commit: { stateVersionId: firstApplyState.id }, committedAt: failedFirstApply.createdAt,
+    },
+  });
+
+  test("a partial install quote needs the current receipt and cannot follow a new owner, version or source", async () => {
+    const scope = initialRetryScope(partialApply, partialApp)!;
+    expect(scope.partialStateVersionId).toBe(firstApplyState.id);
+    const noTerms = recorder({ [firstInstallPlan.id]: firstInstallPlan }, firstApplyState);
+    await expect(retryPlanForRun({ ...partialApply, sourceSnapshotId: undefined }, partialApp, noTerms.api))
+      .rejects.toMatchObject({ code: "app_execution_review_changed" });
+    expect(noTerms.calls).toEqual([]);
+    const evidence = partialApply.executionEvidence!;
+    for (const change of [
+      { executionEvidence: undefined }, { errorCode: "runner_mutation_indeterminate" },
+      { errorCode: "runner_mutation_not_dispatched" }, { workspaceId: "another" },
+      { executionEvidence: { ...evidence, receipt: { ...evidence.receipt, operationId: "unrelated" } } },
+      { executionEvidence: { ...evidence, planRunId: "another_plan" } },
+      { executionEvidence: { ...evidence, outcome: "committed" as const } },
+    ]) expect(initialRetryScope({ ...partialApply, ...change }, partialApp)).toBeUndefined();
+    for (const change of [
+      { currentStateGeneration: 2 }, { currentStateVersionId: "other" }, { id: "second_app" },
+      { status: "active" as const }, { compatibilityReportId: "moved" },
+    ]) expect(initialRetryScope(partialApply, { ...partialApp, ...change })).toBeUndefined();
+    expect(sameRetryScope(scope, { ...scope, partialStateVersionId: "sv_2" })).toBe(false);
+    const existing = { ...scope, kind: "existing" as const, existingPlanRunId: "plan_accepted" };
+    for (const changed of [
+      { sourceSnapshotId: "later" }, { baseStateGeneration: 1 }, { compatibilityReportId: "changed" },
+    ]) {
+      const { api, calls } = recorder({ [firstInstallPlan.id]: { ...firstInstallPlan, ...changed } }, firstApplyState);
+      await expect(retryPlanForRun(partialApply, partialApp, api, undefined, undefined, existing))
+        .rejects.toMatchObject({ code: "retry_plan_identity_mismatch" });
+      expect(calls).toEqual(["read plan_first_install"]);
+    }
+    const { api, calls } = recorder({ [firstInstallPlan.id]: firstInstallPlan }, firstApplyState);
+    expect(await retryPlanForRun(partialApply, partialApp, api, undefined, undefined, existing)).toBe("plan_accepted");
+    expect(calls).toEqual(["read plan_first_install", "read state sv_partial"]);
+  });
+
+  test("preview never starts recovery, a click binds one key, and a stale price cannot fall back", async () => {
+    const scope = initialRetryScope(partialApply, partialApp)!;
+    const realFetch = globalThis.fetch;
+    const reviewId = `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`;
+    const calls: string[] = [];
+    let action = "rollback";
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input);
+      if (path === "/auth/oidc/session") return Response.json({ authenticated: true });
+      const headers = new Headers(init?.headers);
+      calls.push(path);
+      expect(init?.method).toBe("POST");
+      expect(init?.body).toBeUndefined();
+      expect(headers.get("idempotency-key")).toBe("install-retry:run_failed");
+      if (path.endsWith("-review")) {
+        expect(headers.has("x-takosumi-execution-approval")).toBe(false);
+        return Response.json({ executionReview: {
+          reviewId, action, capsuleId: partialApp.id, runnerProfileId: "runner_a",
+          computeProvider: "operator", destinationLabel: "Takoserver",
+        } });
+      }
+      expect(headers.get("x-takosumi-execution-approval")).toBe(`confirm:${reviewId}`);
+      return Response.json({ run: { id: "plan_remaining" } }, { status: 201 });
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      const { api } = recorder({ [firstInstallPlan.id]: firstInstallPlan }, firstApplyState);
+      const actions = { ...api, planRollback: defaultRetryPlanApi().planRollback };
+      const path = "/api/v1/state-versions/sv_partial/rollback-plan-if-current";
+      const signal = new AbortController().signal;
+      const offer = await readInitialRetryOffer(scope, signal);
+      if (offer.kind !== "quote") throw new Error("Expected a fresh quote");
+      expect(calls).toEqual([path + "-review"]);
+      const noDialog = { confirm: async (): Promise<boolean> => { throw new Error("extra dialog"); } };
+      for (const changed of [
+        { ...offer, validUntil: 0 },
+        { ...offer, partialStateVersionId: "sv_wrong" },
+        { ...offer, review: { ...offer.review, action: "retry-initial" as const } },
+        { ...offer, computeProvider: "customer" as const },
+      ]) {
+        await expect(retryPlanForRun(partialApply, partialApp, actions, undefined, noDialog, changed))
+          .rejects.toMatchObject({ code: "app_execution_review_changed" });
+      }
+      expect(calls).toEqual([path + "-review"]);
+      expect(await retryPlanForRun(partialApply, partialApp, actions, undefined, noDialog, offer)).toBe("plan_remaining");
+      expect(calls).toEqual([path + "-review", path]);
+      action = "retry-initial";
+      await expect(readInitialRetryOffer(scope, signal)).rejects.toMatchObject({ code: "app_execution_review_changed" });
+      expect(calls).toEqual([path + "-review", path, path + "-review"]);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
+  });
+
+  test("a cancelled partial retry follows exact Runs and confirms with only the successor key", async () => {
+    const scope = initialRetryScope(partialApply, partialApp)!;
+    const realFetch = globalThis.fetch;
+    const first = `plan_${"a".repeat(64)}`;
+    const second = `plan_${"b".repeat(64)}`;
+    const baseKey = `install-retry:${partialApply.id}`;
+    const afterFirst = `${baseKey}:after:${first}`;
+    const afterSecond = `${baseKey}:after:${second}`;
+    const reviewId = `aer_1766800000000_${"c".repeat(32)}_${"d".repeat(64)}`;
+    const reads: string[] = [];
+    const cancelled = (id: string): Run => run({ id, type: "plan", status: "cancelled",
+      workspaceId: scope.workspaceId, capsuleId: scope.capsuleId,
+      origin: { kind: "rollback", stateVersionId: scope.partialStateVersionId! },
+      baseStateGeneration: 1, sourceSnapshotId: scope.sourceSnapshotId,
+      compatibilityReportId: scope.compatibilityReportId, createdBy: "current_owner",
+      finishedAt: "2026-12-28T09:00:00.000Z" });
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input);
+      if (path === "/auth/oidc/session") return Response.json({ authenticated: true });
+      if (path.startsWith("/api/v1/runs/")) {
+        reads.push(`GET ${path}`);
+        const id = path.split("/").at(-1);
+        return Response.json({ run: cancelled(id ?? "") });
+      }
+      const key = new Headers(init?.headers).get("idempotency-key");
+      reads.push(`${init?.method} ${key}`);
+      if (path.endsWith("-review")) {
+        if (key === baseKey) return Response.json({ existingPlanRunId: first });
+        if (key === afterFirst) return Response.json({ existingPlanRunId: second });
+        if (key === afterSecond) return Response.json({ executionReview: {
+          reviewId, action: "rollback", capsuleId: scope.capsuleId,
+          runnerProfileId: "runner_a", computeProvider: "operator", destinationLabel: "Takoserver",
+        } });
+      }
+      expect(key).toBe(afterSecond);
+      expect(new Headers(init?.headers).get("x-takosumi-execution-approval")).toBe(`confirm:${reviewId}`);
+      return Response.json({ run: { id: "plan_recomputed" } }, { status: 201 });
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      const offer = await readInitialRetryOffer(scope, new AbortController().signal);
+      expect(offer.kind).toBe("quote");
+      expect(offer.idempotencyKey).toBe(afterSecond);
+      expect(reads).toEqual([
+        `POST ${baseKey}`, `GET /api/v1/runs/${first}`,
+        `POST ${afterFirst}`, `GET /api/v1/runs/${second}`, `POST ${afterSecond}`,
+      ]);
+      const { api } = recorder({ [firstInstallPlan.id]: firstInstallPlan }, firstApplyState);
+      const actions = { ...api, planRollback: defaultRetryPlanApi().planRollback };
+      const noDialog = { confirm: async (): Promise<boolean> => { throw new Error("extra dialog"); } };
+      expect(await retryPlanForRun(partialApply, partialApp, actions, undefined, noDialog, offer))
+        .toBe("plan_recomputed");
+      expect(reads.at(-1)).toBe(`POST ${afterSecond}`);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
+  });
+
+  test("a cancelled Plan in the current app view starts its fresh review at the successor key", async () => {
+    const cancelledId = `plan_${"e".repeat(64)}`;
+    const hintedScope = initialRetryScope(partialApply, partialApp, {
+      id: cancelledId, type: "plan", status: "cancelled",
+    })!;
+    const scope = initialRetryScope(partialApply, partialApp)!;
+    expect(hintedScope.afterPlanRunId).toBe(cancelledId);
+    expect(sameRetryScope(scope, hintedScope)).toBe(false);
+
+    const realFetch = globalThis.fetch;
+    const calls: Array<{ path: string; key: string | null }> = [];
+    const reviewId = `aer_1766800000000_${"e".repeat(32)}_${"f".repeat(64)}`;
+    let rejectHint = false;
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input);
+      if (path === "/auth/oidc/session") return Response.json({ authenticated: true });
+      const headers = new Headers(init?.headers);
+      calls.push({ path, key: headers.get("idempotency-key") });
+      expect(init?.method).toBe("POST");
+      expect(init?.body).toBeUndefined();
+      expect(headers.has("x-takosumi-execution-approval")).toBe(false);
+      if (rejectHint) return Response.json({ error: { code: "failed_precondition", message: "Changed state" } }, { status: 409 });
+      return Response.json({ executionReview: {
+        reviewId, action: "rollback", capsuleId: hintedScope.capsuleId,
+        runnerProfileId: "runner_a", computeProvider: "operator", destinationLabel: "Takoserver",
+      } });
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      const offer = await readInitialRetryOffer(hintedScope, new AbortController().signal);
+      expect(offer.kind).toBe("quote");
+      expect(offer.idempotencyKey).toBe(`install-retry:${partialApply.id}:after:${cancelledId}`);
+      expect(calls).toEqual([{
+        path: "/api/v1/state-versions/sv_partial/rollback-plan-if-current-review",
+        key: `install-retry:${partialApply.id}:after:${cancelledId}`,
+      }]);
+      expect(offer).not.toHaveProperty("afterPlanRunId");
+      const { api } = recorder({ [firstInstallPlan.id]: firstInstallPlan }, firstApplyState);
+      let submittedKey: string | undefined;
+      let submittedApproval: string | undefined;
+      const retryApi = {
+        ...api,
+        planRollback: async (_stateId: string, _isCurrent?: () => boolean, _current?: string,
+          _requireCurrent?: true, approval?: string, key?: string) => {
+          submittedKey = key;
+          submittedApproval = approval;
+          return { run: { id: "plan_resumed" } };
+        },
+      };
+      expect(await retryPlanForRun(partialApply, partialApp, retryApi, undefined, undefined, offer))
+        .toBe("plan_resumed");
+      expect(submittedKey).toBe(`install-retry:${partialApply.id}:after:${cancelledId}`);
+      expect(submittedApproval).toBe(`confirm:${reviewId}`);
+      rejectHint = true;
+      await expect(readInitialRetryOffer(hintedScope, new AbortController().signal)).rejects.toThrow();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.key).toBe(`install-retry:${partialApply.id}:after:${cancelledId}`);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
+  });
+
+  test("a failed read-only rollback follows only runner_rejected to a new review key", async () => {
+    const failedId = `plan_${"d".repeat(64)}`;
+    const base = initialRetryScope(partialApply, partialApp)!;
+    const failed = run({ id: failedId, type: "plan", status: "failed",
+      errorCode: "runner_rejected", finishedAt: "2026-12-28T09:01:00.000Z",
+      workspaceId: base.workspaceId, capsuleId: base.capsuleId,
+      origin: { kind: "rollback", stateVersionId: base.partialStateVersionId! },
+      baseStateGeneration: 1, sourceSnapshotId: base.sourceSnapshotId,
+      compatibilityReportId: base.compatibilityReportId });
+    const hinted = initialRetryScope(partialApply, partialApp, failed)!;
+    expect(hinted.afterPlanRunId).toBe(failedId);
+    for (const change of [
+      { status: "running" as const }, { status: "succeeded" as const },
+      { errorCode: "plan_failed" }, { finishedAt: undefined },
+    ]) expect(initialRetryScope(partialApply, partialApp, { ...failed, ...change })?.afterPlanRunId)
+      .toBeUndefined();
+    const realFetch = globalThis.fetch;
+    const keys: string[] = [];
+    const baseKey = `install-retry:${partialApply.id}`;
+    const successor = `${baseKey}:after:${failedId}`;
+    const reviewId = `aer_1766800000000_${"b".repeat(32)}_${"c".repeat(64)}`;
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input);
+      if (path === "/auth/oidc/session") return Response.json({ authenticated: true });
+      if (path === `/api/v1/runs/${failedId}`) return Response.json({ run: failed });
+      const key = new Headers(init?.headers).get("idempotency-key") ?? "";
+      keys.push(key);
+      if (key === baseKey) return Response.json({ existingPlanRunId: failedId });
+      if (key === successor) return Response.json({ executionReview: {
+        reviewId, action: "rollback", capsuleId: base.capsuleId,
+        runnerProfileId: "runner_a", computeProvider: "operator", destinationLabel: "Takoserver",
+      } });
+      throw new Error("unexpected retry key");
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      const offer = await readInitialRetryOffer(base, new AbortController().signal);
+      expect(offer).toMatchObject({ kind: "quote", idempotencyKey: successor });
+      expect(keys).toEqual([baseKey, successor]);
+      keys.length = 0;
+      const direct = await readInitialRetryOffer(hinted, new AbortController().signal);
+      expect(direct).toMatchObject({ kind: "quote", idempotencyKey: successor });
+      expect(keys).toEqual([successor]);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
+  });
+
+  test("a cancelled retry never follows a foreign or unfinished Run", async () => {
+    const scope = initialRetryScope(partialApply, partialApp)!;
+    const realFetch = globalThis.fetch;
+    const id = `plan_${"a".repeat(64)}`;
+    const base = `install-retry:${scope.runId}`;
+    const valid = run({ id, type: "plan", status: "cancelled",
+      workspaceId: scope.workspaceId, capsuleId: scope.capsuleId,
+      origin: { kind: "rollback", stateVersionId: scope.partialStateVersionId! },
+      baseStateGeneration: 1, sourceSnapshotId: scope.sourceSnapshotId,
+      compatibilityReportId: scope.compatibilityReportId, createdBy: "current_owner",
+      finishedAt: "2026-12-28T09:00:00.000Z" });
+    let candidate = valid;
+    let reviewCalls = 0;
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input);
+      if (path === "/auth/oidc/session") return Response.json({ authenticated: true });
+      if (path === `/api/v1/runs/${id}`) return Response.json({ run: candidate });
+      reviewCalls++;
+      expect(new Headers(init?.headers).get("idempotency-key")).toBe(base);
+      return Response.json({ existingPlanRunId: id });
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      for (const changed of [
+        { capsuleId: "cap_other" }, { workspaceId: "ws_other" },
+        { origin: { kind: "rollback" as const, stateVersionId: "state_other" } },
+        { sourceSnapshotId: "source_other" }, { compatibilityReportId: "report_other" },
+        { finishedAt: undefined },
+      ]) {
+        candidate = { ...valid, ...changed };
+        await expect(readInitialRetryOffer(scope, new AbortController().signal))
+          .rejects.toMatchObject({ code: "app_execution_review_changed" });
+      }
+      candidate = { ...valid, status: "waiting_approval" };
+      const existing = await readInitialRetryOffer(scope, new AbortController().signal);
+      expect(existing).toMatchObject({ kind: "existing", existingPlanRunId: id,
+        idempotencyKey: base });
+      expect(reviewCalls).toBe(7);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
   });
 
   test("preserves recovery from the exact partial state retained by the failed Apply", async () => {

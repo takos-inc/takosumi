@@ -102,6 +102,9 @@ test("native service binding and DO transport preserves RP cookies and denies fo
     expect((await save(account, 1, "withdrawn")).status).toBe(400);
     expect(await read(account)).toEqual({ revision: 1, runnerProfileId: "home" });
     const suspend = { cookie, "x-fixture-suspend-during-catalog": "1" };
+    const pendingSettings = await fetch(workspacePlans + "/runner-preference", { headers: suspend });
+    expect(pendingSettings.status).toBe(403);
+    await store.putWorkspaceMember(member);
     const pendingRead = await fetch(workspacePlans + "?open=1&runnerProfiles=1", { headers: suspend });
     await store.putWorkspaceMember(member);
     const pendingWrite = await fetch(workspacePlans + "/runner-preference", {
@@ -114,6 +117,7 @@ test("native service binding and DO transport preserves RP cookies and denies fo
     await store.putWorkspaceMember({ ...member, status: "suspended" });
     expect((await save(workspacePlans, 1, null)).status).toBe(403);
     expect((await fetch(workspacePlans + "?open=1&runnerProfiles=1")).status).toBe(403);
+    expect((await fetch(workspacePlans + "/runner-preference")).status).toBe(403);
     expect((await fetch("/api/v1/workspaces/ws_native")).status).toBe(403);
     const sessions = await runtime.getDurableObjectNamespace("SESSIONS", "rp");
     const session = sessions.get(sessions.idFromName("current"));

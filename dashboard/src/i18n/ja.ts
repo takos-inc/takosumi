@@ -3,6 +3,7 @@ import { jaAppManage } from "./app-manage/ja.ts";
 import { jaAppOverview } from "./app-overview/ja.ts";
 import { jaAppPhone } from "./app-phone/ja.ts";
 import { jaCommercialBilling } from "./commercial-billing/ja.ts";
+import { jaConnectionUsage } from "./connection-usage/ja.ts";
 import { jaConnections } from "./connections/ja.ts";
 import { jaErrorCopy } from "./error-copy/ja.ts";
 import { jaHome } from "./home/ja.ts";
@@ -37,6 +38,7 @@ export const ja = {
   ...jaAccount,
   ...jaUsage,
   ...jaCommercialBilling,
+  ...jaConnectionUsage,
   ...jaNotifications,
   ...jaConnections,
   ...jaRunErrors,

@@ -3,11 +3,14 @@ import { expect, test } from "bun:test";
 import { D1GitInstallPlanStore } from "../../../../core/domains/install-plans/d1_store.ts";
 import { SqlGitInstallPlanStore } from "../../../../core/domains/install-plans/sql_store.ts";
 import {
+  assertImmutableScope,
+  assertTransitionGitInstallPlanInput,
   InMemoryGitInstallPlanStore,
   publicGitInstallPlan,
   type GitInstallPlanStore,
   type StoredGitInstallPlan,
 } from "../../../../core/domains/install-plans/store.ts";
+
 import type {
   SqlClient,
   SqlTransaction,
@@ -26,6 +29,80 @@ import {
 import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control/store_sql.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
+
+test("paid pre-install review evidence is private and immutable across coordinator transitions", () => {
+  const accepted: StoredGitInstallPlan = {
+    ...plan("ip_paid_review", "digest_paid_review"),
+    mode: "attempt",
+    backgroundPreparationCutoff: true,
+    options: { runnerProfileId: "opentofu-default" },
+    operatorExecutionReview: {
+      scope: "account", runnerProfileId: "opentofu-default",
+      runnerPreferenceRevision: 3, priceReviewId: "review-current-01",
+      installBudget: { totalMaximumMicros: 200_000, planApplyPriceReviewId: "review-plan-01",
+        capsuleId: "cap_paid_review", planRunId: "plan_paid_review",
+        createWhenReady: { scope: { runnerProfileId: "opentofu-default",
+          sourceCommit: "a".repeat(40), connectionId: "conn_cloudflare01",
+          allowedResources: [{ providerSource: "registry.opentofu.org/takos-inc/edge", type: "edge_worker" }],
+          maxAdditions: 1 },
+          installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." },
+          completeInBackground: true } },
+    },
+  };
+  expect(publicGitInstallPlan(accepted)).not.toHaveProperty("operatorExecutionReview");
+  expect(publicGitInstallPlan(accepted)).not.toHaveProperty("backgroundPreparationCutoff");
+  expect(() => assertImmutableScope(accepted, { ...accepted, backgroundPreparationCutoff: undefined }))
+    .toThrow("immutable request scope changed");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorExecutionReview: { ...accepted.operatorExecutionReview!,
+      installBudget: { ...accepted.operatorExecutionReview!.installBudget!,
+        planApplyPriceReviewId: "review-plan-other" } },
+  })).toThrow("immutable request scope changed");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorExecutionReview: { ...accepted.operatorExecutionReview!, priceReviewId: "review-other" },
+  })).toThrow("immutable request scope changed");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorExecutionReview: undefined,
+  })).toThrow("immutable request scope changed");
+});
+
+test("a reviewed operator revision is private and immutable", () => {
+  const approval = { runnerProfileId: "opentofu-default", priceReviewId: "revision-quote-1",
+    capsuleId: "cap_revision" };
+  const accepted: StoredGitInstallPlan = { ...plan("grp_0123456789abcdef", "revision-digest"),
+    operation: "revision", capsuleId: approval.capsuleId, operatorRevisionApproval: approval };
+  expect(publicGitInstallPlan(accepted)).not.toHaveProperty("operatorRevisionApproval");
+  expect(() => assertImmutableScope(accepted, { ...accepted, operatorRevisionApproval: undefined }))
+    .toThrow("immutable request scope changed");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorRevisionApproval: { ...approval, priceReviewId: "revision-quote-2" },
+  })).toThrow("immutable request scope changed");
+});
+
+test("a distinct paid Plan approval can be set only by the confirming attempt transition", () => {
+  const current: StoredGitInstallPlan = {
+    ...plan("gip_0123456789abcdef", "digest_second_review"),
+    mode: "attempt", phase: "awaiting_input", awaitingInput: "inputs", generation: 4,
+    options: { runnerProfileId: "opentofu-default" },
+    operatorExecutionReview: { scope: "workspace", runnerProfileId: "opentofu-default",
+      runnerPreferenceRevision: 2, priceReviewId: "review-source-01" },
+  };
+  const approval = { scope: "workspace" as const, runnerProfileId: "opentofu-default",
+    runnerPreferenceRevision: 2, priceReviewId: "review-plan-01",
+    capsuleId: "cap_0123456789abcdef", planRunId: "plan_0123456789abcdef", confirmedGeneration: 4 };
+  const next: StoredGitInstallPlan = { ...current, generation: 5, phase: "creating_capsule",
+    awaitingInput: undefined, creationAttempted: true, operatorPlanApplyApproval: approval };
+  const input = { id: current.id, expectedGeneration: 4, expectedPhase: "awaiting_input" as const,
+    plan: next, at: "2026-08-21T00:00:01.000Z" };
+  expect(() => assertTransitionGitInstallPlanInput(current, input)).not.toThrow();
+  expect(publicGitInstallPlan(next)).not.toHaveProperty("operatorPlanApplyApproval");
+  expect(() => assertImmutableScope(next, { ...next,
+    operatorPlanApplyApproval: { ...approval, priceReviewId: "review-changed" },
+  })).toThrow("immutable request scope changed");
+  expect(() => assertTransitionGitInstallPlanInput(current, { ...input,
+    plan: { ...next, operatorPlanApplyApproval: { ...approval, priceReviewId: "review-source-01" } },
+  })).toThrow("immutable request scope changed");
+});
 
 test("Git install-plan store has idempotency and CAS parity", async () => {
   const postgres = await PGliteSqlClient.create();
@@ -55,6 +132,28 @@ test("Git install-plan store has idempotency and CAS parity", async () => {
       new D1GitInstallPlanStore(d1),
     ].entries()) {
       await expectStoreParity(store);
+      const budgetPlan: StoredGitInstallPlan = {
+        ...plan(`budget_${index}`, `budget_digest_${index}`),
+        idempotencyKeyHash: `budget_key_${index}`, mode: "attempt",
+        backgroundPreparationCutoff: true,
+        options: { runnerProfileId: "opentofu-default" },
+        operatorExecutionReview: { scope: "account", runnerProfileId: "opentofu-default",
+          runnerPreferenceRevision: 1, priceReviewId: "review-source-01",
+          installBudget: { totalMaximumMicros: 200_000, planApplyPriceReviewId: "review-plan-01",
+            capsuleId: `cap_budget_${index}`, planRunId: `plan_budget_${index}`,
+            createWhenReady: { scope: { runnerProfileId: "opentofu-default",
+              sourceCommit: "a".repeat(40), connectionId: "conn_cloudflare01",
+              allowedResources: [{ providerSource: "registry.opentofu.org/takos-inc/edge", type: "edge_worker" }],
+              maxAdditions: 1 },
+              installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." },
+              completeInBackground: true } } },
+      };
+      expect((await store.create(budgetPlan)).status).toBe("created");
+      expect((await store.get(budgetPlan.id))?.operatorExecutionReview?.installBudget)
+        .toEqual(budgetPlan.operatorExecutionReview?.installBudget);
+      expect((await store.get(budgetPlan.id))?.backgroundPreparationCutoff).toBe(true);
+      expect(publicGitInstallPlan((await store.get(budgetPlan.id))!)).not.toHaveProperty("operatorExecutionReview");
+      expect(publicGitInstallPlan((await store.get(budgetPlan.id))!)).not.toHaveProperty("backgroundPreparationCutoff");
       const active = {
         ...plan(`source_reference_${index}`, `source_reference_digest_${index}`),
         idempotencyKeyHash: `source_reference_key_${index}`,
@@ -533,11 +632,12 @@ test("open listing without a Workspace returns only the actor's attempts in ever
   ];
   try {
     for (const { label, control, store } of adapters) {
-      const rows: { readonly id: string; readonly workspaceId: string; readonly actor: string; readonly phase: StoredGitInstallPlan["phase"] }[] = [
+      const rows: { readonly id: string; readonly workspaceId: string; readonly actor: string; readonly phase: StoredGitInstallPlan["phase"]; readonly capsuleId?: string }[] = [
         { id: `acct_open_a_${label}`, workspaceId: `acct_ns_a_${label}`, actor: "user_one", phase: "syncing_source" },
         { id: `acct_open_b_${label}`, workspaceId: `acct_ns_b_${label}`, actor: "user_one", phase: "compiling_install" },
         { id: `acct_failed_${label}`, workspaceId: `acct_ns_b_${label}`, actor: "user_one", phase: "failed" },
         { id: `acct_other_${label}`, workspaceId: `acct_ns_a_${label}`, actor: "user_two", phase: "syncing_source" },
+        { id: `acct_failed_assigned_${label}`, workspaceId: `acct_ns_b_${label}`, actor: "user_one", phase: "failed", capsuleId: "cap_not_created" },
       ];
       for (const workspaceId of new Set(rows.map((row) => row.workspaceId))) {
         await control.putWorkspace(workspace(workspaceId));
@@ -558,6 +658,7 @@ test("open listing without a Workspace returns only the actor's attempts in ever
           createdBy: item.actor,
           operation: "install",
           phase: item.phase,
+          ...(item.capsuleId ? { capsuleId: item.capsuleId } : {}),
           createdAt: at,
           updatedAt: at,
         }, authority)).status, `${label} ${item.id}`).toBe("created");
@@ -570,6 +671,13 @@ test("open listing without a Workspace returns only the actor's attempts in ever
         (await store.listOpenAttempts({ actorSubject: "user_one", limit: 1 })).map((item) => item.id),
         label,
       ).toEqual([`acct_open_b_${label}`]);
+      const recoverable = await store.listOpenAttempts({ actorSubject: "user_one", limit: 20, includeFailed: true });
+      expect(recoverable.map((item) => item.id), label).toEqual([
+        `acct_failed_assigned_${label}`, `acct_failed_${label}`, `acct_open_b_${label}`, `acct_open_a_${label}`,
+      ]);
+      expect((await store.listOpenAttempts({ actorSubject: "user_one", limit: 20,
+        includeFailed: true, after: { updatedAt: recoverable[0]!.updatedAt, id: recoverable[0]!.id },
+      })).map((item) => item.id), label).toEqual([`acct_failed_${label}`, `acct_open_b_${label}`, `acct_open_a_${label}`]);
       expect(
         (await store.listOpenAttempts({ actorSubject: "user_three", limit: 20 })),
         label,
@@ -2254,6 +2362,28 @@ test("D1 revision Plan lookup does not treat an absent SELECT result array as no
   };
   const store = new D1GitInstallPlanStore({ prepare: () => statement });
   await expect(store.revisionForPlanRun("cap_fixture", "ws_fixture", "plan_fixture")).rejects.toThrow("did not return rows");
+});
+
+test("a warm D1 store remembers a present preference table, never an actor's selection", async () => {
+  const db = new SqliteFakeD1();
+  const store = new D1GitInstallPlanStore(db);
+  const prepare = db.prepare.bind(db);
+  let checks = 0;
+  db.prepare = (sql) => {
+    if (sql.includes("sqlite_master") && sql.includes("install_runner_preferences")) checks++;
+    return prepare(sql);
+  };
+  expect(await store.supportsRunnerPreferences()).toBe(false);
+  await db.exec("CREATE TABLE install_runner_preferences (actor_subject TEXT, scope_key TEXT, revision INTEGER, runner_profile_id TEXT, PRIMARY KEY(actor_subject, scope_key))");
+  expect(await store.supportsRunnerPreferences()).toBe(true);
+  expect(await store.readRunnerPreference("actor")).toEqual({ revision: 0, runnerProfileId: null });
+  await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner_one" });
+  expect(await store.supportsRunnerPreferences()).toBe(true);
+  expect(await store.readRunnerPreference("actor")).toEqual({ revision: 1, runnerProfileId: "runner_one" });
+  expect(checks).toBe(2);
+  await db.exec("DROP TABLE install_runner_preferences");
+  await expect(store.readRunnerPreference("actor")).rejects.toThrow();
+  expect(await new D1GitInstallPlanStore(db).supportsRunnerPreferences()).toBe(false);
 });
 
 test("Runner preference persistence has scoped revision CAS parity", async () => {

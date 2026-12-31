@@ -1,6 +1,5 @@
 import type { Capsule, CapsuleAppView } from "./control-api.ts";
-import { isAppRemovalRun } from "./app-access.ts";
-import { runMutationOutcomeUnknown } from "./run-errors.ts";
+import { appRemovalStateIssue, isAppRemovalRun } from "./app-access.ts";
 import { formatDateTime, t, type Locale, type MessageKey } from "../i18n/index.ts";
 export { isUninstallReplacementReady } from "./uninstall-replacement-ready.ts";
 
@@ -121,7 +120,7 @@ export function appUninstallRecoveryMode(
   // A failed teardown may have used replacement keys. The reported issues
   // describe the applied bindings, so use the full binding set when retrying.
   const run = app.latestRun;
-  if (runMutationOutcomeUnknown(run)) return;
+  if (appRemovalStateIssue(app)) return;
   if (app.applied && app.state === "needs_attention" && run?.status === "failed" &&
     isAppRemovalRun(run.type) &&
     run.errorCode !== "policy_denied" && !app.problems.some((problem) =>

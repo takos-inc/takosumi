@@ -61,8 +61,42 @@ async function fixture(provider: "gcp" | "cloudflare" = "gcp", beforeExchange?: 
     `/api/v1/connections/oauth/${helperId}/callback?code=synthetic-code&state=${encodeURIComponent(state)}`,
     cookie ? { headers: { cookie } } : undefined,
   );
-  return { start, callback, dispatch, exchanges, creates, subject, store, operations };
+  return { start, callback, dispatch, exchanges, creates, subject, sessionId, store, operations };
 }
+
+test("OAuth start rejects caller-supplied federated lease metadata", async () => {
+  const f = await fixture();
+  const response = await f.dispatch("/api/v1/connections/oauth/gcp/start", {
+    method: "POST", headers: { cookie: `takosumi_session=${f.sessionId}`,
+      origin: "https://app.example.test", "content-type": "application/json" },
+    body: JSON.stringify({ scopeHints: { providerSettings: {
+      autoConnectOrigin: "federated-preset-v1", federatedGrantId: "forged",
+    } } }),
+  });
+  expect(response.status).toBe(400);
+  expect(f.creates).toHaveLength(0);
+});
+
+test("an older OAuth continuation carrying reserved settings cannot create a Connection", async () => {
+  const f = await fixture();
+  const helper = f.operations.connectionOAuth?.gcp;
+  expect(helper).toBeDefined();
+  Object.assign(f.operations, { connectionOAuth: { gcp: {
+    ...helper, browserBindingRequired: false,
+    complete: async () => ({ subject: f.subject, request: {
+      provider: "registry.opentofu.org/hashicorp/google", scope: "personal",
+      ownerAccountId: f.subject,
+      credentialRecipe: { id: "fixture-recipe", authMode: "oauth", secretPartition: "fixture" },
+      values: { ACCESS_TOKEN: "synthetic" },
+      scopeHints: { providerSettings: { endpoint: "https://host.example.test",
+        federatedGrantVersion: 1 } },
+    } }),
+  } } });
+  const response = await f.dispatch("/api/v1/connections/oauth/gcp/callback?code=synthetic&state=legacy");
+  expect(response.status).toBe(303);
+  expect(response.headers.get("location")).toContain("oauth_failed");
+  expect(f.creates).toHaveLength(0);
+});
 
 test("GCP Connection OAuth start binds the browser and supplies S256 PKCE", async () => {
   const f = await fixture();

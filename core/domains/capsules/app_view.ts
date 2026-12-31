@@ -27,12 +27,14 @@ import type {
   CapsuleUninstall,
 } from "takosumi-contract/capsules";
 import { CAPSULE_APP_PROBLEM_CODES } from "takosumi-contract/capsules";
+import { runFailureMayAffectRuntime, runRequiresStateCheck } from "takosumi-contract/runs";
 import type {
   RunChangeSummary,
   RunPlanOrigin,
   RunPolicyStatus,
   RunType,
 } from "takosumi-contract/runs";
+import type { PlanRun } from "@takosumi/internal/deploy-control-api";
 
 /** A never-applied app with no progress this long needs the person. */
 export const CAPSULE_APP_INSTALL_STALL_AFTER_MS = 30 * 60 * 1000;
@@ -46,21 +48,43 @@ export const CAPSULE_APP_LIFECYCLE_RUN_TYPES: readonly RunType[] = [
   "restore",
 ];
 
-/**
- * Honesty red lines: error codes that MUST NEVER be demoted to a warning or
- * dismissed, even if attached to a plan-like Run.
- */
-const NON_DISMISSIBLE_ERROR_CODES = new Set<string>([
-  "runner_mutation_indeterminate",
-  "apply_output_projection_failed",
-  "capsule_lifecycle_action_failed",
-]);
-
 export interface CapsuleAppLatestRun extends CapsuleAppRunSummary {
   readonly origin?: RunPlanOrigin;
   readonly planRunId?: string;
+  readonly baseStateGeneration?: number;
   readonly policyStatus?: RunPolicyStatus;
   readonly summary?: RunChangeSummary;
+}
+
+/** Public hint only. The server verifies the private terminal Run and Apply lineage. */
+export function endedCurrentStateRetryPlanHint(
+  capsule: Pick<Capsule, "status" | "currentStateVersionId" | "currentStateGeneration">,
+  run: CapsuleAppLatestRun | undefined,
+): boolean {
+  return capsule.status === "error" && capsule.currentStateGeneration === 1 &&
+    !!capsule.currentStateVersionId && run?.type === "plan" && !!run.finishedAt &&
+    run.origin?.kind === "rollback" && run.origin.stateVersionId === capsule.currentStateVersionId &&
+    run.baseStateGeneration === 1 &&
+    (run.status === "cancelled" ||
+      (run.status === "failed" && run.errorCode === "runner_rejected"));
+}
+
+/** Only a failed read-only Plan with a terminal runner refusal can start a new review. */
+export function isDefinitiveReadOnlyRunnerRejectedPlan(plan: PlanRun): boolean {
+  const last = Array.isArray(plan.auditEvents) ? plan.auditEvents.at(-1) : undefined;
+  const diagnostic = plan.diagnostics?.[0];
+  const message = "runner failure (runner_rejected)";
+  return plan.status === "failed" && plan.operation === "update" &&
+    plan.origin?.kind === "rollback" && plan.driftCheck !== true &&
+    plan.refreshOnly !== true && plan.autoApplyRequested !== true &&
+    plan.appliedApplyRunId === undefined && plan.pendingAutoApplyRunId === undefined &&
+    plan.planDigest === undefined && plan.planArtifact === undefined &&
+    (plan.planResourceChanges === undefined || plan.planResourceChanges.length === 0) &&
+    typeof plan.finishedAt === "number" && Number.isSafeInteger(plan.finishedAt) &&
+    plan.diagnostics?.length === 1 && diagnostic?.code === "runner_rejected" &&
+    diagnostic.severity === "error" && diagnostic.message === message &&
+    last?.type === "plan.failed" && last.id === `${plan.id}:plan.failed:${plan.finishedAt}` &&
+    last.at === plan.finishedAt && last.data?.message === message;
 }
 
 export interface CapsuleAppConnectionIssue {
@@ -93,9 +117,15 @@ type CapsuleFacts = Pick<
 >;
 
 export interface CapsuleAppFacts {
+  /** A mutation prevents discard even if a later Plan is now the newest Run. */
+  readonly unappliedRuntime?: import("./mod.ts").CapsuleUninstallAdmission["unappliedRuntime"];
   readonly capsule: CapsuleFacts;
   /** The newest lifecycle Run ({@link CAPSULE_APP_LIFECYCLE_RUN_TYPES}). */
   readonly latestRun?: CapsuleAppLatestRun;
+  /** Proven failed first Apply that created the current partial State, retained after a settled retry Plan. */
+  readonly currentStateFailedApply?: CapsuleAppLatestRun;
+  /** A fresh rollback Plan for this exact current State, verified by the reader. */
+  readonly currentStateReviewRunId?: string;
   /**
    * An install or revision coordinator bound to this Capsule is still
    * preparing its Plan (no Plan Run yet; an install attempt only for a
@@ -104,6 +134,8 @@ export interface CapsuleAppFacts {
    */
   readonly revisionPreparing: boolean;
   readonly connectionIssues: readonly CapsuleAppConnectionIssue[];
+  /** A trusted read proved a managed OIDC client remains on another issuer. */
+  readonly oidcIssuerMismatch?: boolean;
   /** Current outgoing requirements; absent when the supporting read failed. */
   readonly interfaceLinks?: readonly CapsuleAppLink[];
   /**
@@ -139,7 +171,7 @@ const PROBLEM_ACTION: Readonly<
   Record<
     Exclude<
       CapsuleAppProblemCode,
-      "uninstall_scheduled" | "uninstall_blocked" | "drift_detected"
+      "uninstall_scheduled" | "uninstall_blocked" | "drift_detected" | "oidc_issuer_mismatch"
     >,
     CapsuleAppAction
   >
@@ -252,7 +284,7 @@ export function isDismissibleReadOnlyPlanFailure(
   }
   if (liveCapsuleUninstall(capsule, run)) return false;
   if (!isPlanType(run.type)) return false;
-  if (run.errorCode && NON_DISMISSIBLE_ERROR_CODES.has(run.errorCode)) {
+  if (runFailureMayAffectRuntime(run)) {
     return false;
   }
   return true;
@@ -342,7 +374,8 @@ function actionFor(
   const first = problems.find((problem) => problem.severity === "error");
   if (!first || first.code === "uninstall_scheduled" ||
     first.code === "drift_detected" ||
-    first.errorCode === "runner_mutation_indeterminate") return "none";
+    first.code === "oidc_issuer_mismatch" ||
+    runRequiresStateCheck(first)) return "none";
   if (first.code === "uninstall_blocked") {
     return uninstallCancellable ? "cancel_uninstall" : "uninstall_now";
   }
@@ -355,6 +388,13 @@ function status(
   problems: readonly CapsuleAppProblem[] = [],
 ): CapsuleAppStatus {
   return { state, primaryAction, problems: ordered(problems) };
+}
+
+function oidcIssuerMismatchProblem(facts: CapsuleAppFacts): CapsuleAppProblem | undefined {
+  return facts.oidcIssuerMismatch === true && capsuleIsApplied(facts.capsule) &&
+    (facts.capsule.status === "active" || facts.capsule.status === "stale")
+    ? { code: "oidc_issuer_mismatch", severity: "error" }
+    : undefined;
 }
 
 /** A Capsule inside the two-stage uninstall (`status: uninstalled`). */
@@ -437,11 +477,34 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
   const { capsule, latestRun } = facts;
   if (capsule.status === "destroyed") return status("uninstalled", "reinstall");
   if (capsule.status === "uninstalled") return scheduledUninstallStatus(facts);
+  // A completed teardown normally commits status=destroyed atomically. A
+  // contradictory legacy row is not evidence for a second removal or for
+  // recreating the app. Preserve the original successful Run and its history.
+  if (capsule.status === "error" && latestRun?.type === "destroy_apply" && latestRun.status === "succeeded") {
+    return status("needs_attention", "none", [{
+      code: "capsule_error", severity: "error", errorCode: "uninstall_state_mismatch",
+      runId: latestRun.id, runType: latestRun.type,
+    }]);
+  }
 
   const applied = capsuleIsApplied(capsule);
   const inFlight = runInFlight(latestRun);
+  if (!applied && facts.unappliedRuntime &&
+    !(inFlight && latestRun?.id === facts.unappliedRuntime.runId)) {
+    const { runId, runType } = facts.unappliedRuntime;
+    const errorCode = latestRun?.id === runId && runRequiresStateCheck(latestRun)
+      ? latestRun.errorCode : "runtime_safety_mismatch";
+    return status("needs_attention", "none", [{
+      code: "capsule_error", severity: "error", errorCode, runId, runType,
+    }]);
+  }
   const review = reviewablePlan(latestRun, applied);
   const latestFailed = latestRun?.status === "failed" ? latestRun : undefined;
+  const settledInitialFailure = applied && endedCurrentStateRetryPlanHint(capsule, latestRun) &&
+    facts.currentStateFailedApply?.type === "apply" &&
+    facts.currentStateFailedApply.status === "failed"
+    ? facts.currentStateFailedApply : undefined;
+  const retryFailure = settledInitialFailure ?? latestFailed;
 
   // A teardown that reached the provider failed (`error` + `destroying`) and
   // its newest lifecycle Run is still a removal: a retry is running, waits
@@ -470,28 +533,43 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
     }
   }
 
+  // A refused removal sent nothing, so the Capsule is in error without being
+  // "destroying". Its new removal plan still waits for review, not for repair.
+  if (applied && capsule.status === "error" && review && isRemovalType(review.type)) {
+    return status("uninstalling", "review", connectionProblems(facts.connectionIssues));
+  }
+
   if (capsule.status === "disabled") return status("stopped", "none");
 
   const preparing = facts.revisionPreparing;
+  const oidcMismatch = oidcIssuerMismatchProblem(facts);
   const problems: CapsuleAppProblem[] = [
     ...connectionProblems(facts.connectionIssues),
+    ...(oidcMismatch ? [oidcMismatch] : []),
     ...interfaceLinkProblems(facts.interfaceLinks),
     ...interfaceLinkRequestProblems(facts.interfaceLinkRequests),
   ];
-  if (latestFailed) {
-    if (isDismissibleReadOnlyPlanFailure(capsule, latestFailed)) {
-      if (facts.dismissedPlanRunId !== latestFailed.id) {
+  if (retryFailure) {
+    if (isDismissibleReadOnlyPlanFailure(capsule, retryFailure)) {
+      if (facts.dismissedPlanRunId !== retryFailure.id) {
         problems.push({
-          ...runProblem(latestFailed),
+          ...runProblem(retryFailure),
           severity: "warning",
           dismissible: true,
         });
       }
     } else {
-      problems.push(runProblem(latestFailed));
+      problems.push(runProblem(retryFailure));
     }
   }
-  if (capsule.status === "error" && !latestFailed) {
+  // A retained partial State keeps the Capsule in error until a new Apply
+  // succeeds. If a recovery Plan is already available, show that review
+  // instead of inviting another billed attempt. No approval is inferred.
+  const recoveryReview = applied && capsule.status === "error" &&
+    review?.type === "plan" && review.id === facts.currentStateReviewRunId &&
+    review.policyStatus !== "deny" && review.origin?.kind === "rollback" &&
+    review.origin.stateVersionId === capsule.currentStateVersionId;
+  if (capsule.status === "error" && !retryFailure && !recoveryReview && !inFlight && !preparing) {
     problems.push({ code: "capsule_error", severity: "error" });
   }
   if (applied && facts.screenFailure) {
@@ -544,6 +622,7 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
       sorted,
     );
   }
+  if (recoveryReview) return status("needs_attention", "review", sorted);
   if (!applied) {
     const incomplete = sorted.some((problem) => problem.code === "install_incomplete");
     return status("installing", review ? "review" : incomplete ? "continue_install" : "none", sorted);

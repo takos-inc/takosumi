@@ -2,6 +2,7 @@ import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
 import { runnerObservationReady } from "../../worker/src/runner-request-observations.ts";
 import { runSourceMaintenanceSchedule } from "../../worker/src/source_maintenance_schedule.ts";
 import { disabledInventoryResponse } from "../../core/api/inventory_response.ts";
+import { DASHBOARD_HASHED_ASSET_REQUEST_PATTERN, isDashboardDocumentPath } from "./request-data-access.ts";
 import {
   attachInvocationWaitUntil,
   runOwnNotificationDispatch,
@@ -87,6 +88,13 @@ import {
   type LegacyWorkspaceUse,
 } from "../../accounts/service/src/legacy-workspace-telemetry.ts";
 import type { RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
+import { advanceReviewedInstallPreparation } from "../../accounts/service/src/control/install-plans.ts";
+import { advanceReviewedRevisionPreparation } from "../../accounts/service/src/control/revision-plans.ts";
+import { installPreparationPort, type PreparationWork } from "./install-preparation.ts";
+import {
+  APP_EXECUTION_APPROVAL_HEADER,
+  acceptsAppExecutionReview,
+} from "../../accounts/service/src/control/app-execution-review.ts";
 import { errorJson as accountsErrorJson } from "../../accounts/service/src/http-helpers.ts";
 import type { OwnNotificationOperations } from "../../core/domains/notifications/compose.ts";
 import {
@@ -113,6 +121,7 @@ import { privateRunFilesCompositionFor } from "../../worker/src/private_run_file
 import { PRIVATE_RUN_FILE_HTTP_PATH } from "../../core/api/private_run_file_routes.ts";
 import {
   authenticateSharedAuthRequest,
+  reviewedInstallGrantCurrent,
   externalOidcConfigured,
   handleSharedAuthRouteRequest,
   handleSharedAuthAccountBoundaryRequest,
@@ -125,10 +134,12 @@ import {
   sharedStagingApiKeysEnabled,
   type SharedAuthEnvironment,
 } from "../../worker/src/shared_auth_rpc.ts";
+import { federatedAssertionForExternalOidcSession } from "../../worker/src/external_oidc_federation.ts";
 import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/storage/control-d1/store.ts";
 import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/source_ownership_migration_operator.ts";
 import { fenceControlDatabase } from "./fenced-control-database.ts";
 import { handlePlatformAppLinksRequest } from "./app-links.ts";
+import { handlePlatformWebBillingRequest, WEB_BILLING_CAPABILITY, WEB_BILLING_PATH, webBillingAccountOrigin } from "./web-billing.ts";
 import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
 import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
@@ -536,6 +547,48 @@ async function controlPlaneOperationsFor(
   return await deployControlSeam(env).operations();
 }
 
+/** Alarm-only continuation. Reuse the authenticated account's live issuer
+ * grant, never the original cookie or a background login. The grant cannot
+ * dispatch arbitrary routes, choose another app or mint a new connection. */
+export async function advancePlatformInstallPreparation(
+  env: PlatformEnv, work: PreparationWork, deadline: number,
+  dependencies: {
+    readonly store?: AccountsStore;
+    readonly operations?: () => Promise<ControlPlaneOperations>;
+    readonly advance?: typeof advanceReviewedInstallPreparation | typeof advanceReviewedRevisionPreparation;
+  } = {},
+): Promise<"pending" | "finished" | "paused" | "unknown"> {
+  const isInstallPlan = /^gip_[a-zA-Z0-9]{16}$/u.test(work.installPlanId);
+  const isRevisionPlan = /^grp_[a-f0-9]{16}$/u.test(work.installPlanId);
+  if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined ||
+    !externalOidcConfigured(env) || !sharedDashboardSessionEnabled(work.origin, env) ||
+    parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ||
+    (!isInstallPlan && !isRevisionPlan) || !Number.isSafeInteger(deadline) || Date.now() >= deadline) return "paused";
+  const store = dependencies.store ?? platformAccountsStore(env);
+  const reauthorizeBearer = async (): Promise<"current" | "denied"> => {
+    if (Date.now() >= deadline ||
+      !await reviewedInstallGrantCurrent(env, work.origin, work.subject, work.sid)) return "denied";
+    const account = await store.findAccount(work.subject as TakosumiSubject);
+    return account?.disabledAt === undefined && Date.now() < deadline ? "current" : "denied";
+  };
+  if (await reauthorizeBearer() !== "current") return "paused";
+  const operations = await (dependencies.operations?.() ?? controlPlaneOperationsFor(env));
+  // Used only by the coordinator's ordinary error responses. No HTTP
+  // dispatch, client headers or credentials enter this private call.
+  const url = new URL(isRevisionPlan
+    ? "/api/v1/revision-plans/" + encodeURIComponent(work.installPlanId)
+    : "/api/v1/install-plans/" + encodeURIComponent(work.installPlanId), work.origin);
+  const advance = dependencies.advance ??
+    (isRevisionPlan ? advanceReviewedRevisionPreparation : advanceReviewedInstallPreparation);
+  return advance({
+    url, request: new Request(url, { method: "POST" }), operations, store,
+    issuer: env.TAKOSUMI_ACCOUNTS_ISSUER, session: {
+      subject: work.subject, credential: "session", requiredAccess: "write",
+      requireCurrentMembership: true, reauthorizeBearer,
+    },
+  }, { installPlanId: work.installPlanId, requestDigest: work.requestDigest, createdAt: work.createdAt });
+}
+
 async function takosumiOperationsFor(
   env: PlatformEnv,
 ): Promise<TakosumiOperations> {
@@ -777,6 +830,7 @@ function requiresSharedAuthRead(request: Request, url: URL): boolean {
   }
   const path = url.pathname;
   return path === "/api/v1/apps" || path === "/api/v1/dashboard/bootstrap" ||
+    (path === "/api/v1/install-plans/runner-preference" && url.search === "?selection=current") ||
     path === "/api/v1/usage" || path === "/api/v1/credential-recipes" ||
     (path === "/api/v1/connections" && !url.searchParams.has("workspaceId")) ||
     (path === "/api/v1/ownership-transfers" && url.searchParams.get("state") === "pending") ||
@@ -791,6 +845,8 @@ const platformWorker = {
     env: CloudflareWorkerEnv,
     context?: PlatformExecutionContext,
   ): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === WEB_BILLING_PATH) return handlePlatformWebBillingRequest(request, env);
     const sharedIngressFailure = sharedAuthRequestFailure(request, env);
     if (sharedIngressFailure) return sharedIngressFailure;
     const exportPage = await handleStateExport(request, env);
@@ -808,7 +864,6 @@ const platformWorker = {
     if (internalEdgeResponse) return internalEdgeResponse;
     const sharedAuthResponse = await handleSharedAuthRouteRequest(request, env);
     if (sharedAuthResponse) return sharedAuthResponse;
-    const url = new URL(request.url);
     if (url.pathname === TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH) {
       return handlePlatformSharedDashboardSessionRequest(request, env);
     }
@@ -1447,7 +1502,8 @@ function platformDiscoveryOptions(
     operator,
     extensions: [
       ...new Set([
-        ...extensionDiscovery.extensions,
+        ...extensionDiscovery.extensions.filter(token => token !== WEB_BILLING_CAPABILITY),
+        ...(webBillingAccountOrigin(origin, env) ? [WEB_BILLING_CAPABILITY] : []),
         ...(stateExport ? [STATE_EXPORT_CAPABILITY] : []),
         ...(operatorControlMcp ? ["mcp.operator-control.v1"] : []),
         ...(storeEndpoint ? ["takosumi.tcs-store.v1"] : []),
@@ -1457,7 +1513,7 @@ function platformDiscoveryOptions(
     ],
     endpoints: Object.fromEntries(
       [
-        ...Object.entries(extensionDiscovery.endpoints),
+        ...Object.entries(extensionDiscovery.endpoints).filter(([token]) => token !== WEB_BILLING_CAPABILITY),
         ...(stateExport ? ([[STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH]] as const) : []),
         ...(operatorControlMcp
           ? ([["mcp.operator-control.v1", OPERATOR_CONTROL_MCP_PATH]] as const)
@@ -2337,6 +2393,11 @@ export async function handlePlatformSharedAuthControlRequest(
     const oauthCallback = connectionOAuthCallbackHelperId(url.pathname, request.method);
     const controlOptions = () => ({
       ...platformLegacyWorkspaceSunsetOption(env),
+      // Only the validated direct RP uses the dedicated app issuer. The
+      // legacy platform origin and self-hosted providers have no such signal.
+      ...(externalOidcConfigured(env) && env.TAKOSUMI_SHARED_AUTH_ISSUER &&
+          env.TAKOSUMI_SHARED_AUTH_ISSUER === env.TAKOSUMI_ACCOUNTS_ISSUER
+        ? { appSignInIssuer: env.TAKOSUMI_SHARED_AUTH_ISSUER } : {}),
       ...(parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ? { appOwnershipMutationsFrozen: true } : {}),
       trustedNativeClients: trustedNativeClientsFromEnv(env.TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS),
       ...platformActivityCursorSealerOption(env),
@@ -2425,6 +2486,10 @@ export async function handlePlatformSharedAuthControlRequest(
     if (csrfFailure) return csrfFailure;
     const headers = new Headers(request.headers);
     for (const header of [...headers.keys()]) {
+      // Forward the user's untrusted response only to the action that issued
+      // the offer. Accounts checks it again against the verified session,
+      // current owner, destination, price, state and exact request.
+      if (header === APP_EXECUTION_APPROVAL_HEADER && acceptsAppExecutionReview(request.method, url.pathname)) continue;
       if (header === "cookie" || header === "authorization" ||
         header === "proxy-authorization" || header.startsWith("x-takosumi-") ||
         header.startsWith("x-auth-")) headers.delete(header);
@@ -2435,11 +2500,14 @@ export async function handlePlatformSharedAuthControlRequest(
       env.TAKOSUMI_ACCOUNTS_ISSUER.trim() !== ""
         ? env.TAKOSUMI_ACCOUNTS_ISSUER.trim()
         : undefined;
-    const issueFederatedAssertion =
-      dependencies.issueFederatedAssertion ??
-      (sharedIssuer
-        ? federatedAssertionIssuerFromEnv(env as AccountsCloudflareWorkerEnv)
-        : undefined);
+    const externalIssuer = externalOidcConfigured(env) ? env.TAKOSUMI_SHARED_AUTH_ISSUER : undefined;
+    const issueFederatedAssertion = dependencies.issueFederatedAssertion ??
+      (externalIssuer
+        ? sharedIssuer === externalIssuer
+          ? federatedAssertionForExternalOidcSession({ identity, environment: env.TAKOSUMI_ENVIRONMENT,
+            issuer: externalIssuer, port: env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER })
+          : undefined
+        : sharedIssuer ? federatedAssertionIssuerFromEnv(env as AccountsCloudflareWorkerEnv) : undefined);
     const store = dependencies.store ?? platformAccountsStore(env);
     const sharedAccountRecord = await store.findAccount(
       identity.accountId as TakosumiSubject,
@@ -2462,6 +2530,12 @@ export async function handlePlatformSharedAuthControlRequest(
       resolveOperations,
       subject: identity.accountId,
       credential: "session",
+      ...(externalIssuer && identity.sid ? { federatedGrantSid: identity.sid } : {}),
+      ...(externalIssuer && externalIssuer === sharedIssuer && identity.sid && env.COORDINATION &&
+          env.TAKOSUMI_SHARED_AUTH_ORIGIN === url.origin
+        ? { installPreparation: installPreparationPort(env.COORDINATION, url.origin,
+            { subject: identity.accountId, sid: identity.sid }) }
+        : {}),
       ...(identity.email ? { email: identity.email } : {}),
       ...(identity.emailVerified !== undefined
         ? { emailVerified: identity.emailVerified }
@@ -2894,10 +2968,32 @@ export function withPlatformAssetCacheHeaders(
   response: Response,
 ): Response {
   if (request.method !== "GET" && request.method !== "HEAD") return response;
-  if (response.status < 200 || response.status >= 400) return response;
-  if (!url.pathname.startsWith("/assets/")) return response;
+  const path = url.pathname;
+  const asset = path.startsWith("/assets/");
+  const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (!asset && !(type === "text/html" && isDashboardDocumentPath(path))) return response;
+  // Never promote a revalidation response or a restricted resource to public.
+  const prior = response.headers.get("cache-control") ?? "";
+  if (
+    response.status === 304 || response.headers.has("set-cookie") ||
+    /(?:^|,)\s*(?:private|no-store|no-cache)\b/iu.test(prior)
+  ) return response;
+
+  let policy: string;
+  if (asset && response.status >= 300 && response.status < 400) {
+    policy = "no-store";
+  } else if (response.status === 200) {
+    // Vite emits JS and CSS here. A missing module may return a successful
+    // HTML fallback during a rollout. Its URL alone cannot prove its type.
+    const versioned = DASHBOARD_HASHED_ASSET_REQUEST_PATTERN.test(path) && (
+      (path.endsWith(".js") && (type === "application/javascript" || type === "text/javascript")) ||
+      (path.endsWith(".css") && type === "text/css")
+    );
+    policy = versioned ? "public, max-age=31536000, immutable" : "no-cache";
+  } else return response;
+  if (policy === prior) return response;
   const headers = new Headers(response.headers);
-  headers.set("cache-control", "public, max-age=31536000, immutable");
+  headers.set("cache-control", policy);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

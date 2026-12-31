@@ -35,6 +35,37 @@ process.stdout.write = (...args) => {
       }[];
     };
     expect(contract.surfaces).toEqual([
+      expect.objectContaining({
+        surface: "takosumi-platform-staging-state-export-review",
+        target: "cloudflare-worker:takosumi-staging",
+        lineage: "integration",
+        triggers: ["irreversible", "authority"],
+        obligations: expect.objectContaining({
+          "pre-mutation-proof": expect.any(String),
+          "independent-review": expect.any(String),
+          "post-conditions": expect.stringContaining("Registration keeps export disabled"),
+          reversal: expect.any(String),
+          "failure-handling": expect.any(String),
+        }),
+      }),
+      expect.objectContaining({
+        surface: "takosumi-platform-staging-topology",
+        target: "cloudflare-worker:takosumi-staging",
+        lineage: "integration",
+        triggers: ["irreversible", "authority"],
+        obligations: expect.objectContaining({
+          "pre-mutation-proof": expect.any(String),
+          "independent-review": expect.any(String),
+          "post-conditions": expect.any(String),
+          reversal: expect.any(String),
+          "failure-handling": expect.any(String),
+        }),
+      }),
+      expect.objectContaining({ surface: "takosumi-customer-container-staging",
+        target: "cloudflare-worker:takosumi-customer-container-staging", lineage: "integration",
+        triggers: ["irreversible", "authority"] }),
+      expect.objectContaining({ surface: "takosumi-platform-staging-customer-runner",
+        target: "cloudflare-worker:takosumi-staging", lineage: "integration", triggers: ["authority"] }),
       expect.objectContaining({ surface: "takosumi-runner-next-staging", target: "cloudflare-worker:takosumi-runner-next-staging",
         lineage: "rehearsal", triggers: [] }),
       expect.objectContaining({ surface: "takosumi-runner-next-schema", target: "cloudflare-d1:takosumi-runner-next-staging",
@@ -56,7 +87,7 @@ process.stdout.write = (...args) => {
         },
       }),
       expect.objectContaining({ surface: "takosumi-platform-staging-api-keys", target: "cloudflare-worker:takosumi-staging", triggers: ["authority"] }),
-      ...["install-limits", "next-account", "capsule-owner-subject", "runner-billing", "runner-reader", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
+      ...["install-limits", "next-account", "capsule-owner-subject", "federated-assertion", "runner-billing", "execution-host", "web-billing", "runner-reader", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
         surface: `takosumi-platform-staging-${name}`,
         target: "cloudflare-worker:takosumi-staging",
         lineage: "integration",
@@ -107,6 +138,11 @@ process.stdout.write = (...args) => {
         triggers: ["irreversible", "authority"],
       }),
       expect.objectContaining({
+        surface: "takosumi-control-d1-schema-production-v79-v85",
+        target: "cloudflare-d1:TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID",
+        triggers: ["irreversible", "authority"],
+      }),
+      expect.objectContaining({
         surface: "takosumi-runner-image",
         target: "cloudflare-container:takosumi-runner",
       }),
@@ -138,6 +174,30 @@ process.stdout.write = (...args) => {
     expect(source).toContain('import("./runner-image-release.ts")');
   } finally {
     await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("website publication refuses preview flags and extra arguments before touching Git", async () => {
+  const empty = await mkdtemp(join(tmpdir(), "takosumi-no-provider-"));
+  try {
+    for (const args of [["--dry-run"], ["plan"], ["--dryrun"], ["--", "--dry-run"]]) {
+      const child = Bun.spawn([process.execPath, "scripts/deploy.mjs", "takosumi-website", ...args], {
+        cwd: root,
+        env: { HOME: empty, PATH: empty },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toContain("the website publisher accepts only takosumi-website with no arguments");
+    }
+  } finally {
+    await rm(empty, { recursive: true, force: true });
   }
 });
 
@@ -417,6 +477,63 @@ test("production v75-v79 surface refuses caller environment, other commands and 
   ]) {
     const result = await schemaDeploy(
       "takosumi-control-d1-schema-production-v75-v79",
+      args,
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/fixed|predecessor|must be plan/);
+    expect(result.stdout).toBe("");
+  }
+});
+
+test("production v79-v85 surface fixes production and injects retained apply", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "takosumi-schema-production-deploy-"));
+  try {
+    const preload = join(temporary, "cli-spy.ts");
+    const cli = resolve(root, "deploy/platform/control_d1_schema_cli.ts");
+    await writeFile(
+      preload,
+      `import { mock } from "bun:test";
+mock.module(${JSON.stringify(cli)}, () => ({
+  runControlD1SchemaProductionV79V85Cli: async (args: string[]) => {
+    console.log(JSON.stringify({ args }));
+    return 0;
+  },
+}));
+`,
+    );
+    const manifest = `sha256:${"b".repeat(64)}`;
+    const result = await schemaDeploy(
+      "takosumi-control-d1-schema-production-v79-v85",
+      ["apply", "--confirm-manifest", manifest],
+      preload,
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      args: [
+        "apply",
+        "--environment",
+        "production",
+        "--confirm-manifest",
+        manifest,
+        "--retain-maintenance-fence",
+      ],
+    });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("production v79-v85 surface refuses caller environment, other commands and predecessor overrides", async () => {
+  for (const args of [
+    ["plan", "--environment", "staging"],
+    ["plan", "--environment=staging"],
+    ["freeze"],
+    ["apply", "--confirm-predecessor-source", "a".repeat(40)],
+    ["release", "--confirm-predecessor-manifest", `sha256:${"c".repeat(64)}`],
+    ["release", "--confirm-fence-source-commit", "a".repeat(40)],
+  ]) {
+    const result = await schemaDeploy(
+      "takosumi-control-d1-schema-production-v79-v85",
       args,
     );
     expect(result.exitCode).toBe(1);
