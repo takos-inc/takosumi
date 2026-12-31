@@ -23,7 +23,7 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
     ["tako/json-crack", "https://github.com/takos-inc/jsoncrack.com", "deploy/takoform-edge-v2", "4117884e98758d3cf5c258e2e8cc8ab2ee34f181"],
     ["tako/cyberchef", "https://github.com/takos-inc/cyberchef", "deploy/takoform-edge-v2", "7d633ec042500df2e569e9b3aae459e9c287fb84"],
     ["tako/keeweb", "https://github.com/takos-inc/keeweb", "deploy/takoform-edge-v2", "c20644fd4cdf14ab9a46b76159ef7fd16de7836b"],
-    ["tako/mermaid-live-editor", "https://github.com/takos-inc/mermaid-live-editor", "deploy/takoform-edge-v2", "e2370825cf97ffb9f84aad1d8be26279cbbfe408"],
+    ["tako/mermaid-live-editor", "https://github.com/takos-inc/mermaid-live-editor", "deploy/takoform-edge-v2", "34558d01694bea1f8604ed9c88db995f9f61818d"],
     ["tako/netron", "https://github.com/takos-inc/netron", "deploy/takoform-edge-v2", "857906ae1e2aa0cc08b5675614fa63557e41f71e"],
     ["tako/nomnoml", "https://github.com/takos-inc/nomnoml", "deploy/takoform-edge-v2", "8e452e3e3155e2ec2892d9a53d2dbe394a94f9f2"],
     ["tako/oklch-studio", "https://github.com/takos-inc/oklch-studio", "deploy/takoform-edge-v2", "f5470be4c6e945fa9a4bfaa1ad241c9f157a8ef5"],

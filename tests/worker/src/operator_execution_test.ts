@@ -350,6 +350,7 @@ test("superseded app revisions confer no automatic creation authority in either 
     ["cyberchef", "62527151a084f612bdc663afa7dec2138c3e2f6a"],
     ["keeweb", "6a1599c35a6e3685f51be7a8ec779ef8c28fd64a"],
     ["mermaid-live-editor", "ad1cbac51cd318e279f21f8c8ae1f53e92329ccc"],
+    ["mermaid-live-editor", "e2370825cf97ffb9f84aad1d8be26279cbbfe408"],
     ["netron", "e5df0793340449299de140a1a02734c491a19e45"],
     ["nomnoml", "e17d252ec694563ad8d8a7d8d94b5ed7a80aade1"],
     ["oklch-studio", "292ec98051a7f08bd5b4f1cfc203000ebe98c8d8"],

@@ -54,7 +54,7 @@ export const stagingInstallReleases = [
     path: "deploy/takoform-edge-v2", commit: "c20644fd4cdf14ab9a46b76159ef7fd16de7836b",
     maxAdditions: 1, resources: ["edge_worker"] },
   { listing: "tako/mermaid-live-editor", git: "https://github.com/takos-inc/mermaid-live-editor",
-    path: "deploy/takoform-edge-v2", commit: "e2370825cf97ffb9f84aad1d8be26279cbbfe408",
+    path: "deploy/takoform-edge-v2", commit: "34558d01694bea1f8604ed9c88db995f9f61818d",
     maxAdditions: 1, resources: ["edge_worker"] },
   { listing: "tako/netron", git: "https://github.com/takos-inc/netron",
     path: "deploy/takoform-edge-v2", commit: "857906ae1e2aa0cc08b5675614fa63557e41f71e",
