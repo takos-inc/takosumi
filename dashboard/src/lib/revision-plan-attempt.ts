@@ -33,6 +33,40 @@ function attemptKey(capsuleId: string, requestJson: string, scope?: RevisionPlan
     : `${capsuleId}\u0000${requestJson}`;
 }
 
+/** A request can also carry the person's cost confirmation. */
+function requestRef(requestJson: string): string | undefined {
+  try {
+    const ref = JSON.parse(requestJson)?.ref;
+    return typeof ref === "string" ? ref : undefined;
+  } catch { /* Not a request made by this screen. */ }
+}
+
+/** Requests retained in this tab for the same app, page state and version. */
+function retainedRequests(
+  attempts: RevisionPlanAttemptStore, capsuleId: string, ref: string, scope?: RevisionPlanAttemptScope,
+): string[] {
+  const keys = new Set(attempts.keys());
+  if (scope) {
+    try {
+      for (let index = 0; index < window.sessionStorage.length; index += 1) {
+        const key = window.sessionStorage.key(index);
+        if (key) keys.add(key);
+      }
+    } catch { /* Tab storage is unavailable; use the live attempts. */ }
+  }
+  // The request is the last part of a key, so an empty one ends in `""]`.
+  const prefix = attemptKey(capsuleId, "", scope).slice(0, scope ? -3 : undefined);
+  const requests: string[] = [];
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) continue;
+    try {
+      const request = scope ? JSON.parse(key.slice(prefix.length, -1)) : key.slice(prefix.length);
+      if (typeof request === "string" && requestRef(request) === ref) requests.push(request);
+    } catch { /* Another key that only shares this prefix. */ }
+  }
+  return requests;
+}
+
 function storedAttempt(key: string, requestJson: string): RevisionPlanAttempt | undefined {
   try {
     const raw = window.sessionStorage.getItem(key);
@@ -97,7 +131,7 @@ export function observeRevisionPlanAttempt(
   if (attempts.get(key) !== attempt || plan.capsuleId !== capsuleId ||
     typeof plan.id !== "string" || !plan.id.trim() ||
     typeof plan.revision?.targetRef !== "string" ||
-    JSON.stringify({ ref: plan.revision.targetRef }) !== requestJson) return;
+    requestRef(requestJson) !== plan.revision.targetRef) return;
   retainAttempt(attempts, key, { ...attempt, revisionPlanId: plan.id }, scope);
 }
 
@@ -109,10 +143,14 @@ export function releaseObservedRevisionPlanAttempt(
   revisionPlanId: string,
   scope?: RevisionPlanAttemptScope,
 ): void {
-  const key = attemptKey(capsuleId, requestJson, scope);
-  const attempt = attempts.get(key) ?? (scope && storedAttempt(key, requestJson));
-  if (revisionPlanId && attempt?.revisionPlanId === revisionPlanId) {
-    releaseRevisionPlanAttempt(attempts, capsuleId, requestJson, attempt.idempotencyKey, scope);
+  const ref = requestRef(requestJson);
+  if (!revisionPlanId || ref === undefined) return;
+  for (const request of retainedRequests(attempts, capsuleId, ref, scope)) {
+    const key = attemptKey(capsuleId, request, scope);
+    const attempt = attempts.get(key) ?? (scope && storedAttempt(key, request));
+    if (attempt?.revisionPlanId === revisionPlanId) {
+      releaseRevisionPlanAttempt(attempts, capsuleId, request, attempt.idempotencyKey, scope);
+    }
   }
 }
 

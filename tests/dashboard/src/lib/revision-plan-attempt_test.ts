@@ -79,6 +79,25 @@ test("observed coordinator completion releases only its exact retained request",
   expect(getOrCreateRevisionPlanAttempt(attempts, "capsule_a", request).idempotencyKey).not.toBe(first.idempotencyKey);
 });
 
+test("a failed update with a cost confirmation can be tried again", () => {
+  const scope = ["person_a", "account_a", "ws_a", "source_a", "state_a", 1, "cfg_a"] as const;
+  const request = JSON.stringify({ ref: "v2", customerExecutionConsent: { registrationId: "crr_a" } });
+  const plan = { id: "revision_a", capsuleId: "capsule_a", revision: { targetRef: "v2" } };
+  for (const released of [request, JSON.stringify({ ref: "v2" })]) {
+    const attempts = new Map();
+    const first = getOrCreateRevisionPlanAttempt(attempts, "capsule_a", request, scope);
+    observeRevisionPlanAttempt(attempts, "capsule_a", request, first, plan, scope);
+    // Another app, version or Plan never releases this attempt.
+    releaseObservedRevisionPlanAttempt(attempts, "capsule_b", released, plan.id, scope);
+    releaseObservedRevisionPlanAttempt(attempts, "capsule_a", JSON.stringify({ ref: "v3" }), plan.id, scope);
+    releaseObservedRevisionPlanAttempt(attempts, "capsule_a", released, "revision_b", scope);
+    expect(getOrCreateRevisionPlanAttempt(attempts, "capsule_a", request, scope).idempotencyKey).toBe(first.idempotencyKey);
+    // Continuing a Plan knows its version but not the confirmation it was created with.
+    releaseObservedRevisionPlanAttempt(attempts, "capsule_a", released, plan.id, scope);
+    expect(getOrCreateRevisionPlanAttempt(attempts, "capsule_a", request, scope).idempotencyKey).not.toBe(first.idempotencyKey);
+  }
+});
+
 test("late responses cannot claim or release a replacement intent", () => {
   const attempts = new Map();
   const request = JSON.stringify({ ref: "release/a" });
@@ -102,6 +121,8 @@ test("tab storage binds an uncertain revision to its exact scope and releases on
     configurable: true,
     value: {
       sessionStorage: {
+        get length() { return saved.size; },
+        key: (index: number) => [...saved.keys()][index] ?? null,
         getItem: (key: string) => saved.get(key) ?? null,
         setItem: (key: string, value: string) => saved.set(key, value),
         removeItem: (key: string) => saved.delete(key),
