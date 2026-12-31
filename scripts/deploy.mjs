@@ -1009,6 +1009,12 @@ if (selected === CONTRACT_PACKAGE.surface) {
   process.exit(0);
 }
 
+// Only the website uses the inline publisher. An unhandled surface, plan
+// verb or dry-run flag must never fall through to a real Pages upload.
+if (selected !== WEBSITE.surface || process.argv.length !== 3) {
+  die("the website publisher accepts only takosumi-website with no arguments");
+}
+
 function git(...args) {
   return execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
 }

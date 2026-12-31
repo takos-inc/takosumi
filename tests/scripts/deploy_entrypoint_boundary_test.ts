@@ -172,6 +172,30 @@ process.stdout.write = (...args) => {
   }
 });
 
+test("website publication refuses preview flags and extra arguments before touching Git", async () => {
+  const empty = await mkdtemp(join(tmpdir(), "takosumi-no-provider-"));
+  try {
+    for (const args of [["--dry-run"], ["plan"], ["--dryrun"], ["--", "--dry-run"]]) {
+      const child = Bun.spawn([process.execPath, "scripts/deploy.mjs", "takosumi-website", ...args], {
+        cwd: root,
+        env: { HOME: empty, PATH: empty },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toContain("the website publisher accepts only takosumi-website with no arguments");
+    }
+  } finally {
+    await rm(empty, { recursive: true, force: true });
+  }
+});
+
 async function schemaDeploy(
   surface: string,
   args: readonly string[],

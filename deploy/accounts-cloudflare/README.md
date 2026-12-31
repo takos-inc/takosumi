@@ -1,11 +1,21 @@
 # Takosumi Accounts: in-process source module
 
-The ordinary Accounts module is an in-process component. The only dedicated
-official entry in this directory is the guarded **staging rehearsal** Worker
-`takosumi-auth-staging` at `auth-staging.takos.jp`; see
-[the owning staging runbook](../../docs/operations/auth-staging.md). It does not
-restore the former generic standalone scaffold or define a production issuer
-deployment. The ordinary module remains the
+The ordinary Accounts module runs in process. The dedicated issuer entry
+serves the guarded [staging rehearsal](../../docs/operations/auth-staging.md)
+as `takosumi-auth-staging` at `auth-staging.takos.jp`. Its
+[production release command](../../scripts/auth-production-release.ts)
+supports two local operations with the operator's declarative configuration.
+
+```bash
+bun run deploy -- takosumi-auth validate --config "$ABSOLUTE_CONFIG_PATH"
+bun run deploy -- takosumi-auth plan --config "$ABSOLUTE_CONFIG_PATH"
+```
+
+Both commands validate the production target, routes, clients and D1 bindings.
+The plan also builds the issuer, checks the Worker schema bundle and prints
+its digest. Neither command uploads a Worker or verifies live secrets.
+
+The ordinary module remains the
 Cloudflare reference entry point for the account-plane handler
 (session cookie, upstream sign-in, OIDC issuer/client registration, dashboard
 account-plane facade, Interface OAuth, and any hosted-service-only
