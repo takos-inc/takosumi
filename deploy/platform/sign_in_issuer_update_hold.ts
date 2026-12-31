@@ -20,7 +20,8 @@ const REPOSITORY =
  * Add each new release and keep the old ones. A commit that is not listed
  * counts as unbound when an app runs it. */
 export const issuerBindingReleases: ReadonlySet<string> = new Set([
-  "03b3a849ee2a9c9795e1874b9586e7e0f8bbff2f", // Yurucommu v2.5.6
+  "03b3a849ee2a9c9795e1874b9586e7e0f8bbff2f", // Yurucommu v2.5.6 candidate
+  "2f82d1cc218198ecba5c205c24d8997d8bc3ed59", // Yurucommu v2.5.6
   "3754d9a152420ef997f1d38374acb4ab52b2542d", // Yurumeet v0.2.3
 ]);
 

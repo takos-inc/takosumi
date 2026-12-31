@@ -9,7 +9,7 @@ import type { InstallConfig } from "../../../contract/install-configs.ts";
 
 const YURUCOMMU = "https://github.com/takos-inc/yurucommu";
 const V255 = "8513ad78a68121133497050c492db1e0f8457985";
-const V256 = "03b3a849ee2a9c9795e1874b9586e7e0f8bbff2f";
+const V256 = "2f82d1cc218198ecba5c205c24d8997d8bc3ed59";
 const V254 = "745e47d45839f6860de061ac8872c11280f4d59b";
 const UNLISTED = "a".repeat(40);
 

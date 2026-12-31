@@ -1394,7 +1394,7 @@ for (const mode of ["retry after an unknown lane read", "retry a previously star
 }
 
 const YURUCOMMU_V255 = "8513ad78a68121133497050c492db1e0f8457985";
-const YURUCOMMU_V256 = "03b3a849ee2a9c9795e1874b9586e7e0f8bbff2f";
+const YURUCOMMU_V256 = "2f82d1cc218198ecba5c205c24d8997d8bc3ed59";
 
 function yurucommu(options: { readonly installedCommit: string; readonly password?: boolean;
   readonly autoUpdate?: boolean; readonly hold?: CapsuleUpdateHold }) {
