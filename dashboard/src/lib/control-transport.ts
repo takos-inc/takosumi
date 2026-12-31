@@ -1,6 +1,5 @@
 import { ControlApiError } from "./control-api-error.ts";
 import { billingReadOnly } from "../views/account/lib/billing-display.ts";
-import { t } from "../i18n/index.ts";
 import {
   registerControlSessionReset,
   runControlSessionResets,
@@ -109,7 +108,7 @@ export function createControlTransport(resetAppOwnershipCache: () => void) {
     if ((opts.carriesExecutionApproval || (opts.headers && Object.keys(headers).some(
       (name) => name.toLowerCase() === "x-takosumi-execution-approval",
     ))) && billingReadOnly()) {
-      throw new ControlApiError(409, "execution_read_only", t("common.executionReadOnly"));
+      throw new ControlApiError(409, "execution_read_only", "This device cannot approve execution charges.");
     }
     opts.beforeDispatch?.();
     const response = fetch(path, {

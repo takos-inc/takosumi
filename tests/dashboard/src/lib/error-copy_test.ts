@@ -20,6 +20,7 @@ test("a lost or stale execution confirmation has a localized next step", () => {
   for (const [code, key] of [
     ["app_execution_review_required", "controlError.executionReviewRequired"],
     ["app_execution_review_changed", "controlError.executionReviewChanged"],
+    ["execution_read_only", "common.executionReadOnly"],
   ] as const) {
     const error = new ControlApiError(409, code, "untranslated server explanation");
     expect(friendlyError(error, k => ja[k]).message).toBe(ja[key]);

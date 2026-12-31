@@ -94,6 +94,7 @@ const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {
   app_access_denied: "controlError.appAccessDenied",
   app_execution_review_required: "controlError.executionReviewRequired",
   app_execution_review_changed: "controlError.executionReviewChanged",
+  execution_read_only: "common.executionReadOnly",
   app_owner_only: "controlError.appOwnerOnly",
   connection_not_owned_by_app_owner: "controlError.connectionNotOwned",
   ownership_transfer_pending: "controlError.ownershipTransferPending",
