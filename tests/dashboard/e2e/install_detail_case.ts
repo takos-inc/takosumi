@@ -7731,6 +7731,62 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).toEqual([...before, "POST " + path]);
     });
     }
+    for (const entry of ["install", "app", "history"] as const) {
+    test(`a first install whose version cannot run leads to another version on ${entry}`, async ({ page }) => {
+      const f = await detailFixture(page, base);
+      const code = entry === "history" ? "worker_missing_queue_handler" : "invalid_bundle";
+      const reason = entry === "history" ? "This version of the app does not work at this destination."
+        : "The code of this version could not start.";
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      await page.route(`**/api/v1/capsules/${capId}`, (route) => route.fulfill({ json: {
+        capsule: f.capsule(), graceDays: 7, operatorApprovalRequired: false, customerApprovalRequired: true,
+        installConfigReAdoption: { authorityGuard: `sha256:${"c".repeat(64)}` },
+      } }));
+      await page.route(`**/api/v1/runs/${applyId}`, (route) => route.fulfill({ json: { run: {
+        id: applyId, planRunId: planId, capsuleId: capId, workspaceId: "ws_alpha", type: "apply",
+        status: "failed", sourceSnapshotId: "snap_inline", compatibilityReportId,
+        createdAt: now, createdBy: "portable-e2e", errorCode: "apply_failed",
+        executionEvidence: {
+          format: "takosumi.run-execution-evidence/v1", action: "apply", outcome: "provider_failed_state_persisted",
+          runId: applyId, planRunId: planId, receipt: { operationId: applyId, version: 1, fence: 1 },
+          commit: { stateVersionId: "sv_inline" },
+        },
+      } } }));
+      await page.route(`**/api/v1/runs/${applyId}/logs*`, route => route.fulfill({ json: { auditEvents: [], diagnostics: [{
+        severity: "error", code: "apply_failed", message: "OpenTofu provider execution failed after dispatch",
+        detail: `Operation "op_0123456789abcdef" failed (code\n${code}, effect none): Execution failed`,
+      }] } }));
+      await page.route("**/api/v1/state-versions/sv_inline/rollback-plan-if-current-review", route =>
+        route.fulfill({ json: { executionReview: {
+          reviewId: `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`, action: "rollback", capsuleId: capId,
+          runnerProfileId: "selected", computeProvider: "customer", destinationLabel: "Connected Cloud",
+        } } }));
+      f.fail(true);
+      if (entry === "app") await page.goto(`/apps/${capId}#attention`);
+      if (entry === "history") await page.goto(`/runs/${applyId}`);
+      const scope = entry === "app" ? page.getByTestId("app-problems").locator('[data-problem="run_failed"]') : page.locator("main");
+      await expect(scope.getByText(reason, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+      // The same attempt stays possible, but it no longer leads.
+      await expect(scope.getByRole("button", { name: "Resume", exact: true })).toHaveClass(/tg-btn-secondary/u);
+      const choose = scope.getByRole(entry === "app" ? "button" : "link", { name: "Choose another version", exact: true });
+      await expect(choose).toHaveClass(/tg-btn-primary/u);
+      await expect(scope.locator(".tg-btn-primary")).toHaveCount(1);
+      await expect(scope).not.toContainText(code);
+      await expectNoHorizontalOverflow(page, `version that cannot run on ${entry}`);
+      // Clipped actions do not widen the page, so check that each one is on the screen.
+      expect(await scope.locator("a.tg-btn, button.tg-btn").evaluateAll((items) =>
+        items.filter((item) => item.getClientRects().length > 0 && item.getBoundingClientRect().right > innerWidth)
+          .map((item) => item.textContent))).toEqual([]);
+      await page.screenshot({ path: test.info().outputPath(`version-cannot-run-${entry}.png`) });
+      const before = [...f.mutations];
+      await choose.click();
+      await expect(page).toHaveURL((url) => url.pathname === `/apps/${capId}` && url.hash === "#version");
+      await expect(page.getByTestId("app-version")).toBeVisible({ timeout: 15_000 });
+      expect(f.mutations).toEqual(before);
+    });
+    }
     for (const refresh of ["succeeds", "fails", "reports the failure"] as const) {
     test(`a resumed first install drops its old failure once applied when the app refresh ${refresh}`, async ({ page }) => {
       const f = await detailFixture(page, base);

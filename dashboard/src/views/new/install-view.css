@@ -27,7 +27,8 @@
 
 @media (max-width: 39.99rem) {
   .iv-workbench { padding: var(--tg-s-4); }
-  .iv-action-row { align-items: stretch; flex-direction: column; }
+  /* Without wrap: a second column would leave the screen. */
+  .iv-action-row { align-items: stretch; flex-flow: column; }
   .iv-action-row .tg-btn { width: 100%; justify-content: center; }
   .iv-plan-failure-actions { flex-direction: column; }
   .iv-plan-run-link .tg-btn { width: 100%; }

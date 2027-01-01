@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { locale, setLocale, t } from "../../../../dashboard/src/i18n/index.ts";
 import {
+  appVersionCannotWork,
   hostRefusal,
   hostRefusalHelpUrl,
   isBillingOrPaymentFailure,
@@ -118,4 +119,41 @@ test("a change that the destination could not carry out says so, and names broke
   } finally {
     setLocale(previous);
   }
+});
+
+test("only a failure that every attempt with this version repeats asks for another version", () => {
+  const previous = locale();
+  try {
+    for (const lang of ["ja", "en"] as const) {
+      setLocale(lang);
+      for (const code of [
+        "actor_class_not_exported", "worker_missing_queue_handler", "worker_missing_scheduled_handler",
+        "invalid_cron_expression", "unsupported_cron_schedule",
+        "migration_order_invalid", "migration_history_mismatch", "unsupported_non_transactional_migration",
+        "unsupported_instance_shape", "unsupported_egress_mode", "unsupported_ephemeral_instance",
+      ]) {
+        expect(appVersionCannotWork("apply_failed", operation(code)), code).toBe(true);
+        expect(runFailureHint("apply_failed", operation(code)), code).toBe(t("runError.appVersionUnsupported"));
+      }
+    }
+  } finally {
+    setLocale(previous);
+  }
+  expect(appVersionCannotWork("apply_failed", operation("invalid_bundle"))).toBe(true);
+  // One part that can never pass decides, whatever else stopped with it.
+  expect(appVersionCannotWork("apply_failed", [...operation("target_unavailable"), ...operation("invalid_bundle")])).toBe(true);
+  // These can pass later, or after the person changes something else.
+  for (const code of [
+    "target_unavailable", "quota_exceeded", "artifact_fetch_failed", "artifact_integrity_failed",
+    "migration_sql_failed", "health_check_failed", "container_startup_failed", "image_pull_failed",
+    "secret_missing", "name_conflict", "binding_conflict", "domain_not_allowed", "tls_issuance_failed",
+    "storage_limit_exceeded", "something_new", "constructor",
+  ]) {
+    expect(appVersionCannotWork("apply_failed", operation(code)), code).toBe(false);
+  }
+  // A more specific reason, a refusal, or text that only names the code is not this failure.
+  expect(appVersionCannotWork("state_version_mismatch", operation("invalid_bundle"))).toBe(false);
+  expect(appVersionCannotWork("apply_failed", [...core("payment-required"), ...operation("invalid_bundle")])).toBe(false);
+  expect(appVersionCannotWork("apply_failed", [{ message: "invalid_bundle" }])).toBe(false);
+  expect(appVersionCannotWork("apply_failed", undefined)).toBe(false);
 });

@@ -38,6 +38,8 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "runError.hostTermsChanged": "The destination refused this because its terms have changed. Accept the new terms in your account there, then review the change again.",
   "runError.hostRateLimited": "The destination refused this because it received too many requests. Wait a while, then try again.",
   "runError.hostCodeCannotStart": "The code of this version could not start. The developer of the app has to fix it. Some changes may already be in place.",
+  "runError.appVersionUnsupported": "This version of the app does not work at this destination. Some changes may already be in place.",
+  "runError.chooseVersionCta": "Choose another version",
   "runError.hostOperationFailed": "The destination could not carry out the change. Some changes may already be in place. If it fails again, open the details to see the run record.",
   "runError.hostRefusalCta": "See why and what to do",
   "runError.billingReviewCta": "Review billing and limits",

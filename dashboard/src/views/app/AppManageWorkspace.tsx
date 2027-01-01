@@ -3036,6 +3036,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       ...(canDetachFromAttention(view()) ? { detach: () => void forceRemove() } : {}),
                       removalAlternative: removalAlternative(view()),
                       fixInterfaceLink: () => openSection("links"),
+                      ...(managed() ? { chooseVersion: () => openSection("version") } : {}),
                       continueInstall,
                       cancelUninstall: () => void cancelUninstall(),
                       uninstallNow,

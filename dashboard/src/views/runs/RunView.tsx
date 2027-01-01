@@ -81,6 +81,7 @@ import {
 } from "../../lib/labels.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import {
+  appVersionCannotWork,
   hostRefusal,
   runApplyRequiresRecovery,
   runFailureHint,
@@ -1310,6 +1311,13 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     return r?.status === "failed" && !accessIssueForRun(r, diagnosticRows())
       ? hostRefusal(r.errorCode, diagnosticRows()) : undefined;
   });
+  const chooseVersionHref = createMemo(() => {
+    const r = runLatest();
+    const app = capsuleLatest();
+    if (r?.type !== "apply" || r.status !== "failed" || !app?.currentStateVersionId || app.id !== r.capsuleId ||
+      app.status === "destroyed" || accessIssueForRun(r, diagnosticRows())) return undefined;
+    return appVersionCannotWork(r.errorCode, diagnosticRows()) ? appPageHref(app.id, "version") : undefined;
+  });
   const connectionVerificationRequired = createMemo(() => {
     const r = runLatest();
     return r ? accessIssueForRun(r, diagnosticRows()) !== undefined : false;
@@ -2434,6 +2442,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                           failedPlanNeedsCapsuleRetry={failedPlanNeedsCapsuleRetry}
                           ordinaryRetryAllowed={ordinaryRetryAllowed}
                           hostRefusal={runHostRefusal}
+                          chooseVersionHref={chooseVersionHref}
                           cancellable={cancellable}
                           applied={applied}
                           costLoading={() => cost.loading}

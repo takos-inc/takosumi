@@ -162,6 +162,26 @@ const HOST_REFUSALS = {
 const HOST_PROBLEM_TYPE = /https:\/\/(takoform\.com\/v1|takoserver\.com)\/problems\/([a-z-]+)(?![\w/?#.-])/gu;
 /** A provider's line for an operation that the destination accepted and then reported as failed. */
 const HOST_OPERATION_FAILED = /\bOperation \S+ failed \(code ([a-z][a-z0-9_.-]*), effect [a-z_-]+\)/gu;
+/**
+ * Operation failures that the same version of the app repeats every time: its
+ * code, schedule, migrations or container shape cannot pass at this destination.
+ * Codes of the Takoform Edge Forms. Anything that a later attempt can pass
+ * (an outage, a limit, a download, a migration that stopped) stays out.
+ */
+const APP_VERSION_FAILURES: ReadonlySet<string> = new Set([
+  "invalid_bundle",
+  "actor_class_not_exported",
+  "worker_missing_queue_handler",
+  "worker_missing_scheduled_handler",
+  "invalid_cron_expression",
+  "unsupported_cron_schedule",
+  "migration_order_invalid",
+  "migration_history_mismatch",
+  "unsupported_non_transactional_migration",
+  "unsupported_instance_shape",
+  "unsupported_egress_mode",
+  "unsupported_ephemeral_instance",
+]);
 /** Failures that say nothing more than which step failed. */
 const GENERIC_HINTS: ReadonlySet<MessageKey> = new Set(["runError.applyFailed", "runError.planFailed", "runError.runFailed"]);
 
@@ -265,6 +285,16 @@ function hostOperationFailures(diagnostics: RunDiagnostics | undefined): readonl
       .map(([, code]) => code ?? ""));
 }
 
+/** Another attempt with this version fails in the same way, so a retry cannot be the first action. */
+export function appVersionCannotWork(
+  errorCode: string | undefined,
+  diagnostics: RunDiagnostics | undefined,
+): boolean {
+  return !specificHint(errorCode) && !hostRefusal(errorCode, diagnostics) &&
+    !isBillingOrPaymentFailure(errorCode, diagnostics) &&
+    hostOperationFailures(diagnostics).some((code) => APP_VERSION_FAILURES.has(code));
+}
+
 /** Friendly failure hint for a run summary, never exposing the raw error code. */
 export function runFailureHint(
   errorCode: string | undefined,
@@ -287,8 +317,9 @@ export function runFailureHint(
   }
   const operations = hostOperationFailures(diagnostics);
   if (operations.length > 0) {
-    return translateRunHint(operations.includes("invalid_bundle")
-      ? "runError.hostCodeCannotStart" : "runError.hostOperationFailed");
+    return translateRunHint(operations.includes("invalid_bundle") ? "runError.hostCodeCannotStart"
+      : operations.some((code) => APP_VERSION_FAILURES.has(code)) ? "runError.appVersionUnsupported"
+      : "runError.hostOperationFailed");
   }
   return translateRunHint(knownHint(errorCode) ?? "run.summary.failedHint");
 }

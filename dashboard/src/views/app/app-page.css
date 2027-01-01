@@ -166,7 +166,8 @@
   .ap-actions { grid-column: 1 / -1; justify-content: stretch; }
   .ap-actions > .tg-btn, .ap-actions > .ap-open { flex: 1 1 100%; max-width: 100%; }
   .ap-open > .tg-btn:first-child { flex: 1 1 auto; min-width: 0; justify-content: center; }
-  .ap-row-actions { align-items: stretch; flex-direction: column; }
+  /* Without wrap: a second column would leave the screen. */
+  .ap-row-actions { align-items: stretch; flex-flow: column; }
   .ap-row-actions .tg-btn { width: 100%; justify-content: center; white-space: normal; }
   .ap-menu-row { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; align-items: center; column-gap: var(--tg-s-3); row-gap: 0; }
   .ap-menu-row:has(> .ap-menu-detail) { row-gap: 2px; }
