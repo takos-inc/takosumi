@@ -351,7 +351,7 @@ export const jaAppManage = {
   "app.version.releaseChanged": "更新先が変わったため、準備を止めました。新しいバージョンを確認してください。",
   "app.version.checkAgain": "もう一度確認",
   "app.version.prepareRelease": "更新を準備",
-  "app.version.publishedTagNote": "今お使いのバージョンより古い可能性があります。",
+  "app.version.publishedTagNote": "今お使いのバージョンより新しいかどうかは確認できません。",
   "app.version.reviewPublishedTag": "{tag} の内容を確認",
   "app.version.check": "新しいバージョンを確認",
   "app.version.preparing": "変更の内容を確認しています。1〜2分かかることがあります。",

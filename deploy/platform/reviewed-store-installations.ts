@@ -73,10 +73,10 @@ const stableReviews = [
 // Releases whose resources, path or declarations are their own.
 const stableApps = [
   { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu",
-    path: "deploy/takoform-edge-v2", tag: "v2.5.11", commit: "4427eb516be973e526f038b2a922c54556dfa603",
+    path: "deploy/takoform-edge-v2", tag: "v2.5.12", commit: "8c8271e52505b0092b997db01d1d0538b993c2dc",
     maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/yurumeet", git: "https://github.com/takos-inc/yurumeet",
-    path: "deploy/takoform-edge-v2", tag: "v0.2.8", commit: "25993805bfb765652915fcdef64a0b89032103b0",
+    path: "deploy/takoform-edge-v2", tag: "v0.2.9", commit: "c2e2cd058f9a82f7dc610d0ab7365d977e71ca35",
     maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos", git: "https://github.com/takos-inc/takos",
     path: "deploy/takoform-edge-v2", tag: "v0.12.14", commit: "410463788508c64bc66ef23e1d6e115689a094e6",

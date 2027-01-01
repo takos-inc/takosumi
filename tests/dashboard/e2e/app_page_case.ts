@@ -789,7 +789,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await version.getByText("バージョンを指定", { exact: true }).click();
         const publishedTag = version.getByTestId("app-review-published-tag");
         await expect(publishedTag).toContainText("v2.0.0");
-        await expect(version.getByTestId("app-published-tag-note")).toContainText("古い");
+        await expect(version.getByTestId("app-published-tag-note")).toContainText("新しいかどうかは確認できません");
         const manualInput = version.locator('input[name="versionRef"]');
         await expect(manualInput).toHaveValue("");
         const manualReview = version.getByRole("button", { name: "内容を確認", exact: true });
