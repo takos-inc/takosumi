@@ -1,6 +1,6 @@
 /** One selected app. Validate the one-shot Store handoff after the chunk
  * and messages load, against the current account, URL and exact source. */
-import { storeCandidate, storeRelease } from "./store-candidate.ts";
+import { reviewedRepository, storeCandidate, storeRelease } from "./store-candidate.ts";
 import {
   batch,
   createEffect,
@@ -998,6 +998,9 @@ export default function AppInstallPage(props: {
     ((candidateCommit() && ref().trim() === candidateCommit()) || stableReview()) &&
     !selectedSourceAuth() && candidateSourcePath() === "." &&
     candidateModulePath() && !existingApps().length && !related().length && !partialInventory());
+  // An app's OpenTofu acts with the chosen connection, whoever wrote it.
+  const unlistedSource = () => !fromStore() && Boolean(gitUrl()) &&
+    !reviewedRepository(import.meta.env.VITE_TAKOSUMI_STORE_RELEASES, window.location.origin, gitUrl());
   const installerMcpOffer = () => reviewedStoreInstall() && storeReview()?.installerMcp === true;
   const activeExecutionOffer = createMemo(() => {
     const decision = candidateExecutionDecision();
@@ -1990,6 +1993,9 @@ export default function AppInstallPage(props: {
                         </div>}
                       </Show>
                     </Portal>}
+                  </Show>
+                  <Show when={unlistedSource()}>
+                    <p class="iv-setup-note" data-testid="install-unlisted-source">{t("installStore.unlistedSource")}</p>
                   </Show>
                   <Show when={!needsExecutionSetup() && !runnerSettingsLoading() && customerPreparation()}>
                     <p class="iv-setup-note" id="iv-customer-preparation" data-testid="install-customer-approval-required">

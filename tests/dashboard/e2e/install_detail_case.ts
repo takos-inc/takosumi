@@ -6761,6 +6761,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         ],
       });
       await page.goto("/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Fcloudflare-service.git&name=cloudflare-service");
+      await expect(page.getByTestId("install-unlisted-source"))
+        .toHaveText("This app is not in the store. It can act on the account you connect, so install it only if you trust its publisher.");
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const chooser = installSheet(page).getByTestId("install-module-chooser");
       await expectNoPrice(chooser);
