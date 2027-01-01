@@ -1520,16 +1520,20 @@ async function launchDuringPoll(operation: "install" | "revision", phase: Launch
       expectedWorkspaceManagementAuthority: workspaceManagementAuthority! });
   };
   /** What the coordinator stores when this Run is still running. */
-  const complete = async () => {
+  const complete = async (stored: object = { ...receipt, diagnostic: undefined }) => {
     const claimed = (await plans.get(planId))!;
     expect((await plans.completeReconcile({ id: planId, expectedGeneration: claimed.generation,
-      leaseToken: "grpl_poll", plan: { ...claimed, ...receipt, diagnostic: undefined,
-        updatedAt: new Date().toISOString() } })).status).toBe("completed");
+      leaseToken: "grpl_poll", plan: { ...claimed, ...stored, updatedAt: new Date().toISOString() } })).status)
+      .toBe("completed");
   };
-  const poll = async () => {
+  const poll = async (stored?: object) => {
     expect((await claim()).status).toBe("claimed");
-    await complete();
+    await complete(stored);
   };
+  /** A poll that could not confirm its step keeps the phase and stores only a note. */
+  const diagnostic = { code: "revision_plan_reconcile_retryable", message: "Reconcile again.",
+    planCreationStage: "source" };
+  const unconfirmedPoll = () => poll({ diagnostic });
   const store = async (record: Record<string, unknown>, columns: Record<string, string | number | null> = {}) => {
     const set = { phase: record.phase as string, actor_subject: record.actorSubject as string,
       generation: record.generation as number, updated_at: record.updatedAt as string, ...columns };
@@ -1561,7 +1565,7 @@ async function launchDuringPoll(operation: "install" | "revision", phase: Launch
   const approvals = async () => (await f.db.prepare("select approval_id from customer_runner_task_approvals where run_id=?")
     .bind(runId).all()).results?.length;
   return { f, host, plan, plans, planId, runId, receipt, invocation, control,
-    claim, complete, poll, store, reset, launch, stored, approvals };
+    claim, complete, poll, diagnostic, unconfirmedPoll, store, reset, launch, stored, approvals };
 }
 
 const approvedLaunch = { executionApproved: true, spendingApproved: true };
@@ -1572,7 +1576,9 @@ for (const [operation, phase] of [["revision", "source_sync"], ["revision", "com
   test(`a progress poll during the launch does not refuse the ${phase} Run of ${operation === "revision" ? "an update" : "an install"}`, async () => {
     const f = await launchDuringPoll(operation, phase);
     for (const [poll, during] of Object.entries({
-      none: async () => {}, claimed: f.claim, completed: f.poll,
+      none: async () => {}, claimed: f.claim, completed: () => f.poll(),
+      unconfirmed: f.unconfirmedPoll,
+      "unconfirmed, then completed": async () => { await f.unconfirmedPoll(); await f.poll(); },
       "completed twice": async () => { await f.poll(); await f.poll(); },
       "completed, then claimed": async () => { await f.poll(); await f.claim(); },
     })) {
@@ -1582,9 +1588,14 @@ for (const [operation, phase] of [["revision", "source_sync"], ["revision", "com
     // The launch read the plan while a poll still held it.
     await f.reset();
     await f.claim();
-    expect(await f.launch(f.complete)).toMatchObject(approvedLaunch);
+    expect(await f.launch(() => f.complete())).toMatchObject(approvedLaunch);
     expect(JSON.parse(await f.stored())).toMatchObject({ ...f.plan, ...f.receipt,
       generation: f.plan.generation + 1, updatedAt: expect.any(String) });
+    // The launch read the note of an earlier poll, and the next poll clears it.
+    await f.reset();
+    await f.store({ ...f.plan, diagnostic: f.diagnostic });
+    expect(await f.launch(() => f.poll())).toMatchObject(approvedLaunch);
+    expect(JSON.parse(await f.stored())).not.toHaveProperty("diagnostic");
     // Later polls do not stop the same task before the host takes it.
     const approval = await f.launch(async () => {}) as Awaited<ReturnType<typeof writeD1CustomerRunnerApproval>>;
     const checkClaim = await claimD1ConnectionLaunch(f.f.db, f.invocation, f.control, approval, f.host.hostOptionId);
@@ -1614,6 +1625,9 @@ for (const [operation, phase] of [["revision", "source_sync"], ["revision", "com
       actor: () => ({ actorSubject: "owner_2" }),
       creator: () => ({ createdBy: "owner_2" }),
       "failed phase": () => ({ phase: "failed" }),
+      // What a poll stores when it ends the plan: the note does not excuse the phase.
+      "failed plan": (plan) => ({ phase: "failed", completedAt: plan.updatedAt, diagnostic: f.diagnostic }),
+      "note with another snapshot": () => ({ sourceSnapshotId: "snap_other", diagnostic: f.diagnostic }),
       "settled phase": () => ({ phase: "reviewable" }),
       "foreign source sync": () => ({ sourceSyncRunId: "ssr_other" }),
       "foreign Plan": () => ({ planRunId: "plan_other" }),
@@ -1666,7 +1680,8 @@ for (const operation of ["revision", "install"] as const) {
       expect(await f.stored()).toBe(settled);
     })).toMatchObject(approvedLaunch);
     // So the whole record is compared, including what a poll changes earlier.
-    for (const change of [{ generation: f.plan.generation + 1 }, { updatedAt: new Date().toISOString() }]) {
+    for (const change of [{ generation: f.plan.generation + 1 }, { updatedAt: new Date().toISOString() },
+      { diagnostic: f.diagnostic }]) {
       await f.reset();
       expect(await f.launch(() => f.store({ ...f.plan, ...change }))).toMatchObject(refusedLaunch);
       expect(await f.approvals()).toBe(0);

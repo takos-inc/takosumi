@@ -11,6 +11,8 @@ import {
  * admission or lease, and only an install without an app refreshes it: any
  * other expiry, or its absence, is compared exactly. The first source or Plan
  * receipt can only name this same Run.
+ * The diagnostic is a note for display: a poll that could not confirm its step
+ * stores one and the next poll clears it. Ending the plan changes the phase.
  *
  * Both the one-use INSERT and later checks use this predicate in the same
  * statement as the lease, registration, Workspace and Run predicates.
@@ -23,7 +25,7 @@ export function installPreparationMatches(
 ): string {
   const receipt = { source_sync: "$.sourceSyncRunId", compatibility_check: undefined, plan: "$.planRunId" }[phase];
   const refreshesExpiry = operation === "install" && phase !== "plan";
-  const fields = "'$.generation','$.updatedAt'" + (refreshesExpiry ? ",'$.expiresAt'" : "") +
+  const fields = "'$.generation','$.updatedAt','$.diagnostic'" + (refreshesExpiry ? ",'$.expiresAt'" : "") +
     (receipt ? `,'${receipt}'` : "");
   // A completed poll refreshes idle expiry. Its successor moves updated_at
   // first and carries the preceding expiry until completion. Only a live,

@@ -329,7 +329,12 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
   await check();
   await update(observed);
   await check();
+  // A poll that could not confirm its step stores only a note.
+  const diagnostic = { code: "install_plan_reconcile_retryable", message: "Reconcile again." };
+  await update({ ...observed, diagnostic });
+  await check();
   for (const change of [
+    { diagnostic, sourceId: "changed" },
     { sourceSyncRunId: "other" }, { sourceSyncRunId: null }, { generation: 1 },
     { customerPreparationConsent: { registrationId: "new" } }, { sourceId: "changed" },
     { options: { runnerProfileId: "other" } }, { expiresAt: time },
