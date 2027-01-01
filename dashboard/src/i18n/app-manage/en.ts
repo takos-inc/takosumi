@@ -353,7 +353,7 @@ export const enAppManage: Record<keyof typeof jaAppManage, string> = {
   "app.version.releaseChanged": "The release changed. Review the new version before starting the update.",
   "app.version.checkAgain": "Check again",
   "app.version.prepareRelease": "Prepare update",
-  "app.version.publishedTagNote": "This published version may be older than the one you’re using.",
+  "app.version.publishedTagNote": "We can’t tell whether this published version is newer than the one you’re using.",
   "app.version.reviewPublishedTag": "Review {tag}",
   "app.version.check": "Check for updates",
   "app.version.preparing": "Checking the changes. This can take a minute or two.",
