@@ -329,6 +329,22 @@ export async function assertControlD1NoActiveRuns(db: D1Database): Promise<void>
   }
 }
 
+/** Read-only counts of what keeps the boundary above from being quiet. */
+export async function readControlD1ActiveRuns(db: D1Database): Promise<{
+  readonly active: number;
+  readonly retainedLeases: number;
+  readonly byStatus: Readonly<Record<string, number>>;
+}> {
+  const rows = (await db.prepare(
+    `select status, count(*) as count, sum(lease_token is not null) as leases from runs where ${ACTIVE_RUNS_PREDICATE} group by status order by status`,
+  ).all<{ readonly status: string; readonly count: number | string; readonly leases: number | string }>()).results ?? [];
+  return {
+    active: rows.reduce((total, row) => total + Number(row.count), 0),
+    retainedLeases: rows.reduce((total, row) => total + Number(row.leases), 0),
+    byStatus: Object.fromEntries(rows.map((row) => [row.status, Number(row.count)])),
+  };
+}
+
 /** Acquire or resume the deterministic fence for one reviewed source/plan. */
 export async function acquireControlD1MaintenanceFence(
   db: D1Database,

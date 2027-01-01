@@ -88,7 +88,7 @@ function restrictedFetch(
     ) {
       refuse("request_refused");
     }
-    const response = await base(input, { ...init, redirect: "manual" });
+    const response = await base(input, { ...init, redirect: "manual", signal: AbortSignal.timeout(60_000) });
     if (
       response.redirected ||
       response.type === "opaqueredirect" ||
