@@ -27,6 +27,8 @@ export const issuerBindingReleases: ReadonlySet<string> = new Set([
   "20f65d1f2bd11b4f179e21050cccc932ef49c32f", // Yurumeet v0.2.4
   "bd5712db311acfc237fcf9878cd58ae63f202a71", // Yurucommu v2.5.8
   "a1054810b844a657d1248ba190661af7074a38e6", // Yurumeet v0.2.5
+  "ce9a7f791758bed76ba0084c13ced3eb2a7f41e6", // Yurucommu v2.5.9
+  "b9e56f0be7e2b2e6b9c9d046c3f1d70c978496ed", // Yurumeet v0.2.6
 ]);
 
 /** Releases installable with Takosumi before the binding. This list is closed. */
