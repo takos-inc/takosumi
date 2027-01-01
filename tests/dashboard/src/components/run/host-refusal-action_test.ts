@@ -79,5 +79,5 @@ test("install, run and app pages read the cause of a failed run and do not lead 
   const app = read("views/app/AppAttentionSection.tsx");
   expect(app).toContain("<HostRefusalAction refusal={refusalFor(problem())}");
   expect(app).toContain("BANNER_OWNED_PRIMARY_ACTIONS.has(action) && !needsChange");
-  expect(app).toContain("secondary={needsChange}");
+  expect(app).toContain("secondary={needsChange()}");
 });
