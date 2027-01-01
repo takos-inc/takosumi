@@ -3,12 +3,14 @@
  * authorizes the caller (`view` for reads, `update` for a materialization retry).
  */
 import type { ListStateVersionsResponse } from "@takosumi/internal/deploy-control-api";
-import type { Capsule, CapsuleAdoptedSourceRevision, PublicCapsule } from "takosumi-contract/capsules";
+import type { Capsule, CapsuleStateSourceRevision, PublicCapsule } from "takosumi-contract/capsules";
 import {
   CURRENT_OUTPUT_INCONSISTENT_REASON,
   type Output,
   type OutputResponse,
 } from "takosumi-contract/outputs";
+import type { PublicStateVersion, StateVersion } from "takosumi-contract/state-versions";
+import type { ControlPlaneOperations } from "../control-operations.ts";
 import { projectCurrentCapsuleOutput } from "../../../../contract/internal-capsule-output.ts";
 import type { ListBackupsResponse } from "takosumi-contract/backups";
 import { clampPageLimit, type PageParams } from "takosumi-contract/pagination";
@@ -22,6 +24,7 @@ import {
 import { parseLimit } from "./parse.ts";
 import {
   controlPlaneUnavailable,
+  finishedSourceRevision,
   parseControlPageParams,
   publicCapsule,
   publicStateVersion,
@@ -36,7 +39,7 @@ import {
 export async function listCapsuleStateVersions(
   operations: {
     listStateVersions(capsuleId: string, params: PageParams): Promise<ListStateVersionsResponse>;
-  },
+  } & Pick<ControlPlaneOperations, "listUnfinishedStateVersionIds">,
   capsuleId: string,
   url: URL,
 ): Promise<Response> {
@@ -47,7 +50,7 @@ export async function listCapsuleStateVersions(
     page.params,
   );
   return json({
-    stateVersions: stateVersions.map(publicStateVersion),
+    stateVersions: await publicAppStateVersions(operations, stateVersions),
     ...(nextCursor !== undefined ? { nextCursor } : {}),
   });
 }
@@ -82,16 +85,28 @@ export async function getCapsuleOutput(
 }
 
 
+/** StateVersions of one app, each marked when its Apply did not finish. */
+export async function publicAppStateVersions(
+  operations: Pick<ControlPlaneOperations, "listUnfinishedStateVersionIds">,
+  stateVersions: readonly StateVersion[],
+): Promise<readonly PublicStateVersion[]> {
+  const unfinished = new Set(await operations.listUnfinishedStateVersionIds?.(stateVersions));
+  return stateVersions.map((stateVersion) => ({
+    ...publicStateVersion(stateVersion),
+    ...(unfinished.has(stateVersion.id) ? { applyFailed: true as const } : {}),
+  }));
+}
+
 export async function publicCapsuleWithAdoptedSourceRevision(
   operations: {
-    getCapsuleAdoptedSourceRevision(capsuleId: string): Promise<CapsuleAdoptedSourceRevision | undefined>;
+    getCapsuleAdoptedSourceRevision(capsuleId: string): Promise<CapsuleStateSourceRevision | undefined>;
   },
   capsule: Capsule,
 ): Promise<PublicCapsule> {
   const projected = publicCapsule(capsule);
   if (capsule.status === "destroyed" || !capsule.currentStateVersionId) return projected;
-  const adoptedSourceRevision =
-    await operations.getCapsuleAdoptedSourceRevision(capsule.id);
+  const adoptedSourceRevision = finishedSourceRevision(
+    await operations.getCapsuleAdoptedSourceRevision(capsule.id));
   return adoptedSourceRevision
     ? { ...projected, adoptedSourceRevision }
     : projected;

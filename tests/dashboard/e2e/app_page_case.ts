@@ -1476,6 +1476,109 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(writes).toEqual([`POST ${rollbackPath}`]);
     });
 
+    test("a failed update keeps the working version current until an update succeeds", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const contextPath = `/api/v1/capsules/${CAPSULE_ID}`;
+      const [commitA, commitB, commitC] = ["a", "b", "c"].map((digit) => digit.repeat(40)) as [string, string, string];
+      const times = ["2026-11-21T00:00:00.000Z", "2026-11-22T00:00:00.000Z", "2026-11-23T00:00:00.000Z"] as const;
+      const commits = [commitA, commitB, commitC];
+      const snapshots = commits.map((commit, index) => snapshot(`snap_update_${index}`, commit, times[index]!));
+      const runs = commits.map((_, index) => lifecycleRun(`run_update_${index}`, "apply", index === 1 ? "failed" : "succeeded",
+        times[index]!, { sourceSnapshotId: `snap_update_${index}`, ...(index === 1 ? { errorCode: "apply_failed" } : {}) }));
+      const states = commits.map((_, index) => ({
+        id: `sv_update_${index}`, capsuleId: CAPSULE_ID, workspaceId: "ws_alpha", environment: "production",
+        generation: index + 1, createdByRunId: `run_update_${index}`, createdAt: times[index]!,
+        ...(index === 1 ? { applyFailed: true } : {}),
+      }));
+      const revisions: unknown[] = [];
+      /** How many of the three applies ran: A succeeds, B fails, C succeeds. */
+      let applied = 1;
+      const version = () => {
+        const failed = applied === 2;
+        const index = failed ? 0 : applied - 1;
+        const latest = snapshots[applied - 1]!;
+        return {
+          repository: { url: "https://github.com/example/repository-office.git", defaultRef: "main" },
+          current: { sourceSnapshotId: `snap_update_${index}`, ref: "main", path: ".", commit: commits[index],
+            ...(failed ? { appliedAt: times[0] } : {}) },
+          latest: { sourceSnapshotId: latest.id, ref: "main", commit: latest.resolvedCommit, fetchedAt: latest.fetchedAt },
+          ...(failed ? { lastChangeFailed: true } : {}),
+          updateAvailable: failed, stale: false, autoUpdate: false,
+        };
+      };
+      await page.route("**/api/v1/**", (route) => {
+        const request = route.request();
+        const { pathname } = new URL(request.url());
+        if (request.method() === "POST" && pathname === `${contextPath}/revision-plans`) {
+          revisions.push(request.postDataJSON());
+          return route.fulfill({ status: 503, json: { error: "unavailable" } });
+        }
+        if (request.method() !== "GET") return route.fallback();
+        const current = states[applied - 1]!;
+        if (pathname === contextPath) return route.fulfill({ json: {
+          capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], status: applied === 2 ? "error" : "active",
+            currentStateVersionId: current.id, currentStateGeneration: current.generation },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (pathname === `${contextPath}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, "Repository Office", {
+          version: version(), latestRun: runs[applied - 1],
+          ...(applied === 2 ? {
+            status: "error", state: "needs_attention", primaryAction: "retry",
+            problems: [{ code: "run_failed", severity: "error", runId: runs[1]!.id, runType: "apply", errorCode: "apply_failed" }],
+          } : { primaryAction: "view_resources" }),
+        }) } });
+        if (pathname === `${contextPath}/state-versions`) return route.fulfill({ json: { stateVersions: states.slice(0, applied) } });
+        const state = states.find(({ id }) => pathname === `/api/v1/state-versions/${id}`);
+        if (state) return route.fulfill({ json: { stateVersion: state } });
+        if (pathname === `${contextPath}/runs`) return route.fulfill({ json: { runs: runs.slice(0, applied).reverse() } });
+        if (pathname === `/api/v1/sources/${SOURCE_ID}/snapshots`) return route.fulfill({ json: { snapshots } });
+        const run = runs.find(({ id }) => pathname === `/api/v1/runs/${id}`);
+        if (run) return route.fulfill({ json: { run } });
+        if (pathname === `/api/v1/runs/${runs[1]!.id}/logs`) return route.fulfill({ json: { auditEvents: [], diagnostics: [{
+          severity: "error", code: "apply_failed", message: "OpenTofu provider execution failed after dispatch",
+          detail: 'Operation "op_0123456789abcdef" failed (code\ninvalid_bundle, effect none): Execution failed',
+        }] } });
+        return route.fallback();
+      });
+      const section = page.getByTestId("app-version");
+      const shown = section.getByTestId("app-current-version");
+      const notice = section.getByTestId("app-last-change-failed");
+      const open = () => page.goto(`/apps/${CAPSULE_ID}#version`, { waitUntil: "domcontentloaded" });
+      const time = section.locator(".ap-facts time");
+
+      await open();
+      await expect(shown).toContainText(commitA.slice(0, 7));
+      await expect(notice).toHaveCount(0);
+
+      applied = 2;
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(shown).toContainText(commitA.slice(0, 7));
+      await expect(time).toHaveAttribute("datetime", times[0]);
+      await expect(notice).toContainText("前回の変更は完了していません");
+      await expect(section).not.toContainText("最新のバージョンです");
+      await expect(section.getByTestId("app-new-version")).toContainText(commitB.slice(0, 7));
+      await section.locator("summary").filter({ hasText: "前のバージョンに戻す" }).click();
+      const previous = section.getByTestId("app-previous-versions").getByRole("listitem");
+      await expect(previous).toHaveCount(1);
+      await expect(previous).toContainText(commitA.slice(0, 7));
+      await section.getByRole("button", { name: "変更内容を確認", exact: true }).click();
+      await expect.poll(() => revisions).toEqual([{ ref: "main" }]);
+
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      const card = page.locator('[data-problem="run_failed"]');
+      await expect(card).toContainText("このバージョンのコードを起動できませんでした。アプリの開発元による修正が必要です。");
+      await expect(card).not.toContainText(/op_|invalid_bundle/u);
+
+      applied = 3;
+      await open();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(shown).toContainText(commitC.slice(0, 7));
+      await expect(notice).toHaveCount(0);
+      await section.locator("summary").filter({ hasText: "前のバージョンに戻す" }).click();
+      await expect(previous).toHaveCount(1);
+      await expect(previous).toContainText(commitA.slice(0, 7));
+    });
+
     test("opening history on touch ignores a retargeted hover but keeps intentional mouse and keyboard access", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.setViewportSize({ width: 390, height: 844 });

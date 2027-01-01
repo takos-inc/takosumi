@@ -35,6 +35,7 @@ import {
   type CapsuleAppView,
   type CapsuleAppResponse,
   type CapsuleAdoptedSourceRevision,
+  type CapsuleStateSourceRevision,
 } from "takosumi-contract/capsules";
 import {
   isWorkspaceBindableOperatorConnection,
@@ -445,7 +446,7 @@ export async function readCapsuleAppView(
       : optional(async () => (await operations.getSource(capsule.sourceId)).source),
     capsule.status !== "destroyed" && capsuleIsApplied(capsule) && capsule.currentStateVersionId
       ? optional(() => operations.getCapsuleAdoptedSourceRevision(capsule.id))
-      : Promise.resolve<Optional<CapsuleAdoptedSourceRevision | undefined>>({ failed: false }),
+      : Promise.resolve<Optional<CapsuleStateSourceRevision | undefined>>({ failed: false }),
     config,
   ]);
   const incomplete = new Set(overview.view.incomplete);
@@ -1648,7 +1649,7 @@ async function readVersion(
   capsule: Capsule,
   input: {
     readonly source?: Source;
-    readonly adopted?: CapsuleAdoptedSourceRevision;
+    readonly adopted?: CapsuleStateSourceRevision;
     readonly installConfig?: InstallConfig;
     readonly allowPublicStableLookup?: boolean;
     readonly onIncomplete: () => void;
@@ -1665,9 +1666,11 @@ async function readVersion(
   const repositoryUrl = input.source
     ? credentialFreeRepositoryUrl(input.source.url)
     : undefined;
-  const current = input.adopted;
+  const state = input.adopted;
+  const unfinished = state?.unfinishedApply;
+  const current = unfinished ? unfinished.lastFinished : state;
   let saved: SourceSnapshot | undefined;
-  if (current && input.source && input.installConfig) {
+  if (state && input.source && input.installConfig) {
     try {
       saved = await readPendingRepositoryReAdoption(operations, capsule, input.installConfig, input.source);
     } catch {
@@ -1675,9 +1678,10 @@ async function readVersion(
     }
   }
   let latest: SourceSnapshot | undefined;
-  if (current) {
+  if (state) {
     try {
-      const scan = await newestSnapshotForRef(operations, capsule.sourceId, current);
+      const scan = await newestSnapshotForRef(operations, capsule.sourceId,
+        current ? await followedRevision(operations, current, state) : state);
       latest = scan.snapshot;
       if (!scan.complete) input.onIncomplete();
     } catch {
@@ -1712,9 +1716,11 @@ async function readVersion(
             ref: current.ref,
             path: current.path,
             commit: current.resolvedCommit,
+            ...(unfinished?.lastFinished ? { appliedAt: unfinished.lastFinished.appliedAt } : {}),
           },
         }
       : {}),
+    ...(unfinished ? { lastChangeFailed: true as const } : {}),
     ...(latest
       ? {
           latest: {
@@ -1732,6 +1738,24 @@ async function readVersion(
     stale: capsule.status === "stale",
     autoUpdate: capsule.autoUpdate === true,
   };
+}
+
+/**
+ * After a failed update, follow the ref of that update, so that the same
+ * change or a later one is still offered. A failed return to an older version
+ * is not an update to offer again.
+ */
+async function followedRevision(
+  operations: ControlPlaneOperations,
+  current: CapsuleAdoptedSourceRevision,
+  state: CapsuleStateSourceRevision,
+): Promise<CapsuleAdoptedSourceRevision> {
+  if (current.ref === state.ref && current.path === state.path) return current;
+  const [from, to] = await Promise.all([
+    operations.getSourceSnapshot(current.sourceSnapshotId),
+    operations.getSourceSnapshot(state.sourceSnapshotId),
+  ]);
+  return to.fetchedAt < from.fetchedAt ? current : state;
 }
 
 /**

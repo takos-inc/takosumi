@@ -222,16 +222,17 @@ export function primaryProblem(app: CapsuleAppView): CapsuleAppProblem | undefin
 }
 
 /**
- * The ref an installed app runs, for updating it or choosing another
- * version: the server's current version, else the Capsule's adopted
- * revision. Never the Source's default ref — without a known ref an
+ * The ref an installed app follows, for updating it or choosing another
+ * version: the ref the server looked for a newer version on (after a failed
+ * update, the one of that update), else the current version or the Capsule's
+ * adopted revision. Never the Source's default ref — without a known ref an
  * installed app has nothing to update.
  */
 export function appInstalledRef(
   app: Pick<CapsuleAppView, "version"> | undefined,
   capsule: Pick<Capsule, "adoptedSourceRevision"> | undefined,
 ): string | undefined {
-  const ref = app?.version.current?.ref ?? capsule?.adoptedSourceRevision?.ref;
+  const ref = app?.version.latest?.ref ?? app?.version.current?.ref ?? capsule?.adoptedSourceRevision?.ref;
   return ref?.trim() ? ref.trim() : undefined;
 }
 

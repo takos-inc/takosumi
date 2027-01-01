@@ -47,7 +47,7 @@ import type {
   StableSourceTagResolutionResponse,
 } from "takosumi-contract/sources";
 import type {
-  CapsuleAdoptedSourceRevision,
+  CapsuleStateSourceRevision,
   CapsuleAppVersion,
   CapsuleCompatibilityReport,
   CapsuleCompatibilityReportResponse,
@@ -831,7 +831,7 @@ export interface ControlPlaneOperations {
   /** Derived from current StateVersion provenance; never Source.defaultRef. */
   getCapsuleAdoptedSourceRevision(
     capsuleId: string,
-  ): Promise<CapsuleAdoptedSourceRevision | undefined>;
+  ): Promise<CapsuleStateSourceRevision | undefined>;
   /** Whether the host refuses to update the app to this commit. */
   isCapsuleUpdateHeld?(capsuleId: string, targetCommit: string): Promise<boolean>;
   readDestroyedCapsuleReinstallSource?(
@@ -885,6 +885,10 @@ export interface ControlPlaneOperations {
   listStateVersionsByWorkspace?(
     workspaceId: string,
   ): Promise<readonly StateVersion[]>;
+  /** Which of these StateVersions an Apply saved without finishing. */
+  listUnfinishedStateVersionIds?(
+    stateVersions: readonly Pick<StateVersion, "id" | "createdByRunId">[],
+  ): Promise<readonly string[]>;
   /**
    * Reads one StateVersion by id. A missing id is a typed `not_found`.
    */

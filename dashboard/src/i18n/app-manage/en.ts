@@ -356,6 +356,8 @@ export const enAppManage: Record<keyof typeof jaAppManage, string> = {
   "app.version.reviewPublishedTag": "Review {tag}",
   "app.version.check": "Check for updates",
   "app.version.preparing": "Checking the changes. This can take a minute or two.",
+  "app.version.lastChangeFailed": "The last change did not finish",
+  "app.version.lastChangeFailedHint": "Part of it may already be in place.",
   "app.version.current": "Installed version",
   "app.version.pinHint": "Review the changes before you apply them.",
   "app.version.manualSourceHint": "For private Git and other sources without automatic checks, enter a version here.",

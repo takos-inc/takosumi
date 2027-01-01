@@ -4248,6 +4248,8 @@ export interface OpenTofuControlStore
     expectedCapsule?: CapsuleApplyRunAdmissionFence,
   ): Promise<BeginApplyRunResult>;
   getApplyRun(id: string): Promise<ApplyRun | undefined>;
+  /** Of these Runs, only the Applies that failed. */
+  getFailedApplyRunsByIds(ids: readonly string[]): Promise<readonly ApplyRun[]>;
 
   /**
    * Status-conditional, lease-fenced compare-and-set transition of a run row.
@@ -5425,6 +5427,11 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       storeRunManagementAuthority(run, expectedWorkspaceManagementAuthority),
     );
     return { status: "created", run: publicStoredRun(run) };
+  }
+
+  async getFailedApplyRunsByIds(ids: readonly string[]): Promise<readonly ApplyRun[]> {
+    const runs = await Promise.all([...new Set(ids)].map((id) => this.getApplyRun(id)));
+    return runs.filter((run): run is ApplyRun => run?.status === "failed");
   }
 
   getApplyRun(id: string): Promise<ApplyRun | undefined> {

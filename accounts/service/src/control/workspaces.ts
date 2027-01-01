@@ -98,6 +98,7 @@ import {
   parseControlPageParams,
   publicApplyActionResponse,
   publicCompatibilityReportResponse,
+  finishedSourceRevision,
   publicCapsule,
   publicPlanActionResponse,
   publicRun,
@@ -1328,8 +1329,8 @@ async function listWorkspaceCapsules(
     items.map(async (capsule): Promise<PublicCapsule> => {
       const projected = publicCapsule(capsule);
       if (capsule.status === "destroyed" || !capsule.currentStateVersionId) return projected;
-      const adoptedSourceRevision =
-        await operations.getCapsuleAdoptedSourceRevision(capsule.id);
+      const adoptedSourceRevision = finishedSourceRevision(
+        await operations.getCapsuleAdoptedSourceRevision(capsule.id));
       return adoptedSourceRevision
         ? { ...projected, adoptedSourceRevision }
         : projected;

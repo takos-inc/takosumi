@@ -71,6 +71,7 @@ import { installDisplayName, installNameNeedsLauncherTitle } from "./install-nam
 import { readLauncherTitles } from "./capsule-app.ts";
 import {
   type ControlDispatchContext,
+  finishedSourceRevision,
   publicCapsule,
   resolveProviderBindings,
 } from "./shared.ts";
@@ -919,8 +920,8 @@ async function publicConfigurationCapsule(
   } = capsule;
   const projected = publicCapsule(publicInput);
   if (!capsule.currentStateVersionId) return projected;
-  const adoptedSourceRevision = await ctx.operations
-    .getCapsuleAdoptedSourceRevision(capsule.id);
+  const adoptedSourceRevision = finishedSourceRevision(
+    await ctx.operations.getCapsuleAdoptedSourceRevision(capsule.id));
   return adoptedSourceRevision
     ? { ...projected, adoptedSourceRevision }
     : projected;

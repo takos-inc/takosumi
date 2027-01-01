@@ -354,6 +354,8 @@ export const jaAppManage = {
   "app.version.reviewPublishedTag": "{tag} の内容を確認",
   "app.version.check": "新しいバージョンを確認",
   "app.version.preparing": "変更の内容を確認しています。1〜2分かかることがあります。",
+  "app.version.lastChangeFailed": "前回の変更は完了していません",
+  "app.version.lastChangeFailedHint": "一部はすでに適用されている可能性があります。",
   "app.version.current": "現在のバージョン",
   "app.version.pinHint": "内容を確認してから変更を適用できます。",
   "app.version.manualSourceHint": "非公開の Git など、自動で確認できない場合もバージョンを指定できます。",

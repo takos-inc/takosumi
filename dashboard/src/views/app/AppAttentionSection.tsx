@@ -248,11 +248,11 @@ export default function AppAttentionSection(props: {
       return undefined; // The card keeps its general explanation.
     }
   });
-  const refusalFor = (problem: CapsuleAppProblem) => {
+  const diagnosticsFor = (problem: CapsuleAppProblem) => {
     const run = readyOrUndefined(failedRun);
-    return run && problem.code === "run_failed" && problem.runId === run.runId
-      ? hostRefusal(problem.errorCode, run.diagnostics) : undefined;
+    return run && problem.code === "run_failed" && problem.runId === run.runId ? run.diagnostics : undefined;
   };
+  const refusalFor = (problem: CapsuleAppProblem) => hostRefusal(problem.errorCode, diagnosticsFor(problem));
   const secondaryCards = () => cards().slice(1);
   const secondaryKeys = createMemo(
     () => secondaryCards().map(problemKey),
@@ -705,7 +705,7 @@ export default function AppAttentionSection(props: {
             <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem()) &&
               !(problem().runType === "plan" &&
                 (problem().errorCode === "plan_failed" || problem().errorCode === "opentofu_plan_failed"))}>
-              <p>{runFailureHint(problem().errorCode)}</p>
+              <p>{runFailureHint(problem().errorCode, diagnosticsFor(problem()))}</p>
             </Show>
           }>
             {(refusal) => <p>{t(refusal().key)}</p>}

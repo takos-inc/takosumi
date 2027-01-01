@@ -5,6 +5,7 @@ import type {
   PlanRun,
 } from "@takosumi/internal/deploy-control-api";
 import {
+  applyDidNotFinish,
   CAPSULE_SOURCE_REVISION_LINEAGE_MISMATCH_REASON,
   getCapsuleAdoptedSourceSnapshot,
 } from "../../../../core/domains/deploy-control/capsule_source_revision.ts";
@@ -156,4 +157,16 @@ test("adopted Source revision fails closed on a cross-Workspace snapshot", async
       reason: CAPSULE_SOURCE_REVISION_LINEAGE_MISMATCH_REASON,
     });
   }
+});
+
+test("only an Apply that stopped before its changes were complete counts as unfinished", () => {
+  const failed = (data?: Record<string, unknown>) => ({
+    status: "failed" as const,
+    auditEvents: data ? [{ id: "event", type: "apply.failed", at: 1, data }] : [],
+  });
+  expect(applyDidNotFinish({ status: "succeeded", auditEvents: [] })).toBe(false);
+  expect(applyDidNotFinish(failed())).toBe(true);
+  expect(applyDidNotFinish(failed({ providerApplySucceeded: false }))).toBe(true);
+  // A failed step after the Apply leaves the new version in place.
+  expect(applyDidNotFinish(failed({ providerApplySucceeded: true }))).toBe(false);
 });

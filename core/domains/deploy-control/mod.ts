@@ -54,7 +54,7 @@ import type { ConnectionUsageSummary } from "takosumi-contract/connections";
 import type {
   AppExecutionApproval,
   Capsule,
-  CapsuleAdoptedSourceRevision,
+  CapsuleStateSourceRevision,
 } from "takosumi-contract/capsules";
 import type {
   CredentialRecipe,
@@ -167,7 +167,7 @@ import type { StateVersion } from "takosumi-contract/state-versions";
 import type {
   CapsuleCurrentResourceInventoryResponse,
 } from "takosumi-contract/current-resource-inventory";
-import { getCapsuleAdoptedSourceSnapshot, getDestroyedCapsuleReinstallSource } from "./capsule_source_revision.ts";
+import { applyDidNotFinish, CAPSULE_SOURCE_REVISION_LINEAGE_MISMATCH_REASON, getCapsuleAdoptedSourceSnapshot, getCapsuleUnfinishedApply, getDestroyedCapsuleReinstallSource } from "./capsule_source_revision.ts";
 import { recoveryPlanForStateVersion } from "./operator_state_recovery.ts";
 import type { ArtifactReferenceAllocator } from "../../adapters/storage/artifact-references.ts";
 import type {
@@ -1390,7 +1390,7 @@ export class OpenTofuController {
 
   async getCapsuleAdoptedSourceRevision(
     id: string,
-  ): Promise<CapsuleAdoptedSourceRevision | undefined> {
+  ): Promise<CapsuleStateSourceRevision | undefined> {
     requireNonEmptyString(id, "capsuleId");
     const capsule = await this.#store.getCapsule(id);
     if (!capsule) {
@@ -1400,14 +1400,24 @@ export class OpenTofuController {
       this.#store,
       capsule,
     );
-    return snapshot
-      ? {
-          sourceSnapshotId: snapshot.id,
-          ref: snapshot.ref,
-          path: snapshot.path,
-          resolvedCommit: snapshot.resolvedCommit,
-        }
-      : undefined;
+    if (!snapshot) return undefined;
+    const revision = (value: SourceSnapshot) => ({
+      sourceSnapshotId: value.id,
+      ref: value.ref,
+      path: value.path,
+      resolvedCommit: value.resolvedCommit,
+    });
+    const unfinished = await getCapsuleUnfinishedApply(this.#store, capsule)
+      .catch((error: unknown) => {
+        // Planning needs only the adopted revision. Broken older history must
+        // not stop it, and the last finished version is then unknown.
+        if (structuredErrorReason(error) === CAPSULE_SOURCE_REVISION_LINEAGE_MISMATCH_REASON) return {};
+        throw error;
+      });
+    if (!unfinished) return revision(snapshot);
+    const last = "lastFinished" in unfinished ? unfinished.lastFinished : undefined;
+    return { ...revision(snapshot), unfinishedApply: last
+      ? { lastFinished: { ...revision(last.snapshot), appliedAt: last.appliedAt } } : {} };
   }
 
   /** Read-only: whether planning this commit for the app would be refused. */
@@ -1587,6 +1597,17 @@ export class OpenTofuController {
     ids: readonly string[],
   ): Promise<readonly StateVersion[]> {
     return await this.#capsules.listStateVersionsByIds(ids);
+  }
+
+  /** Which of these StateVersions an Apply saved without finishing. */
+  async listUnfinishedStateVersionIds(
+    stateVersions: readonly Pick<StateVersion, "id" | "createdByRunId">[],
+  ): Promise<readonly string[]> {
+    const runs = await this.#store.getFailedApplyRunsByIds(
+      stateVersions.map((stateVersion) => stateVersion.createdByRunId));
+    const unfinished = new Set(runs.filter(applyDidNotFinish).map((run) => run.id));
+    return stateVersions.filter((stateVersion) => unfinished.has(stateVersion.createdByRunId))
+      .map((stateVersion) => stateVersion.id);
   }
 
   async getStateVersion(id: string): Promise<GetStateVersionResponse> {

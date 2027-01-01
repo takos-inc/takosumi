@@ -86,3 +86,36 @@ test("a more specific failure keeps its own explanation", () => {
     expect(runFailureHint(code, host("resource-limit-reached"))).not.toBe(t("runError.hostResourceLimit"));
   }
 });
+
+/** What a Takoform provider prints for an operation that failed, in OpenTofu's frame. */
+const operation = (code: string) => [{
+  code: "apply_failed",
+  message: "OpenTofu provider execution failed after dispatch",
+  detail: `│ Error: Cannot update Takoform Resource\n│\n│   with edge_worker.app,\n│ Operation "op_0123456789abcdef" failed (code\n│ ${code}, effect none): Execution failed\n`,
+}];
+
+test("a change that the destination could not carry out says so, and names broken app code", () => {
+  const previous = locale();
+  try {
+    for (const lang of ["ja", "en"] as const) {
+      setLocale(lang);
+      for (const [code, key] of [
+        ["invalid_bundle", "runError.hostCodeCannotStart"],
+        ["target_unavailable", "runError.hostOperationFailed"],
+      ] as const) {
+        const hint = runFailureHint("apply_failed", operation(code));
+        expect(hint).toBe(t(key));
+        expect(hint).not.toBe(key);
+        // No identifier or raw provider text, and never a claim that nothing changed.
+        expect(hint).not.toMatch(/op_|invalid_bundle|target_unavailable|OpenTofu|Worker/u);
+        expect(hint).toMatch(lang === "ja" ? /一部の変更はすでに適用されている可能性/u : /Some changes may already be in place/u);
+        expect(hostRefusal("apply_failed", operation(code))).toBeUndefined();
+      }
+      // A specific reason, or text that only mentions the code, keeps its own explanation.
+      expect(runFailureHint("state_version_mismatch", operation("invalid_bundle"))).toBe(t("runError.stateGenerationMismatch"));
+      expect(runFailureHint("apply_failed", [{ message: "invalid_bundle" }])).toBe(t("runError.applyFailed"));
+    }
+  } finally {
+    setLocale(previous);
+  }
+});

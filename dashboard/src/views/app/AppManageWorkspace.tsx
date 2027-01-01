@@ -971,9 +971,11 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     }),
   );
   const currentHistoryVersion = () => {
-    const current = app()?.version.current;
+    const version = app()?.version;
+    const current = version?.current;
     if (!current) return undefined;
-    const stateVersionId = capsule()?.currentStateVersionId;
+    // After a failed change the current state is not the current version's.
+    const stateVersionId = version.lastChangeFailed ? undefined : capsule()?.currentStateVersionId;
     return {
       ...(stateVersionId ? { stateVersionId } : {}),
       ref: current.ref,

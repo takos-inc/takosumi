@@ -3554,6 +3554,28 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       : { status: "conflict" };
   }
 
+  async getFailedApplyRunsByIds(ids: readonly string[]): Promise<readonly ApplyRun[]> {
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return [];
+    await this.#ensureSchema();
+    const rows: StoredRunRecord[] = [];
+    for (let offset = 0; offset < uniqueIds.length; offset += PLAN_RUN_LOOKUP_BATCH_SIZE) {
+      rows.push(...await this.#drizzleManyJson<StoredRunRecord>(schema.runs, schema.runs.runJson, {
+        where: and(
+          inArray(schema.runs.id, uniqueIds.slice(offset, offset + PLAN_RUN_LOOKUP_BATCH_SIZE)),
+          inArray(schema.runs.type, [RUN_KIND_APPLY, "destroy_apply"]),
+          eq(schema.runs.status, "failed"),
+        ),
+      }));
+    }
+    return rows
+      .map((row) => d1StoredRunFromD1Value(row))
+      .filter((run): run is StoredRunRecord => run !== undefined)
+      .map(publicStoredRun)
+      .filter(isApplyRunRecord)
+      .map((run) => coerceRunRowStatus(run)!);
+  }
+
   async getApplyRun(id: string): Promise<ApplyRun | undefined> {
     const run = await this.#getRun<StoredRunRecord>(id, [
       RUN_KIND_APPLY,
