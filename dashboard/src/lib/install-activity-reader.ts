@@ -285,8 +285,14 @@ export function followInstallActivity(
               resolved.delete(attemptId);
               return "separate-review";
             }
-            if (run.type !== "apply" || run.planRunId !== plan.planRunId) return;
+            if (run.type !== "apply") return;
             if (app.state === "installing") verifiedStage = "installing";
+            else if (run.planRunId !== plan.planRunId) {
+              // Setup was resumed from the app page under a newer Plan and has
+              // ended. That app reports its own result; this attempt is over.
+              remove();
+              return;
+            }
           }
         } else if (result.backgroundPreparation && plan.operation === "install" &&
           plan.runnerComputeProvider === "operator" && result.totalInstallMaximumMicros === 200_000 &&

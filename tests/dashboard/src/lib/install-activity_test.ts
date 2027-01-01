@@ -200,7 +200,7 @@ describe("install activity pointers", () => {
       new Response(child.stderr).text(),
     ]);
     expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
-    expect(stderr).toContain("8 pass");
+    expect(stderr).toContain("10 pass");
     expect(stderr).toContain("0 fail");
   }, 10_000);
 });
@@ -397,6 +397,42 @@ describe("install activity pointers", () => {
       }
     });
   });
+
+  test.each([["needs_attention", "failed"], ["installing", "running"]])(
+    "a setup resumed from the app page does not leave the original attempt unresolved (%s)", async (state, status) => {
+      installWindow();
+      installDocument();
+      rememberInstallActivity(owner, ATTEMPT_ID);
+      // The app page reviews the rest under a new Plan, so the latest Apply
+      // names that Plan. The server reports no background receipt here.
+      const resumed = { id: "run-apply-2", type: "apply", status, capsuleId: CAPSULE_ID,
+        workspaceId: owner.workspaceId, planRunId: "run-plan-2" };
+      resetAppOwnershipCache();
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const { pathname } = new URL(String(input), "https://dashboard.test");
+        if (pathname.endsWith("/apps")) return Response.json({ projection: "home", apps: [] });
+        if (pathname.includes(`/install-plans/${ATTEMPT_ID}`)) {
+          return Response.json({ ...failedPlanResponse(), backgroundInstall: undefined });
+        }
+        if (pathname.endsWith(`/capsules/${CAPSULE_ID}/app`)) {
+          return Response.json(capsuleAppResponse({ applied: true, state, latestRun: resumed }));
+        }
+        if (pathname.endsWith("/runs/run-apply-2")) return Response.json({ run: resumed });
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+      await solid.createRoot(async (dispose: () => void) => {
+        const reader = followInstallActivity(() => owner, () => () => true);
+        try {
+          await settle(50);
+          expect(reader.unavailable()).toBe(false);
+          expect(reader.activities().map((activity) => activity.stage))
+            .toEqual(state === "installing" ? ["installing"] : []);
+          expect(readInstallActivityIds(owner)).toEqual(state === "installing" ? [ATTEMPT_ID] : []);
+        } finally {
+          dispose();
+        }
+      });
+    });
 
   test("removes failed receipt when getCapsuleApp fails transiently", async () => {
     installWindow();
