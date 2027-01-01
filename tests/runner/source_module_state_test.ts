@@ -184,6 +184,31 @@ describe("module state that comes with a source", () => {
       .toContainEqual({ Key: "sub", Source: "./reviewed", Dir: "reviewed" });
   });
 
+  // A Plan with this State would delete `terraform_data.foreign`.
+  const foreignState = JSON.stringify({
+    version: 4, terraform_version: "1.12.0", serial: 7, lineage: crypto.randomUUID(), outputs: {},
+    resources: [{ mode: "managed", type: "terraform_data", name: "foreign",
+      provider: 'provider["terraform.io/builtin/terraform"]',
+      instances: [{ schema_version: 0, attributes: { id: "foreign", input: null, output: null, triggers_replace: null } }] }],
+  });
+  test.each(ROOTS.flatMap((root) => [[root, "stored"], [root, "built"]] as const))(
+    "a %s root starts without the State file of a %s source", async (root, origin) => {
+      const state = { "terraform.tfstate": foreignState };
+      const { runId } = await run({ ...SOURCE, ...(origin === "stored" ? state : {}) });
+      const extra = origin === "built" ? { sourceBuild: build(state) } : {};
+      const create = await planAndApply(runId, root, extra);
+      expect(create).toMatchObject({ summary: { add: 1, destroy: 0 }, output: { value: "reviewed" } });
+      // The Run's own State is still there for the next one.
+      expect(await planAndApply(runId, root, extra, "update")).toMatchObject({ summary: { add: 0, destroy: 0 } });
+      expect(await planAndApply(runId, root, extra, "destroy")).toMatchObject({ summary: { destroy: 1 } });
+    });
+
+  test("compatibility check ignores the State file of a source", async () => {
+    const { runId, workspace } = await run({ ...SOURCE, "terraform.tfstate": "not a State" });
+    expect((await runCompatibilityCheck(runId, {})).status).toBe("succeeded");
+    await expect(lstat(join(workspace.sourceRoot, "terraform.tfstate"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   test("a remote module without the Runner's seal is refused", async () => {
     const { runId } = await run({ ...REMOTE, ...OTHER, [INDEX]: JSON.stringify({ Modules: [
       { Key: "", Source: "", Dir: "." },

@@ -125,6 +125,8 @@ screen. Commit the actual files instead.
   that matches the module's providers.
 - `.terraform/` is not used. Takosumi leaves it out of the stored source and prepares modules
   and providers itself.
+- A `terraform.tfstate` in the repository is not used. Takosumi keeps the State of each
+  install itself.
 
 ## Size limits
 

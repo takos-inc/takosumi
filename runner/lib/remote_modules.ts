@@ -667,8 +667,12 @@ export async function removeSourceDataDirectories(root: string, signal?: AbortSi
  * the backend, so a stored source or a source build must not provide any of it.
  * Without the directory, OpenTofu loads the modules that the source itself
  * names, and a remote module without a seal stays unresolved and is refused.
+ *
+ * The same holds for a State file. A Run restores its own State after this, and
+ * a first Plan would delete what the file of a source calls its resources.
  */
 export async function retainSealedModules(selectedRoot: string): Promise<void> {
+  await rm(join(selectedRoot, "terraform.tfstate"), { recursive: true, force: true });
   const dataDirectory = join(selectedRoot, ".terraform");
   const sealed = await verifyMaterializedRemoteModules(selectedRoot).catch(() => null);
   if (!sealed) return await rm(dataDirectory, { recursive: true, force: true });
