@@ -822,7 +822,8 @@ does not confirm that cloud resources or charges ended.
 
 The view also lists every launchable screen (`screens`), the adopted version and
 the newest snapshot of the same ref (`version.current`, `version.latest`,
-`updateAvailable`, `stale`, `autoUpdate`), in-progress work (`progress`), the
+`updateAvailable`, `stale`, `autoUpdate`; see
+[After a failed update](#after-a-failed-update)), in-progress work (`progress`), the
 newest Run (`latestRun`) and the uninstall terms (`uninstall.mode`, the
 `graceDays` that apply before anything is scheduled, and
 `scheduled.deleteAfter` once scheduled). `links.uses` lists outgoing links and
@@ -1837,6 +1838,18 @@ evaluate Capsule auto-update when the Capsule opted in. `manual_plan` prepares
 a user-reviewed plan and does not independently start another auto-update
 plan/apply. Continue only after the returned SourceSyncRun is `succeeded` and
 its `sourceSnapshotId` is present in the Source snapshot list.
+
+#### After a failed update
+
+A failed apply can change some resources before it stops. Takosumi then saves
+that partial state as a StateVersion and `currentStateVersionId` names it, but
+the version the app runs is still the one of the last successful apply.
+`adoptedSourceRevision` and `version.current` keep naming that version. The app
+view adds `version.lastChangeFailed: true` and `version.current.appliedAt`, and
+`version.latest` follows the ref of the failed update, so `updateAvailable`
+stays true until an update succeeds. In one app's StateVersion reads,
+`applyFailed: true` marks a state saved by an apply that did not finish. It is
+not a version to go back to.
 
 ## OIDC / Workload Identity
 

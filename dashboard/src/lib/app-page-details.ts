@@ -202,7 +202,7 @@ export function appRunHistory(input: {
     // A failed Apply can keep a partial State. Resuming it is planned as a
     // rollback to that State, but returns to no completed version.
     const partial = (item: PublicStateVersion | undefined) =>
-      item !== undefined && runsById.get(item.createdByRunId)?.status === "failed";
+      item !== undefined && (item.applyFailed === true || runsById.get(item.createdByRunId)?.status === "failed");
     const last = earlier.at(-1);
     if (plan?.type === "plan" && plan.capsuleId === run.capsuleId &&
       plan.workspaceId === run.workspaceId && plan.origin?.kind === "rollback" &&

@@ -38,6 +38,7 @@ const SESSION = "sess_owned_revision";
 const PINNED = "a17e4f883cb90a1b2c3d4e5f60718293a4b5c6d7";
 const MAIN_HEAD = "0123456789abcdef0123456789abcdef01234567";
 const MOVED_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
+const NEXT_HEAD = "d".repeat(40);
 const PLAN_DIGEST = `sha256:${"1".repeat(64)}`;
 const LOCK_DIGEST = `sha256:${"2".repeat(64)}`;
 const STATE_DIGEST = `sha256:${"3".repeat(64)}`;
@@ -842,6 +843,94 @@ for (const kind of BACKENDS) {
         diagnostic: { code: "revision_already_current" },
       });
     }
+  });
+
+  test(`[${kind}] a failed update never becomes the current version, and the next one is still offered`, async () => {
+    for (const [installRef, target, next] of [
+      // A branch that moves, and releases that each pin one commit.
+      ["main", "main", "main"],
+      [PINNED, MAIN_HEAD, NEXT_HEAD],
+    ] as const) {
+      const branch = installRef === "main";
+      const [commitA, commitB, commitC] = branch
+        ? [MAIN_HEAD, MOVED_HEAD, NEXT_HEAD] : [PINNED, MAIN_HEAD, NEXT_HEAD];
+      const fixture = await ownedAppFixture(kind, installRef);
+      const base = `/api/v1/capsules/${fixture.capsuleId}`;
+      const read = async (path: string) => {
+        const response = await fixture.route("GET", path);
+        expect(response.status).toBe(200);
+        return await response.json();
+      };
+      const facts = async () => ({
+        version: (await read(`${base}/app`)).app.version,
+        capsule: (await read(base)).capsule,
+        listed: (await read(`/api/v1/workspaces/${fixture.workspace.id}/capsules`)).capsules
+          .find((row: { id: string }) => row.id === fixture.capsuleId),
+        states: (await read(`${base}/state-versions`)).stateVersions as { id: string; createdAt: string; applyFailed?: true }[],
+      });
+      const update = async (ref: string, key: string, fails: boolean) => {
+        const planned = await fixture.settle(await fixture.createRevision(ref, `${key}-${installRef}`));
+        expect(planned.body.revisionPlan.phase).toBe("reviewable");
+        fixture.setApplyFails(fails);
+        expect((await fixture.applyPlanRun(planned.body.revisionPlan.planRunId as string)).run.status)
+          .toBe(fails ? "failed" : "succeeded");
+      };
+
+      const installed = await facts();
+      expect(installed.version.current.commit).toBe(commitA);
+      expect(installed.version).not.toHaveProperty("lastChangeFailed");
+      expect(installed.version.current).not.toHaveProperty("appliedAt");
+      const good = installed.states[0]!;
+
+      // The second failure starts from the state that the first one left.
+      for (const attempt of ["first", "second"]) {
+        if (branch) fixture.branchHeads.set("main", commitB);
+        await update(target, attempt, true);
+        const failed = await facts();
+        expect(failed.capsule.currentStateVersionId).not.toBe(good.id);
+        expect(failed.version).toMatchObject({
+          current: { ref: installRef, commit: commitA, appliedAt: good.createdAt },
+          latest: { ref: target, commit: commitB },
+          lastChangeFailed: true,
+          updateAvailable: true,
+        });
+        for (const capsule of [failed.capsule, failed.listed]) {
+          expect(capsule.adoptedSourceRevision.resolvedCommit).toBe(commitA);
+          expect(Object.keys(capsule.adoptedSourceRevision).sort())
+            .toEqual(["path", "ref", "resolvedCommit", "sourceSnapshotId"]);
+        }
+        expect(failed.states.filter((state) => !state.applyFailed).map((state) => state.id)).toEqual([good.id]);
+        const current = await read(`/api/v1/state-versions/${failed.capsule.currentStateVersionId}`);
+        expect(current.stateVersion.applyFailed).toBe(true);
+      }
+
+      if (branch) fixture.branchHeads.set("main", commitC);
+      await update(next, "repaired", false);
+      const repaired = await facts();
+      expect(repaired.version).toMatchObject({ current: { commit: commitC }, updateAvailable: false });
+      expect(repaired.version).not.toHaveProperty("lastChangeFailed");
+      expect(repaired.capsule.adoptedSourceRevision.resolvedCommit).toBe(commitC);
+      expect(repaired.states.filter((state) => state.applyFailed)).toHaveLength(2);
+      expect(repaired.states.find((state) => state.id === repaired.capsule.currentStateVersionId))
+        .not.toHaveProperty("applyFailed");
+
+      // Going back to an older version is a change too, but never an update.
+      if (!branch) {
+        await update(PINNED, "return", true);
+        expect((await facts()).version).toMatchObject({
+          current: { commit: commitC }, lastChangeFailed: true, updateAvailable: false,
+        });
+      }
+    }
+  });
+
+  test(`[${kind}] an install that never finished has no current version`, async () => {
+    const fixture = await ownedAppFixture(kind, "main", { initialApplyFails: true });
+    const { app } = await (await fixture.route("GET", `/api/v1/capsules/${fixture.capsuleId}/app`)).json();
+    expect(app.version).toMatchObject({ lastChangeFailed: true, updateAvailable: false, latest: { ref: "main" } });
+    expect(app.version).not.toHaveProperty("current");
+    const { capsule } = await (await fixture.route("GET", `/api/v1/capsules/${fixture.capsuleId}`)).json();
+    expect(capsule).not.toHaveProperty("adoptedSourceRevision");
   });
 
   test(`[${kind}] checking a commit-pinned owned app for a new version ends as already current, without a Source sync`, async () => {

@@ -163,7 +163,7 @@ import type {
 } from "takosumi-contract/sources";
 import type {
   AppExecutionApproval,
-  CapsuleAdoptedSourceRevision,
+  CapsuleStateSourceRevision,
   CapsuleAppVersion,
   CapsuleCompatibilityReport,
   CapsuleCompatibilityReportResponse,
@@ -969,7 +969,7 @@ export interface TakosumiOperations {
   getCapsule(id: string): Promise<GetCapsuleResponse>;
   getCapsuleAdoptedSourceRevision(
     capsuleId: string,
-  ): Promise<CapsuleAdoptedSourceRevision | undefined>;
+  ): Promise<CapsuleStateSourceRevision | undefined>;
   /** Whether the host refuses to update the app to this commit. */
   isCapsuleUpdateHeld?(capsuleId: string, targetCommit: string): Promise<boolean>;
   readDestroyedCapsuleReinstallSource?(
@@ -993,6 +993,9 @@ export interface TakosumiOperations {
   listStateVersionsByWorkspace(
     workspaceId: string,
   ): Promise<readonly StateVersion[]>;
+  listUnfinishedStateVersionIds(
+    stateVersions: readonly Pick<StateVersion, "id" | "createdByRunId">[],
+  ): Promise<readonly string[]>;
   getStateVersion(id: string): Promise<GetStateVersionResponse>;
   /** OSS-owned value-free inventory for the current Capsule apply lineage. */
   getCurrentResourceInventory(
@@ -2328,6 +2331,8 @@ export async function createTakosumiService(
       opentofuController.listStateVersionsByIds(ids),
     listStateVersionsByWorkspace: (workspaceId) =>
       opentofuController.listStateVersionsByWorkspace(workspaceId),
+    listUnfinishedStateVersionIds: (stateVersions) =>
+      opentofuController.listUnfinishedStateVersionIds(stateVersions),
     getStateVersion: (id) => opentofuController.getStateVersion(id),
     getCurrentResourceInventory: (capsuleId) =>
       opentofuController.getCurrentResourceInventory(capsuleId),

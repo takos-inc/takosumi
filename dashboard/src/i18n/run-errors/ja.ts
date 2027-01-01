@@ -35,6 +35,8 @@ export const jaRunErrors = {
   "runError.hostPaymentRequired": "接続先のアカウントに有効な契約または支払い方法がないため、断られました。接続先のアカウントで、契約と支払い方法を確認してください。",
   "runError.hostTermsChanged": "接続先の利用条件が変わったため、断られました。接続先のアカウントで新しい条件に同意してから、もう一度内容を確認してください。",
   "runError.hostRateLimited": "接続先への操作が多すぎるため、断られました。時間をおいてから、もう一度お試しください。",
+  "runError.hostCodeCannotStart": "このバージョンのコードを起動できませんでした。アプリの開発元による修正が必要です。一部の変更はすでに適用されている可能性があります。",
+  "runError.hostOperationFailed": "接続先で変更を実行できませんでした。一部の変更はすでに適用されている可能性があります。やり直しても続く場合は、詳細から実行の記録を確認してください。",
   "runError.hostRefusalCta": "理由と対処を見る",
   "runError.billingReviewCta": "契約と利用上限を確認する",
   "runError.billingSetupCta": "支払い方法を登録する",

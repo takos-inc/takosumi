@@ -2702,6 +2702,25 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     });
   }
 
+  async getFailedApplyRunsByIds(ids: readonly string[]): Promise<readonly ApplyRun[]> {
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return [];
+    const rows: StoredRunRecord[] = [];
+    for (let offset = 0; offset < uniqueIds.length; offset += PLAN_RUN_LOOKUP_BATCH_SIZE) {
+      rows.push(...await this.#pgManyJson<StoredRunRecord>(pgSchema.runs, pgSchema.runs.runJson, {
+        where: and(
+          inArray(pgSchema.runs.id, uniqueIds.slice(offset, offset + PLAN_RUN_LOOKUP_BATCH_SIZE)),
+          inArray(pgSchema.runs.kind, [...RUN_KINDS_APPLY]),
+          eq(pgSchema.runs.status, "failed"),
+        ),
+      }));
+    }
+    return rows
+      .map(publicStoredRun)
+      .filter(isApplyRunRecord)
+      .map((run) => coerceRunRowStatus(run)!);
+  }
+
   async getApplyRun(id: string): Promise<ApplyRun | undefined> {
     const run = await this.#getRun<StoredRunRecord>(id, RUN_KINDS_APPLY);
     return coerceRunRowStatus(

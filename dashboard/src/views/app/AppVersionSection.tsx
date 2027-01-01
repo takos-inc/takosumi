@@ -155,10 +155,16 @@ export default function AppVersionSection(props: {
       ? versionLabel(props.version.latest.ref, props.version.latest.commit)
       : undefined;
   };
-  // Previous applied versions, newest first. The current one is not offered.
+  const changeFailed = () => props.version.lastChangeFailed === true;
+  // The state of a failed change is newer than the version the app runs.
+  const appliedAt = () => changeFailed() ? props.version.current?.appliedAt : props.currentStateVersion?.createdAt;
+  const exportable = () => props.exportState && props.currentStateVersion?.id === props.currentStateVersionId
+    ? props.currentStateVersion : undefined;
+  // Previous applied versions, newest first. The current state is not offered,
+  // nor is one that a failed change left behind.
   const previous = createMemo(() =>
     [...props.stateVersions]
-      .filter((version) => version.id !== props.currentStateVersionId)
+      .filter((version) => version.id !== props.currentStateVersionId && !version.applyFailed)
       .sort((a, b) => b.generation - a.generation),
   );
   const shownPrevious = () =>
@@ -242,23 +248,23 @@ export default function AppVersionSection(props: {
             </dd>
           </div>
         </Show>
-        <Show when={props.currentStateVersion}>
-          {(version) => (
-            <div>
-              <dt>{t("app.version.appliedAt")}</dt>
-              <dd>
-                <RelativeTime iso={version().createdAt} />
-                <Show when={props.exportState && version().id === props.currentStateVersionId}>
+        <Show when={appliedAt() || exportable()}>
+          <div>
+            <dt>{t("app.version.appliedAt")}</dt>
+            <dd>
+              <Show when={appliedAt()}>{(at) => <RelativeTime iso={at()} />}</Show>
+              <Show when={exportable()}>
+                {(version) => <>
                   {" "}
                   <a href={`/account/state-export?${new URLSearchParams({
                     workspaceId: version().workspaceId, capsuleId: version().capsuleId,
                   })}`} rel="external" target="_self" data-testid="state-export">
                     {t("app.version.exportState")}
                   </a>
-                </Show>
-              </dd>
-            </div>
-          )}
+                </>}
+              </Show>
+            </dd>
+          </div>
         </Show>
       </dl>
 
@@ -272,9 +278,17 @@ export default function AppVersionSection(props: {
       </Show>
       <Show when={!props.existingChange}>
       <div class="ap-callout" classList={{ "ap-callout-info": updateAvailable() }} data-testid="app-update">
-        <Show when={saved() || updateAvailable()}>
+        <Show when={saved() || updateAvailable() || changeFailed()}>
           <div>
-            <strong>{saved() ? t("app.version.savedSettings") : t("app.version.updateAvailable")}</strong>
+            <Show when={changeFailed()}>
+              <div data-testid="app-last-change-failed">
+                <strong>{t("app.version.lastChangeFailed")}</strong>
+                <p>{t("app.version.lastChangeFailedHint")}</p>
+              </div>
+            </Show>
+            <Show when={saved() || !changeFailed()}>
+              <strong>{saved() ? t("app.version.savedSettings") : t("app.version.updateAvailable")}</strong>
+            </Show>
             <Show when={newVersion()}>
               {(label) => (
                 <p class="ap-version-target">

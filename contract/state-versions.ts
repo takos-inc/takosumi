@@ -3,7 +3,8 @@
  *
  * A StateVersion is one persisted Capsule tfstate generation. A successful
  * apply Run records one StateVersion generation and the Output produced by
- * `tofu output -json`.
+ * `tofu output -json`. A failed apply Run records one without an Output when
+ * it changed something before it failed.
  */
 
 /**
@@ -30,6 +31,11 @@ export interface StateVersion {
  * identity, ownership, generation, provenance, and creation time.
  */
 export interface PublicStateVersion {
+  /**
+   * The apply that saved this state did not finish, so it is not a version to
+   * go back to. Given by the reads of one app's StateVersions.
+   */
+  readonly applyFailed?: true;
   readonly id: string;
   readonly workspaceId: string;
   readonly capsuleId: string;

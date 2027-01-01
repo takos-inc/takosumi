@@ -160,6 +160,8 @@ const HOST_REFUSALS = {
   readonly payment: boolean;
 }>;
 const HOST_PROBLEM_TYPE = /https:\/\/(takoform\.com\/v1|takoserver\.com)\/problems\/([a-z-]+)(?![\w/?#.-])/gu;
+/** A provider's line for an operation that the destination accepted and then reported as failed. */
+const HOST_OPERATION_FAILED = /\bOperation \S+ failed \(code ([a-z][a-z0-9_.-]*), effect [a-z_-]+\)/gu;
 /** Failures that say nothing more than which step failed. */
 const GENERIC_HINTS: ReadonlySet<MessageKey> = new Set(["runError.applyFailed", "runError.planFailed", "runError.runFailed"]);
 
@@ -256,6 +258,13 @@ function translateRunHint(key: MessageKey): string {
   return rendered === key ? t("run.summary.failedHint") : rendered;
 }
 
+/** The codes of failed operations. OpenTofu wraps and frames the provider's text. */
+function hostOperationFailures(diagnostics: RunDiagnostics | undefined): readonly string[] {
+  return (diagnostics ?? []).flatMap(({ message, detail }) =>
+    [...`${message ?? ""} ${detail ?? ""}`.replace(/[\s│|]+/gu, " ").matchAll(HOST_OPERATION_FAILED)]
+      .map(([, code]) => code ?? ""));
+}
+
 /** Friendly failure hint for a run summary, never exposing the raw error code. */
 export function runFailureHint(
   errorCode: string | undefined,
@@ -275,6 +284,11 @@ export function runFailureHint(
         return translateRunHint("runError.allowanceExhausted");
       }
     }
+  }
+  const operations = hostOperationFailures(diagnostics);
+  if (operations.length > 0) {
+    return translateRunHint(operations.includes("invalid_bundle")
+      ? "runError.hostCodeCannotStart" : "runError.hostOperationFailed");
   }
   return translateRunHint(knownHint(errorCode) ?? "run.summary.failedHint");
 }

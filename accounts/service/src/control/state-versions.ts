@@ -106,7 +106,6 @@ import {
   parseControlPageParams,
   publicApplyActionResponse,
   publicCompatibilityReportResponse,
-  publicStateVersion,
   publicCapsule,
   publicPlanActionResponse,
   publicRun,
@@ -136,6 +135,7 @@ import {
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { decodeCursor, pageSorted } from "takosumi-contract/pagination";
 import { base64UrlEncodeBytes } from "../encoding.ts";
+import { publicAppStateVersions } from "./capsule-reads.ts";
 import { requireOwnerForDelegateCodeChange, requireResourceAccess } from "./app-authorization.ts";
 
 export async function handleStateVersions(
@@ -171,7 +171,7 @@ export async function handleStateVersions(
     }
     if (segments.length === 2) {
       if (method !== "GET") return methodNotAllowed("GET");
-      return json({ stateVersion: publicStateVersion(stateVersion) });
+      return json({ stateVersion: (await publicAppStateVersions(operations, [stateVersion]))[0] });
     }
     if (reviewCurrentState) {
       if (method !== "POST") return methodNotAllowed("POST");

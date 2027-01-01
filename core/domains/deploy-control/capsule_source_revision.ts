@@ -66,6 +66,58 @@ export async function getCapsuleAdoptedSourceSnapshot(
     stateVersion,
     new Set(),
   );
+  return await sourceSnapshotForPlan(store, capsule, planRun);
+}
+
+/** Failed changes in a row to look behind for the last finished one. */
+const MAX_UNFINISHED_APPLIES = 32;
+
+/**
+ * Whether this Apply failed before the provider finished its changes. A later
+ * failure, such as a post-apply step, leaves the new version in place.
+ */
+export function applyDidNotFinish(
+  apply: Pick<ApplyRun, "status" | "executionEvidence" | "auditEvents">,
+): boolean {
+  return apply.status === "failed" &&
+    apply.executionEvidence?.outcome !== "committed" &&
+    !apply.auditEvents.some((event) =>
+      event.type === "apply.failed" && event.data?.providerApplySucceeded === true);
+}
+
+/**
+ * The last finished version behind a current state that a failed Apply saved.
+ * Returns undefined when the Apply of the current state finished. Planning
+ * keeps using the adopted snapshot, because that is what the state contains.
+ */
+export async function getCapsuleUnfinishedApply(
+  store: CapsuleSourceRevisionReader,
+  capsule: Capsule,
+): Promise<{ readonly lastFinished?: { readonly snapshot: SourceSnapshot; readonly appliedAt: string } } | undefined> {
+  if (capsule.status === "destroyed" || !capsule.currentStateVersionId) return undefined;
+  let state = await store.getStateVersion(capsule.currentStateVersionId);
+  for (let failed = 0; state && failed <= MAX_UNFINISHED_APPLIES; failed += 1) {
+    assertStateVersionScope(capsule, state, failed === 0);
+    const lineage = await planForStateVersion(store, capsule, state, new Set());
+    if (!lineage.apply || !applyDidNotFinish(lineage.apply)) {
+      return failed === 0 ? undefined : { lastFinished: {
+        snapshot: await sourceSnapshotForPlan(store, capsule, lineage.plan),
+        appliedAt: state.createdAt,
+      } };
+    }
+    const baseId = lineage.plan.capsuleCurrentStateVersionId ??
+      lineage.apply.expected.currentStateVersionId;
+    const base = baseId ? await store.getStateVersion(baseId) : undefined;
+    state = base && base.generation < lineage.state.generation ? base : undefined;
+  }
+  return {};
+}
+
+async function sourceSnapshotForPlan(
+  store: CapsuleSourceRevisionReader,
+  capsule: Capsule,
+  planRun: PlanRun,
+): Promise<SourceSnapshot> {
   if (!planRun.sourceSnapshotId) {
     throw lineageMismatch(
       `Capsule ${capsule.id} current PlanRun has no SourceSnapshot provenance`,

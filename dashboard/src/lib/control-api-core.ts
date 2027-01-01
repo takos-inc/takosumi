@@ -514,6 +514,8 @@ export interface CapsuleSourceIdentity {
  * remain on the internal runner seam.
  */
 export interface PublicStateVersion {
+  /** The apply that saved this state did not finish. */
+  readonly applyFailed?: true;
   readonly id: string;
   readonly workspaceId: string;
   readonly capsuleId: string;

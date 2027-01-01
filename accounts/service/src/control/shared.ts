@@ -38,6 +38,8 @@ import type {
   CapsuleUninstallRequester,
   CreateSourceCompatibilityCheckRequest,
   PublicCapsuleCompatibilityReportResponse,
+  CapsuleAdoptedSourceRevision,
+  CapsuleStateSourceRevision,
 } from "takosumi-contract/capsules";
 import type { ListCredentialRecipesResponse } from "takosumi-contract/credential-recipes";
 import type { RunReadWaiter } from "./run-read-deadline.ts";
@@ -300,6 +302,19 @@ export function publicCapsule(capsule: PublicCapsuleInput): PublicCapsule {
   return currentStateVersionId
     ? { ...safeRecord, currentStateVersionId }
     : safeRecord;
+}
+
+/** The revision of the last successful Apply, without the saved-state facts. */
+export function finishedSourceRevision(
+  state: CapsuleStateSourceRevision | undefined,
+): CapsuleAdoptedSourceRevision | undefined {
+  const finished = state?.unfinishedApply ? state.unfinishedApply.lastFinished : state;
+  return finished && {
+    sourceSnapshotId: finished.sourceSnapshotId,
+    ref: finished.ref,
+    path: finished.path,
+    resolvedCommit: finished.resolvedCommit,
+  };
 }
 
 /**

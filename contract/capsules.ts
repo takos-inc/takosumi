@@ -331,6 +331,20 @@ export interface CapsuleAdoptedSourceRevision {
 }
 
 /**
+ * The Git revision that the current state came from, as the control plane plans
+ * from it. A failed Apply can save partial state, so this revision is not
+ * always the one the app runs. Server-internal; clients get the revision of
+ * the last finished Apply as `adoptedSourceRevision`.
+ */
+export interface CapsuleStateSourceRevision extends CapsuleAdoptedSourceRevision {
+  /** Present only when the Apply that saved the current state did not finish. */
+  readonly unfinishedApply?: {
+    /** The last revision whose Apply finished; absent when there is none. */
+    readonly lastFinished?: CapsuleAdoptedSourceRevision & { readonly appliedAt: string };
+  };
+}
+
+/**
  * The Capsule's frozen derivation scope. A Capsule created before stage 9.0
  * has no stored value yet and derives from its Workspace id, which is exactly
  * the value the backfill stores, so the result never changes.
@@ -932,14 +946,24 @@ export interface CapsuleAppVersion {
     /** Public metadata-only stable-tag lookup is safe without starting a Run. */
     readonly publicStableLookup?: true;
   };
-  /** The version the current successful apply adopted. */
+  /** The version of the last successful apply. Absent before the first one. */
   readonly current?: {
     readonly sourceSnapshotId: string;
     readonly ref: string;
     readonly path: string;
     readonly commit: string;
+    /** Given with `lastChangeFailed`; otherwise the current StateVersion tells. */
+    readonly appliedAt?: string;
   };
-  /** The newest snapshot fetched for the current ref (may equal `current`). */
+  /**
+   * The last change did not finish, and part of it may be in place. `current`
+   * is still the version before that change.
+   */
+  readonly lastChangeFailed?: true;
+  /**
+   * The newest snapshot fetched for the current ref (may equal `current`).
+   * After a failed update this follows the ref of that update.
+   */
   readonly latest?: {
     readonly sourceSnapshotId: string;
     readonly ref: string;
