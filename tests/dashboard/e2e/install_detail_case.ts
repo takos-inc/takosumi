@@ -7636,6 +7636,122 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).toEqual([...before, "POST " + path]);
     });
     }
+    for (const refresh of ["succeeds", "fails", "reports the failure"] as const) {
+    test(`a resumed first install drops its old failure once applied when the app refresh ${refresh}`, async ({ page }) => {
+      const f = await detailFixture(page, base);
+      const reviewPath = "/api/v1/state-versions/sv_inline/rollback-plan-if-current";
+      const resumePlanId = "plan_" + "7".repeat(64);
+      const resumeApplyId = "run_resume_apply_e2e";
+      const evidence = (runId: string, planRunId: string, outcome: string, stateVersionId: string) => ({
+        format: "takosumi.run-execution-evidence/v1", action: "apply", outcome, runId, planRunId,
+        receipt: { operationId: runId, version: 1, fence: 1 }, commit: { stateVersionId },
+      });
+      const shared = { workspaceId: "ws_alpha", capsuleId: capId, sourceSnapshotId: "snap_inline",
+        compatibilityReportId, createdBy: "portable-e2e", createdAt: now };
+      const failedApply = { ...shared, id: applyId, planRunId: planId, type: "apply", status: "failed",
+        errorCode: "runner_apply_failed",
+        executionEvidence: evidence(applyId, planId, "provider_failed_state_persisted", "sv_inline") };
+      const resumePlan = { ...shared, id: resumePlanId, type: "plan", status: "succeeded", baseStateGeneration: 1,
+        policyStatus: "pass", origin: { kind: "rollback", stateVersionId: "sv_inline" },
+        summary: { add: 1, change: 0, destroy: 0 },
+        planResources: [{ address: "cloudflare_d1_database.data", type: "cloudflare_d1_database", actions: ["create"] }],
+        applyExpected: { planId: resumePlanId, capsuleId: capId, currentStateVersionId: "sv_inline",
+          runnerId: "default", sourceDigest: "source", variablesDigest: "vars", policyDecisionDigest: "policy",
+          planDigest: "plan", planArtifactDigest: "artifact" } };
+      const resumeApply = { ...shared, id: resumeApplyId, planRunId: resumePlanId, type: "apply", status: "succeeded",
+        finishedAt: now, executionEvidence: evidence(resumeApplyId, resumePlanId, "committed", "sv_resumed") };
+      const version = (id: string, generation: number, createdByRunId: string) => ({
+        id, capsuleId: capId, workspaceId: "ws_alpha", environment: "production", generation, createdByRunId, createdAt: now });
+
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      f.fail(true);
+      const staleView = { ...f.appView(), viewerRole: "owner" };
+      f.finish();
+      const installedView = { ...f.appView(), viewerRole: "owner" };
+      let done = false;
+      let refreshes = 0;
+      let refused = 0;
+      const refreshed = Promise.withResolvers<void>();
+      const currentCapsule = () => ({ ...f.capsule(), status: done ? "active" : "error",
+        currentStateGeneration: done ? 2 : 1, currentStateVersionId: done ? "sv_resumed" : "sv_inline" });
+      await page.route("**/api/v1/**", async route => {
+        const req = route.request(), path = new URL(req.url()).pathname;
+        if (path === `/api/v1/capsules/${capId}`) return route.fulfill({ json: { capsule: currentCapsule(),
+          graceDays: 7, operatorApprovalRequired: true, customerApprovalRequired: false,
+          installConfigReAdoption: { authorityGuard: `sha256:${"c".repeat(64)}` } } });
+        if (path === `/api/v1/capsules/${capId}/app`) {
+          if (!done) return route.fulfill({ json: { app: staleView } });
+          const first = refreshes++ === 0;
+          if (first) await refreshed.promise;
+          if (first && refresh === "fails") return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          return route.fulfill({ json: { app: refresh === "reports the failure" ? staleView : installedView } });
+        }
+        if (path === `${reviewPath}-review`) {
+          // The kept State is no longer the current one once the resume is applied.
+          if (done) {
+            refused += 1;
+            return route.fulfill({ status: 409, json: { error: { code: "failed_precondition", message: "Changed inputs" } } });
+          }
+          return route.fulfill({ json: { executionReview: {
+            reviewId: `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`, action: "rollback", capsuleId: capId,
+            runnerProfileId: "selected", computeProvider: "operator", destinationLabel: "Takoserver",
+          } } });
+        }
+        if (path === reviewPath) return route.fulfill({ status: 201, json: { run: resumePlan } });
+        if (path === `/api/v1/runs/${resumePlanId}/apply`) {
+          done = true;
+          return route.fulfill({ status: 201, json: { run: resumeApply } });
+        }
+        if (path === `/api/v1/runs/${applyId}`) return route.fulfill({ json: { run: failedApply } });
+        if (path === `/api/v1/runs/${resumePlanId}`) return route.fulfill({ json: { run: resumePlan } });
+        if (path === `/api/v1/runs/${resumeApplyId}`) return route.fulfill({ json: { run: resumeApply } });
+        if (path === "/api/v1/state-versions/sv_resumed") return route.fulfill({
+          json: { stateVersion: version("sv_resumed", 2, resumeApplyId) } });
+        if (path === `/api/v1/capsules/${capId}/state-versions`) return route.fulfill({ json: { stateVersions: [
+          ...(done ? [version("sv_resumed", 2, resumeApplyId)] : []), version("sv_inline", 1, applyId)] } });
+        if (path === `/api/v1/capsules/${capId}/runs`) return route.fulfill({ json: { runs: [
+          ...(done ? [resumeApply, resumePlan] : []), failedApply] } });
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${capId}#attention`);
+      const problems = page.getByTestId("app-problems");
+      const failure = problems.locator('[data-problem="run_failed"]');
+      await expect(failure).toContainText("The first install stopped partway through", { timeout: 15_000 });
+      await failure.getByRole("button", { name: "Resume", exact: true }).click();
+      await page.getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true }).click();
+      try {
+        await expect(problems).toContainText("Change applied.");
+        await expect.poll(() => refreshes).toBe(1);
+        // The configuration read is already current while the app view is not.
+        await page.waitForTimeout(1_000);
+        await expect(failure).toHaveCount(0);
+        await expect(page.getByTestId("retry-terms-unavailable")).toHaveCount(0);
+        await expect(page.getByTestId("app-primary").getByRole("button")).toHaveCount(0);
+        await expect(page.getByTestId("app-status-pill")).toHaveCount(0);
+        await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
+        expect(refused).toBe(0);
+        await page.screenshot({ path: test.info().outputPath("resumed-before-refresh.png") });
+      } finally {
+        refreshed.resolve();
+      }
+      const stale = page.getByText("Couldn't fetch the latest state.");
+      if (refresh === "fails") {
+        await expect(stale).toBeVisible();
+        await expect(failure).toHaveCount(0);
+        await page.getByRole("button", { name: "Retry", exact: true }).click();
+      }
+      if (refresh === "reports the failure") {
+        await expect(failure).toBeVisible();
+        return;
+      }
+      await expect(stale).toHaveCount(0);
+      await expect(page.getByTestId("app-primary").getByRole("link")).toBeVisible();
+      await expect(page.getByTestId("app-status-pill")).toHaveText("Installed");
+      await expect(failure).toHaveCount(0);
+    });
+    }
     for (const scenario of ["partial", "initial", "superseded", "concurrent"] as const) {
     test({
       partial: "inline retry reviews the partial state retained by its failed Apply",
