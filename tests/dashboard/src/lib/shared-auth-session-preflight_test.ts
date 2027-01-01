@@ -254,6 +254,33 @@ test("a transient Hosted session check recovers on open before dispatching canon
   expect(calls).toEqual([healthPath, healthPath, healthPath, workspacePath]);
 });
 
+test("a session check that never answers is read again, and the protected request is sent once", async () => {
+  jest.useFakeTimers();
+  try {
+    const calls: string[] = [];
+    let health = 0;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "https://app.test").pathname;
+      calls.push(path);
+      if (path !== healthPath) return Promise.resolve(Response.json({ workspace: { id: "ws_current" } }));
+      if (++health > 1) return Promise.resolve(Response.json({ authenticated: true }));
+      // A connection that stopped carrying data: only the abort ends it.
+      return new Promise((_, reject) => init!.signal!.addEventListener("abort", () =>
+        reject(new DOMException("Request was aborted.", "AbortError")), { once: true }));
+    }) as typeof fetch;
+    void probeInitialSharedAuthSession().catch(() => undefined);
+    const result = controlFetch(workspacePath).then(() => "sent", () => "failed");
+    for (let step = 0; step < 15; step++) {
+      jest.advanceTimersByTime(1_000);
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+    }
+    expect(calls).toEqual([healthPath, healthPath, workspacePath]);
+    expect(await result).toBe("sent");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("a retry after Hosted unavailability cannot turn an absent route into an OSS fallback", async () => {
   const calls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {

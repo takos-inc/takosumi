@@ -252,11 +252,10 @@ test.each(["retry", "fallback"])("the cold %s shares the original forty-second d
       jest.advanceTimersByTime(300);
     }
     await secondEntered.promise;
-    expect(signals[1]).toBe(signals[0]);
-    expect(signals[0]?.aborted).toBe(false);
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
     jest.advanceTimersByTime(mode === "retry" ? 700 : 1_000);
     expect(await pending).toMatchObject({ kind: "error", error: { message: "Hosted session probe timed out." } });
-    expect(signals[0]?.aborted).toBe(true);
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
     second.resolve(Response.json(mode === "retry" ? session : { authenticated: true }, { headers: marked }));
     for (let index = 0; index < 12; index++) await Promise.resolve();
     expect(calls).toEqual([coldPath, mode === "retry" ? coldPath : health]);

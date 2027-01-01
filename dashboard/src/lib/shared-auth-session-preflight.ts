@@ -7,6 +7,9 @@ const HEALTH_PATH = "/auth/oidc/session";
 const ABSENCE_HEADER = "x-takosumi-shared-auth-absent";
 export const SHARED_AUTH_READ_HEADER = "x-takosumi-shared-auth-read";
 const HEALTH_DEADLINE_MS = 40_000;
+// A browser can keep using a connection that no longer carries data. Ask once
+// more after this long and take whichever answer arrives first.
+const SECOND_HEALTH_READ_MS = 10_000;
 const RECENT_READ_PROBE_MS = 5_000;
 const HOSTED_SESSION_RETRY_MS = [300, 900, 1_800] as const;
 const INITIAL_TAB_LOCK = "takosumi.dashboard-session.initial";
@@ -233,16 +236,25 @@ async function coordinateInitialDashboardRead<T>(signal: AbortSignal, read: () =
 
 async function readHealth(signal: AbortSignal, assertCurrent?: () => void): Promise<RoutePresence> {
   try {
-    return await retryHostedSessionRead(signal, async () => {
-      assertCurrent?.();
-      const response = await fetch(HEALTH_PATH, {
-        method: "GET",
-        headers: { accept: "application/json" },
-        credentials: "include",
-        cache: "no-store",
-        signal,
-      });
-      return parseHealth(response, await readBody(response));
+    return await retryHostedSessionRead(signal, () => {
+      const read = async () => {
+        assertCurrent?.();
+        const response = await fetch(HEALTH_PATH, {
+          method: "GET",
+          headers: { accept: "application/json" },
+          credentials: "include",
+          cache: "no-store",
+          signal,
+        });
+        return parseHealth(response, await readBody(response));
+      };
+      let timer: ReturnType<typeof setTimeout>;
+      return Promise.race([
+        read(),
+        new Promise<RoutePresence>((resolve) => {
+          timer = setTimeout(() => resolve(read()), SECOND_HEALTH_READ_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
     }, (route) => route === "absent");
   } catch (error) {
     if (error instanceof SharedAuthSessionPreflightError) throw error;

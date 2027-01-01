@@ -1197,12 +1197,25 @@ export function InstallScreen(props: {
   const [hostConnections] = createResource(hostOriginScope, async (scope) => {
     const current = plan()!;
     const session = currentSessionCheck();
-    const isCurrent = () => !disposed && session() && hostOriginScope() === scope;
-    const connections = await listConnections(current.workspaceId || undefined, { cache: "no-store", isCurrent });
+    const connections = await listConnections(current.workspaceId || undefined, {
+      cache: "no-store", isCurrent: () => !disposed && session() && hostOriginScope() === scope,
+    });
+    const isCurrent = () => {
+      const now = plan();
+      return !disposed && session() && hostOriginScope() !== undefined && now?.id === current.id &&
+        now.createdBy === current.createdBy && now.workspaceId === current.workspaceId;
+    };
     return { isCurrent, connections };
   });
+  // The plan advances about once a second while it is prepared, and each step
+  // reads the list again. Keep the last answer for the same plan, person and
+  // Workspace meanwhile, so a destination does not lose its address and regain it.
+  const hostRead = createMemo<{ isCurrent: () => boolean; connections: Awaited<ReturnType<typeof listConnections>> } | undefined>((last) => {
+    if (hostConnections.error) return undefined;
+    return settledOrUndefined(hostConnections) ?? last;
+  });
   const hostOriginFor = (selected: { readonly id: string; readonly status?: string }, providerSource: string) => {
-    const read = settledOrUndefined(hostConnections);
+    const read = hostRead();
     const current = plan();
     return read?.isCurrent() && current
       ? verifiedInstallHostOrigin(read.connections, selected, providerSource, current.createdBy, current.workspaceId)
