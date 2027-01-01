@@ -3482,6 +3482,86 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.filter((entry) => entry.startsWith("PATCH "))).toEqual([`PATCH ${attemptPath}`]);
       expect(f.mutations.filter((entry) => /\/(approve|apply)$/u.test(entry))).toEqual([]);
     });
+    for (const [language, title, starting, open, manage] of [
+      ["en", "Installed!", "Starting the app…", "Open", "Manage app"],
+      ["ja", "インストール完了！", "アプリを起動しています…", "開く", "アプリを管理"],
+    ] as const) {
+      test(`a finished install offers Open once the app itself answers (${language})`, async ({ page }) => {
+        const f = await detailFixture(page, base);
+        await page.route((url) => url.pathname === "/api/v1/ui-surfaces", (route) => {
+          const surface = JSON.parse(JSON.stringify(PORTABLE_UI_SURFACES.ws_alpha[0]));
+          surface.metadata.ownerRef.id = capId; surface.metadata.id = "if_inline";
+          surface.spec.inputs.url.capsuleId = capId; surface.status.resolvedInputs.url = "https://apps.example.test/inline-app";
+          surface.spec.document.display.icon = "/icons/app.svg";
+          return route.fulfill({ json: { interfaces: [surface] } });
+        });
+        let answers = false;
+        const probes: { readonly url: string; readonly referer: string | undefined }[] = [];
+        await page.context().route("https://apps.example.test/icons/app.svg**", (route) => {
+          probes.push({ url: route.request().url(), referer: route.request().headers().referer });
+          return answers
+            ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' })
+            : route.fulfill({ status: probes.length % 2 ? 503 : 404, contentType: "text/html", body: "<h1>Not ready</h1>" });
+        });
+        await page.addInitScript((value) => localStorage.setItem("tg_lang", value), language);
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.goto(sourceUrl);
+        await page.getByRole("button", { name: language === "ja" ? "インストール" : "Install", exact: true }).click();
+        await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+        const mutations = [...f.mutations];
+        f.finish();
+        const complete = page.getByTestId("install-complete");
+        await expect(complete.getByRole("status").filter({ hasText: starting })).toBeVisible({ timeout: 15_000 });
+        await expect(complete.getByRole("heading", { name: title, exact: true })).toBeVisible();
+        await expect(complete.getByRole("link", { name: open, exact: true })).toHaveCount(0);
+        await expect(complete.getByRole("link", { name: manage, exact: true })).toBeVisible();
+        await expect(complete.getByRole("alert")).toHaveCount(0);
+        await expectNoHorizontalOverflow(page, `app that is starting in ${language}`);
+        await page.screenshot({ path: test.info().outputPath(`app-starting-${language}.png`) });
+        await expect.poll(() => probes.length).toBeGreaterThan(1);
+        answers = true;
+        await expect(complete.getByRole("link", { name: open, exact: true }))
+          .toHaveAttribute("href", "https://apps.example.test/inline-app");
+        await expect(complete.getByText(starting)).toHaveCount(0);
+        // Each try is a new address, so a remembered error page cannot hide the start.
+        expect(new Set(probes.map(({ url }) => url)).size).toBe(probes.length);
+        expect(probes.every(({ referer }) => referer === undefined)).toBe(true);
+        expect(f.mutations).toEqual(mutations);
+      });
+    }
+
+    test("an app that never answers is still offered after a bounded wait", async ({ page }) => {
+      await page.clock.install();
+      const f = await detailFixture(page, base);
+      await page.route((url) => url.pathname === "/api/v1/ui-surfaces", (route) => {
+        const surface = JSON.parse(JSON.stringify(PORTABLE_UI_SURFACES.ws_alpha[0]));
+        surface.metadata.ownerRef.id = capId; surface.metadata.id = "if_inline";
+        surface.spec.inputs.url.capsuleId = capId; surface.status.resolvedInputs.url = "https://apps.example.test/inline-app";
+        surface.spec.document.display.icon = "/icons/app.svg";
+        return route.fulfill({ json: { interfaces: [surface] } });
+      });
+      let probes = 0;
+      await page.context().route("https://apps.example.test/icons/app.svg**", (route) => {
+        probes += 1;
+        return route.fulfill({ status: 503, contentType: "text/html", body: "<h1>Not ready</h1>" });
+      });
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      f.finish();
+      const complete = page.getByTestId("install-complete");
+      const starting = complete.getByRole("status").filter({ hasText: "Starting the app…" });
+      await expect(starting).toBeVisible();
+      await expect(complete.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
+      await page.clock.fastForward(30_000);
+      await expect(complete.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", "https://apps.example.test/inline-app");
+      await expect(starting).toHaveCount(0);
+      await expect(complete.getByRole("heading", { name: "Installed!" })).toBeVisible();
+      await expect(complete.getByRole("alert")).toHaveCount(0);
+      const settled = probes;
+      await page.clock.fastForward(30_000);
+      expect(probes).toBe(settled);
+    });
+
     test("a stalled completion screen can reload just the installed app's screens", async ({ page }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);

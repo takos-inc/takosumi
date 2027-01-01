@@ -69,6 +69,7 @@ export const jaRunReview = {
   "installStore.progress.installWithChanges": "変更してインストール",
   "installStore.progress.externalChanges": "{count}件のリソースを作成します。",
   "installStore.progress.finalizingHuman": "もうすぐ開けます…",
+  "installStore.progress.startingApp": "アプリを起動しています…",
   "installStore.progress.installReviewed": "この内容でインストール",
   "installStore.progress.installingHuman": "インストールしています…",
   "installStore.progress.submitting": "インストールを送信中…",

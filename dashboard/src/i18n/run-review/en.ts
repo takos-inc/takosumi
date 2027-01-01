@@ -71,6 +71,7 @@ export const enRunReview: Record<keyof typeof jaRunReview, string> = {
   "installStore.progress.installWithChanges": "Install with changes",
   "installStore.progress.externalChanges": "This creates {count} resources.",
   "installStore.progress.finalizingHuman": "Almost ready to open…",
+  "installStore.progress.startingApp": "Starting the app…",
   "installStore.progress.installReviewed": "Confirm and install",
   "installStore.progress.installingHuman": "Installing…",
   "installStore.progress.submitting": "Submitting installation…",
