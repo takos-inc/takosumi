@@ -55,12 +55,13 @@ import {
 import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
-import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, hostRefusal, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
 import { hasPlatformExtensionCapability, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
 import { needsInstallRetryContext } from "../../lib/initial-plan-retry.ts";
 import { initialRetryScope, needsRecoveryQuote, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
+import HostRefusalAction from "../../components/run/HostRefusalAction.tsx";
 import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
 import { AppExecutionReviewCancelled } from "../../lib/app-execution-review.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
@@ -644,11 +645,13 @@ export default function InstallExecution(props: Props) {
       current.type === attempt.plan.type;
   };
   const [logsOpen, setLogsOpen] = createSignal(false);
+  // A failed run names its cause only in its diagnostics.
+  const logsWanted = () => logsOpen() || runLatest()?.status === "failed";
   const [logs, { refetch: refetchLogs }] = createResource(
-    () => logsOpen() ? runId() : false,
+    () => logsWanted() ? runId() : false,
     async (id) => {
       const scope = readScope();
-      return { scope, logs: await getRunLogs(id, { isCurrent: () => ownsRead(scope) && logsOpen() }) };
+      return { scope, logs: await getRunLogs(id, { isCurrent: () => ownsRead(scope) && logsWanted() }) };
     },
   );
   const logLatest = createLastGoodValue(logs, (value) => ownsRead(value.scope));
@@ -1496,11 +1499,13 @@ export default function InstallExecution(props: Props) {
           </Show>
         }>
           {(scope) => <InitialRetryButton scope={scope} busy={restarting()} blocked={discarding() || !ownsRead(readScope())}
-            failed={() => Boolean(error())} submit={retryFailedInstall} />}
+            secondary={retryVariant() === "secondary"} failed={() => Boolean(error())} submit={retryFailedInstall} />}
         </Show>
       </Show>
     </Show>
   );
+  const refusal = () => hostRefusal(runLatest()?.errorCode, logLatest()?.logs.diagnostics);
+  const retryVariant = () => refusal() && !refusal()!.retryable ? "secondary" : "primary";
   const canRetryApply = () => isInstall();
   const canRestart = () => Boolean(props.onRestart) && (!isInstall() || !hasSeenApply());
   const closeButton = () => (
@@ -2026,6 +2031,7 @@ export default function InstallExecution(props: Props) {
                 <p>{billingReadOnly() && isBillingOrPaymentFailure(current().errorCode, logLatest()?.logs.diagnostics)
                   ? t("installStore.runnerReadOnly") : runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
+                  <HostRefusalAction refusal={refusal()} billingReadOnly={billingReadOnly()} />
                   <Show when={billingSetupUrlForRunFailure(current().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.runnerComputeProvider })}>
                     {(setupUrl) => (
                       <Button
@@ -2042,7 +2048,7 @@ export default function InstallExecution(props: Props) {
                   </Show>
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
                     {offerRetry(() => (
-                      <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
+                      <Button type="button" variant={retryVariant()} busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
                     ))}
                   </Show>
                   <Show when={planBillingDenied()}>
@@ -2059,7 +2065,7 @@ export default function InstallExecution(props: Props) {
                   </Show>
                   <Show when={!planBillingDenied() && !applyRequiresRecovery() && isInstall() && isReviewRun(current().type)}>
                     {offerRetry(() => (
-                      <Button type="button" variant="primary" busy={restarting()} disabled={discarding()}
+                      <Button type="button" variant={retryVariant()} busy={restarting()} disabled={discarding()}
                         onClick={() => void (canRestart() ? restartWithLatestSource() : retryFailedInstall())}>
                         {canRestart() ? (props.restartLabel ?? t("installStore.restartWithLatestSource")) : t("installStore.retryInstall")}
                       </Button>
@@ -2074,7 +2080,7 @@ export default function InstallExecution(props: Props) {
                   <Show when={!planBillingDenied() && !applyRequiresRecovery() && !isInstall() && canRestart()}>
                     <Button
                       type="button"
-                      variant="primary"
+                      variant={retryVariant()}
                       busy={restarting()}
                       disabled={discarding()}
                       onClick={() => void restartWithLatestSource()}

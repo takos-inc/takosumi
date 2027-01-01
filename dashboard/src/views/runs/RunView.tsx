@@ -81,6 +81,7 @@ import {
 } from "../../lib/labels.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import {
+  hostRefusal,
   runApplyRequiresRecovery,
   runFailureHint,
   runFailureShowsHealthyStillRunning,
@@ -1304,6 +1305,11 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     providerRows().filter(providerResolutionNeedsAttention),
   );
   const diagnosticRows = createMemo(() => logData()?.diagnostics ?? []);
+  const runHostRefusal = createMemo(() => {
+    const r = runLatest();
+    return r?.status === "failed" && !accessIssueForRun(r, diagnosticRows())
+      ? hostRefusal(r.errorCode, diagnosticRows()) : undefined;
+  });
   const connectionVerificationRequired = createMemo(() => {
     const r = runLatest();
     return r ? accessIssueForRun(r, diagnosticRows()) !== undefined : false;
@@ -2427,6 +2433,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                           canRestartFailedInitialPlan={canRestartFailedInitialPlan}
                           failedPlanNeedsCapsuleRetry={failedPlanNeedsCapsuleRetry}
                           ordinaryRetryAllowed={ordinaryRetryAllowed}
+                          hostRefusal={runHostRefusal}
                           cancellable={cancellable}
                           applied={applied}
                           costLoading={() => cost.loading}

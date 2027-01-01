@@ -10,7 +10,7 @@
  *   details stay inside a subtle collapsed link/disclosure.
  */
 import "./app-page-panes.css";
-import { createMemo, createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
+import { createMemo, createResource, createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
 import { Button } from "../../components/ui/index.ts";
@@ -21,6 +21,7 @@ import type {
   RunType,
 } from "../../lib/control-api-core.ts";
 import type { RevisionRetry, RetryRevisionOffer } from "./revision-offers.ts";
+import HostRefusalAction from "../../components/run/HostRefusalAction.tsx";
 import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
 import type { InitialRetryOffer, InitialRetryScope } from "../../lib/initial-retry-offer.ts";
 import {
@@ -40,11 +41,14 @@ import {
   appUninstallRecoveryMode,
 } from "../../lib/capsule-uninstall.ts";
 import {
+  hostRefusal,
   runApplyRequiresRecovery,
   runFailureHint,
   runRequiresStateCheck,
 } from "../../lib/run-errors.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
+import { readyOrUndefined } from "../../lib/resource-read.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { AppSection } from "./app-ui.tsx";
 import CustomerPlanAction from "./CustomerPlanAction.tsx";
 import type { CustomerPlanOffer, CustomerPlanPreview } from "./customer-plan-offer.ts";
@@ -227,6 +231,25 @@ export default function AppAttentionSection(props: {
     ),
   );
   const leadCard = createMemo(() => cards()[0], undefined, { equals: sameProblem });
+  // The app view carries only an error code. A refusal is in the Run's diagnostics.
+  const failedRunId = () => {
+    const problem = leadCard();
+    return problem?.code === "run_failed" && !runApplyRequiresRecovery(problem) ? problem.runId : undefined;
+  };
+  const [failedRun] = createResource(failedRunId, async (runId) => {
+    try {
+      const { getRunLogs } = await import("../../lib/control-api-runs-read.ts");
+      const { diagnostics } = await getRunLogs(runId, { isCurrent: () => failedRunId() === runId });
+      return { runId, diagnostics };
+    } catch {
+      return undefined; // The card keeps its general explanation.
+    }
+  });
+  const refusalFor = (problem: CapsuleAppProblem) => {
+    const run = readyOrUndefined(failedRun);
+    return run && problem.code === "run_failed" && problem.runId === run.runId
+      ? hostRefusal(problem.errorCode, run.diagnostics) : undefined;
+  };
   const secondaryCards = () => cards().slice(1);
   const secondaryKeys = createMemo(
     () => secondaryCards().map(problemKey),
@@ -467,8 +490,9 @@ export default function AppAttentionSection(props: {
     ) {
       return null;
     }
+    const needsChange = refusalFor(problem)?.retryable === false;
     const variant =
-      lead && BANNER_OWNED_PRIMARY_ACTIONS.has(action) ? "primary" : "secondary";
+      lead && BANNER_OWNED_PRIMARY_ACTIONS.has(action) && !needsChange ? "primary" : "secondary";
     switch (action) {
       case "review_interface_link":
         return (
@@ -544,7 +568,7 @@ export default function AppAttentionSection(props: {
             </Button>
           }>
             <Match when={isPrimary(problem, "retry") && props.initialRetry?.runId === problem.runId && props.initialRetry} keyed>
-              {(scope) => <InitialRetryButton scope={scope} busy={busy()} blocked={disabled()}
+              {(scope) => <InitialRetryButton scope={scope} busy={busy()} blocked={disabled()} secondary={needsChange}
                 failed={() => Boolean(props.error)} submit={async (offer) => props.actions.retry(problem, undefined, offer)} />}
             </Match>
             <Match when={retry()?.status === "checking" || (isPrimary(problem, "retry") && props.checkingRetry)}>
@@ -672,10 +696,14 @@ export default function AppAttentionSection(props: {
               {t("app.problem.healthyStillRunning")}
             </p>
           </Show>
-          <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem()) &&
-            !(problem().runType === "plan" &&
-              (problem().errorCode === "plan_failed" || problem().errorCode === "opentofu_plan_failed"))}>
-            <p>{runFailureHint(problem().errorCode)}</p>
+          <Show when={refusalFor(problem())} fallback={
+            <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem()) &&
+              !(problem().runType === "plan" &&
+                (problem().errorCode === "plan_failed" || problem().errorCode === "opentofu_plan_failed"))}>
+              <p>{runFailureHint(problem().errorCode)}</p>
+            </Show>
+          }>
+            {(refusal) => <p>{t(refusal().key)}</p>}
           </Show>
         </Match>
         <Match when={problem().code === "capsule_error"}>
@@ -696,6 +724,7 @@ export default function AppAttentionSection(props: {
         </Match>
       </Switch>
       <div class="ap-row-actions">
+        <HostRefusalAction refusal={refusalFor(problem())} billingReadOnly={billingReadOnly()} />
         {actionButton(problem(), lead)}
         <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
           <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>

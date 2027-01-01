@@ -257,6 +257,11 @@ async function apiResponse(request: Request, url: URL): Promise<Response> {
     });
   }
 
+  // Every failed Run is asked for its cause. Cases that need one stub it.
+  if (request.method === "GET" && /^\/api\/v1\/runs\/[^/]+\/logs$/u.test(path)) {
+    return json({ diagnostics: [], auditEvents: [] });
+  }
+
   // Unknown API routes are explicit failures. A permissive `{}` response would
   // make a broken dashboard request look like a green browser check.
   return json({ error: "fixture_route_not_found", path }, 404);

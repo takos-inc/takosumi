@@ -21,13 +21,14 @@ import {
 } from "solid-js";
 import type { Capsule, Run } from "../../lib/control-api-core.ts";
 import { initialRetryScope, needsRecoveryQuote, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
+import HostRefusalAction from "../../components/run/HostRefusalAction.tsx";
 import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
 import type { RunCostDisplayState } from "../../lib/run-cost.ts";
 import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
-import { billingSetupUrlForRunFailure } from "../../lib/run-errors.ts";
+import { billingSetupUrlForRunFailure, type HostRefusal } from "../../lib/run-errors.ts";
 import { hasPlatformExtensionCapability, isTakosEmbeddedRuntime, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import {
   canApproveRun,
@@ -81,6 +82,7 @@ export interface RunApprovalPanelProps {
   readonly canRestartFailedInitialPlan: () => boolean;
   readonly failedPlanNeedsCapsuleRetry: () => boolean;
   readonly ordinaryRetryAllowed: () => boolean;
+  readonly hostRefusal: () => HostRefusal | undefined;
   readonly cancellable: () => boolean;
   readonly applied: () => boolean;
   readonly costLoading: () => boolean;
@@ -390,6 +392,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
           </Button>
         </Show>
 
+        <HostRefusalAction refusal={props.hostRefusal()} billingReadOnly={billingReadOnly()} />
         <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly() }) : undefined}>
           {(setupUrl) => (
             <Button
@@ -442,6 +445,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
                 blocked={props.restartFailedInitialPlan.busy() || props.isRouting()}
                 busy={props.retryPlan.busy()}
                 failed={() => Boolean(props.retryPlan.error())}
+                secondary={props.hostRefusal()?.retryable === false}
                 trigger={(el) => { props.actionRefs.retryPlan = el; }}
                 preload={props.preloadRetryActions}
                 submit={(offer) => props.retryPlan.run(offer)}
