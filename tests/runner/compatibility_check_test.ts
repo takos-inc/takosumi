@@ -152,7 +152,7 @@ test("compatibility_check runs inside source.modulePath when provided", async ()
     await writeFile(join(sourceRoot, "root.tf"), "terraform {}\n");
     await writeFile(
       join(moduleRoot, "main.tf"),
-      'terraform { required_providers { cloudflare = { source = "cloudflare/cloudflare" } } }\n',
+      'terraform {\n  required_providers {\n    cloudflare = { source = "cloudflare/cloudflare" }\n  }\n}\n',
     );
     await writeFile(
       join(sourceRoot, ".well-known", "tcs.json"),
@@ -219,7 +219,7 @@ esac
       },
       {
         path: "main.tf",
-        text: 'terraform { required_providers { cloudflare = { source = "cloudflare/cloudflare" } } }\n',
+        text: 'terraform {\n  required_providers {\n    cloudflare = { source = "cloudflare/cloudflare" }\n  }\n}\n',
       },
       {
         path: ".well-known/tcs.json",
@@ -263,11 +263,11 @@ printf 'provider "registry.opentofu.org/cloudflare/cloudflare" {}\\n' > .terrafo
       await writeFile(join(selected, "main.tf"), 'module "child" { source = "./modules/child" }\n');
       await writeFile(
         join(selected, "modules", "child", "providers.tofu"),
-        'terraform { required_providers { cloudflare = { source = "cloudflare/cloudflare" } } }\n',
+        'terraform {\n  required_providers {\n    cloudflare = { source = "cloudflare/cloudflare" }\n  }\n}\n',
       );
       await writeFile(
         join(sourceRoot, "unselected", "providers.tf"),
-        'terraform { required_providers { unwanted = { source = "attacker/unwanted" } } }\n',
+        'terraform {\n  required_providers {\n    unwanted = { source = "attacker/unwanted" }\n  }\n}\n',
       );
       const response = await handleRunnerRequest(new Request(`https://runner/runs/${runId}`, {
         method: "POST",
@@ -330,7 +330,7 @@ test("compatibility_check runs tofu init without provider credentials and return
     await mkdir(sourceRoot, { recursive: true });
     await writeFile(
       join(sourceRoot, "main.tf"),
-      'terraform { required_providers { aws = { source = "hashicorp/aws" version = "~> 5.0" } } }\n',
+      'terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "~> 5.0" }\n  }\n}\n',
     );
     const tofuPath = join(fakeBin, "tofu");
     await writeFile(
@@ -389,7 +389,7 @@ esac
       },
       {
         path: "main.tf",
-        text: 'terraform { required_providers { aws = { source = "hashicorp/aws" version = "~> 5.0" } } }\n',
+        text: 'terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "~> 5.0" }\n  }\n}\n',
       },
     ]);
   } finally {
@@ -1274,7 +1274,7 @@ test("shared provider cache locks only when provider initialization may write it
     await writeFile(
       join(localBackendWorkspace.moduleDir, "main.tf"),
       [
-        'terraform { backend /* inline comment */ "local" { path = "old.tfstate" } }',
+        'terraform {\n  backend /* inline comment */ "local" { path = "old.tfstate" }\n}',
         'output "ok" { value = true }',
         "",
       ].join("\n"),
@@ -1284,7 +1284,7 @@ test("shared provider cache locks only when provider initialization may write it
     );
     expect(localBackendScan.complete).toBe(true);
     expect(localBackendScan.providers).toEqual([]);
-    expect(generatedRootScanHasNoProviderUsage(localBackendScan)).toBe(true);
+    expect(generatedRootScanHasNoProviderUsage(localBackendScan)).toBe(false);
     await writeFile(
       join(localBackendWorkspace.moduleDir, "old.tfstate"),
       JSON.stringify({

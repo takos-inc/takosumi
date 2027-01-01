@@ -2,6 +2,29 @@ import {
   canonicalProviderSource,
   isOpenTofuBuiltinProviderSource,
 } from "../../../contract/provider-env-rules.ts";
+import {
+  hclReferenceRoot,
+  readHcl,
+  readHclExpression,
+  readHclJson,
+  staticHclObjectKey,
+  visitHclBodyExpressions,
+  type HclBlock,
+  type HclBlockSchema,
+  type HclBody,
+  type HclExpression,
+  type HclReadResult,
+} from "./hcl.ts";
+export {
+  MAX_HCL_BLOCK_NESTING_DEPTH,
+  readHclExpression,
+  staticHclObjectKey,
+  visitHclBodyExpressions,
+  visitHclExpression,
+  type HclBlock,
+  type HclBody,
+  type HclExpression,
+} from "./hcl.ts";
 
 export interface OpenTofuSourceFile {
   readonly path: string;
@@ -27,6 +50,7 @@ export type OpenTofuConfigurationDiagnosticCode =
   | "total_bytes_exceeded"
   | "hcl_incomplete"
   | "json_invalid"
+  | "block_type_unsupported"
   | "json_semantics_unsupported"
   | "provider_declaration_incomplete"
   | "provider_version_constraints_conflict"
@@ -131,6 +155,8 @@ export const DEFAULT_OPENTOFU_MODULE_CANDIDATE_LIMIT = 32;
 export function openTofuConfigurationFileKind(
   path: string,
 ): "hcl" | "json" | undefined {
+  // OpenTofu ignores hidden files.
+  if (path.slice(path.lastIndexOf("/") + 1).startsWith(".")) return undefined;
   return path.endsWith(".tf.json") || path.endsWith(".tofu.json")
     ? "json"
     : path.endsWith(".tf") || path.endsWith(".tofu")
@@ -229,62 +255,71 @@ export function readOpenTofuModuleCalls(files: readonly OpenTofuSourceFile[]): {
   readonly calls: readonly OpenTofuModuleCall[];
   readonly diagnostics: readonly OpenTofuConfigurationDiagnostic[];
 } {
-  const calls: OpenTofuModuleCall[] = [];
+  const calls = new Map<string, OpenTofuModuleCall>();
   const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
-  const names = new Set<string>();
-  const add = (name: string, source: unknown, version: unknown, path: string) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(name) || names.has(name) ||
-      typeof source !== "string" || hasTemplate(source) ||
-      (version !== undefined && (typeof version !== "string" || hasTemplate(version)))) {
-      diagnostics.push({ code: "local_module_source_incomplete", path,
-        message: `Module ${name} source or version cannot be read exactly.`, fatal: true });
-      return;
-    }
-    names.add(name);
-    calls.push({ name, source, ...(version === undefined ? {} : { version }), path });
-  };
   for (const file of selectEffectiveOpenTofuFiles(files)) {
-    if (openTofuConfigurationFileKind(file.path) === "json") {
-      let parsed: unknown;
-      try { parsed = JSON.parse(file.text) as unknown; } catch { parsed = null; }
-      if (!isRecord(parsed)) {
-        diagnostics.push({ code: "json_invalid", path: file.path,
-          message: "Module JSON could not be parsed.", fatal: true });
-        continue;
-      }
-      for (const modules of blockObjects(parsed.module)) {
-        for (const [name, body] of Object.entries(modules)) {
-          for (const block of blockObjects(body)) add(name, block.source, block.version, file.path);
-        }
-      }
-      continue;
-    }
-    const masked = maskHclCommentsAndHeredocs(file.text);
-    const modules = masked.complete
-      ? topLevelBlocks(masked.text, "module", 1)
-      : { blocks: [], complete: false };
-    if (!modules.complete) {
-      diagnostics.push({ code: "hcl_incomplete", path: file.path,
-        message: "Module HCL could not be parsed.", fatal: true });
-      continue;
-    }
-    for (const block of modules.blocks) {
-      const source = topLevelAssignmentExpression(block.body, "source");
-      const version = topLevelAssignmentExpression(block.body, "version");
-      const staticVersion = version.status === "present" ? literalString(version.expression) : undefined;
-      if (source.status !== "present" || version.status === "invalid" ||
-        (version.status === "present" && staticVersion === undefined)) {
-        diagnostics.push({ code: "local_module_source_incomplete", path: file.path,
-          message: `Module ${block.labels[0] ?? "<unknown>"} source or version is incomplete.`, fatal: true });
-        continue;
-      }
-      add(block.labels[0] ?? "", literalString(source.expression),
-        staticVersion,
-        file.path);
-    }
+    const read = readOpenTofuConfigurationFile(file);
+    if (read.ok) collectModuleCalls(read.body, file.path, calls, diagnostics);
+    else diagnostics.push(unreadableFileDiagnostic(file.path, read));
   }
   return { complete: !diagnostics.some((item) => item.fatal),
-    calls: calls.sort((a, b) => compareCodePoints(a.name, b.name)), diagnostics };
+    calls: [...calls.values()].sort((a, b) => compareCodePoints(a.name, b.name)),
+    diagnostics };
+}
+
+/** The structure of one configuration file, in native syntax or JSON. */
+export function readOpenTofuConfigurationFile(
+  file: OpenTofuSourceFile,
+): HclReadResult {
+  return openTofuConfigurationFileKind(file.path) === "json"
+    ? readHclJson(file.text, CONFIGURATION_BLOCKS)
+    : readHcl(file.text);
+}
+
+function unreadableFileDiagnostic(
+  path: string,
+  failure: Extract<HclReadResult, { ok: false }>,
+): OpenTofuConfigurationDiagnostic {
+  const json = openTofuConfigurationFileKind(path) === "json";
+  const where = json ? "" : ` at line ${failure.line}`;
+  return {
+    code: json ? "json_invalid" : "hcl_incomplete",
+    path,
+    message: failure.reason === "nesting"
+      ? `OpenTofu configuration is nested too deeply to be read${where}.`
+      : `OpenTofu configuration could not be read exactly${where}.`,
+    fatal: true,
+  };
+}
+
+function collectModuleCalls(
+  body: HclBody,
+  path: string,
+  calls: Map<string, OpenTofuModuleCall>,
+  diagnostics: OpenTofuConfigurationDiagnostic[],
+): void {
+  for (const block of body.blocks) {
+    if (block.type !== "module" || block.labels.length !== 1) continue;
+    const name = block.labels[0]!;
+    const source = attributeValue(block.body, "source");
+    const version = attributeValue(block.body, "version");
+    const problem = !source
+      ? "has no source attribute"
+      : source.kind !== "string"
+        ? "source is not a static string"
+        : version && version.kind !== "string"
+          ? "version is not a static string"
+          : !CONFIGURATION_NAME.test(name) || calls.has(name)
+            ? "is not one call with an exact name"
+            : undefined;
+    if (problem || source?.kind !== "string") {
+      diagnostics.push({ code: "local_module_source_incomplete", path,
+        message: `Module ${name} ${problem}.`, fatal: true });
+      continue;
+    }
+    calls.set(name, { name, source: source.value,
+      ...(version?.kind === "string" ? { version: version.value } : {}), path });
+  }
 }
 
 // A range is never itself a release. Check the version selected by init,
@@ -360,29 +395,23 @@ export function parseOpenTofuProviderLockObservation(
   text: string,
   path = ".terraform.lock.hcl",
 ): OpenTofuProviderLockObservation {
-  const masked = maskHclCommentsAndHeredocs(text);
-  const blocks = masked.complete
-    ? topLevelBlocks(masked.text, "provider", 1)
-    : { blocks: [], complete: false };
+  const read = readHcl(text);
   const sources = new Set<string>();
   const versions = new Map<string, string>();
-  let complete = masked.complete && blocks.complete;
-  for (const block of blocks.blocks) {
-    const canonical = canonicalProviderAddress(block.labels[0] ?? "");
+  let complete = read.ok && read.body.attributes.length === 0;
+  for (const block of read.ok ? read.body.blocks : []) {
+    const canonical = block.type === "provider" && block.labels.length === 1
+      ? canonicalProviderAddress(block.labels[0]!)
+      : undefined;
     if (!canonical || sources.has(canonical)) {
       complete = false;
       continue;
     }
     sources.add(canonical);
-    const parsed = topLevelAssignments(block.body);
-    const fields = parsed.assignments.filter((entry) => entry.name === "version");
-    if (!parsed.complete || fields.length > 1) {
-      complete = false;
-    } else if (fields.length === 1) {
-      const version = literalString(fields[0]!.expression);
-      if (!version || !releaseParts(version)) complete = false;
-      else versions.set(canonical, version);
-    }
+    const version = attributeValue(block.body, "version");
+    if (version === undefined) continue;
+    if (version.kind !== "string" || !releaseParts(version.value)) complete = false;
+    else versions.set(canonical, version.value);
   }
   return {
     complete,
@@ -755,8 +784,6 @@ interface ProviderDeclaration {
 interface CompiledDirectory {
   readonly declarations: readonly ProviderDeclaration[];
   readonly requiredVersions: readonly { readonly path: string; readonly constraint: string }[];
-  readonly providerLocalNames: readonly string[];
-  readonly providerFunctionLocalNames: readonly string[];
   readonly localModuleSources: readonly Readonly<{
     source: string;
     path: string;
@@ -987,7 +1014,8 @@ class ConfigurationGraphCompiler {
   }
 }
 
-function selectEffectiveOpenTofuFiles(
+/** The files that OpenTofu loads: a `.tofu` file replaces its `.tf` twin. */
+export function selectEffectiveOpenTofuFiles(
   files: readonly OpenTofuSourceFile[],
 ): readonly OpenTofuSourceFile[] {
   const selected = new Map<
@@ -1036,52 +1064,110 @@ function effectiveOpenTofuFileSelection(
   };
 }
 
+/** The targets of encryption have no effect here; the two others may. */
+const ENCRYPTION_BLOCKS: HclBlockSchema = new Map([
+  ["key_provider", { labels: 2 }],
+  ["method", { labels: 2 }],
+  ["state", { labels: 0 }],
+  ["plan", { labels: 0 }],
+  ["remote_state_data_sources", { labels: 0 }],
+]);
+/**
+ * Every block type of an OpenTofu configuration file, with its label count.
+ *
+ * The review looks for providers, modules, resources, data sources and
+ * programs. Types marked "no effect" hold none of them. A type that is not
+ * listed stops the review, because OpenTofu may load something for it.
+ */
+const TERRAFORM_BLOCKS: HclBlockSchema = new Map([
+  ["required_providers", { labels: 0 }],
+  ["encryption", { labels: 0, blocks: ENCRYPTION_BLOCKS }],
+  // No effect: Takosumi owns where state is kept.
+  ["backend", { labels: 1 }],
+  ["cloud", { labels: 0 }],
+  // No effect: an argument for a provider that is declared elsewhere.
+  ["provider_meta", { labels: 1 }],
+]);
+const CONFIGURATION_BLOCKS: HclBlockSchema = new Map([
+  ["terraform", { labels: 0, blocks: TERRAFORM_BLOCKS }],
+  ["provider", { labels: 1 }],
+  ["module", { labels: 1 }],
+  ["resource", { labels: 2, blocks: new Map([
+    ["connection", { labels: 0 }],
+    ["lifecycle", { labels: 0 }],
+    ["provisioner", { labels: 1 }],
+  ]) }],
+  ["data", { labels: 2 }],
+  ["ephemeral", { labels: 2 }],
+  ["check", { labels: 1, blocks: new Map([
+    ["data", { labels: 2 }],
+    ["assert", { labels: 0 }],
+  ]) }],
+  ["import", { labels: 0 }],
+  ["removed", { labels: 0, blocks: new Map([
+    ["lifecycle", { labels: 0 }],
+    ["provisioner", { labels: 1 }],
+  ]) }],
+  // No effect: names, values and addresses inside the configuration.
+  ["variable", { labels: 1 }],
+  ["locals", { labels: 0 }],
+  ["output", { labels: 1 }],
+  ["moved", { labels: 0 }],
+  ["language", { labels: 0 }],
+]);
+const TERRAFORM_ARGUMENTS: ReadonlySet<string> = new Set([
+  "required_version", "experiments", "language",
+]);
+
+/** What one file adds to its module, apart from module calls. */
+interface ProviderUse {
+  readonly declarations: ProviderDeclaration[];
+  readonly requiredVersions: { path: string; constraint: string }[];
+  /** Provider local names that need a declaration or an implied source. */
+  readonly localNames: Set<string>;
+  /** Names used for functions, for which OpenTofu implies no source. */
+  readonly functionLocalNames: Set<string>;
+  readonly diagnostics: OpenTofuConfigurationDiagnostic[];
+}
+
 function compileModuleDirectory(
   files: readonly OpenTofuSourceFile[],
 ): CompiledDirectory {
-  const declarations: ProviderDeclaration[] = [];
-  const requiredVersions: Array<{ path: string; constraint: string }> = [];
-  const providerLocalNames = new Set<string>();
-  const providerFunctionNames = new Set<string>();
-  const localModuleSources: Array<{ source: string; path: string }> = [];
-  const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
-  const moduleCalls = readOpenTofuModuleCalls(files);
+  const use: ProviderUse = {
+    declarations: [],
+    requiredVersions: [],
+    localNames: new Set(),
+    functionLocalNames: new Set(),
+    diagnostics: [],
+  };
+  const { declarations, diagnostics } = use;
+  const calls = new Map<string, OpenTofuModuleCall>();
+  // One file at a time, so that only one parsed file is in memory.
   for (const file of files) {
-    const kind = openTofuConfigurationFileKind(file.path);
-    if (kind === "json") {
-      const compiled = compileJsonFile(file);
-      declarations.push(...compiled.declarations);
-      requiredVersions.push(...compiled.requiredVersions);
-      for (const localName of compiled.providerLocalNames) {
-        providerLocalNames.add(localName);
-      }
-      for (const localName of compiled.providerFunctionLocalNames) {
-        providerFunctionNames.add(localName);
-      }
-      localModuleSources.push(...compiled.localModuleSources);
-      diagnostics.push(...compiled.diagnostics);
+    const read = readOpenTofuConfigurationFile(file);
+    if (!read.ok) {
+      diagnostics.push(unreadableFileDiagnostic(file.path, read));
       continue;
     }
-    if (kind === "hcl") {
-      const compiled = compileHclFile(file);
-      declarations.push(...compiled.declarations);
-      requiredVersions.push(...compiled.requiredVersions);
-      for (const localName of compiled.providerLocalNames) {
-        providerLocalNames.add(localName);
-      }
-      for (const localName of compiled.providerFunctionLocalNames) {
-        providerFunctionNames.add(localName);
-      }
-      localModuleSources.push(...compiled.localModuleSources);
-      diagnostics.push(...compiled.diagnostics);
+    if (openTofuConfigurationFileKind(file.path) === "json") {
+      diagnostics.push({
+        code: "json_semantics_unsupported",
+        path: file.path,
+        message:
+          "Provider identities are derived from JSON, but full compatibility semantics for JSON blocks are not yet classified.",
+        fatal: false,
+      });
     }
+    collectStructureProblems(read.body, file.path, diagnostics);
+    collectProviderUse(read.body, file.path, use);
+    collectModuleCalls(read.body, file.path, calls, diagnostics);
   }
   const declaredLocalNames = new Set(
     declarations.map((declaration) => declaration.moduleLocalName),
   );
-  for (const localName of [...providerLocalNames].sort(compareCodePoints)) {
+  for (const localName of [...use.localNames].sort(compareCodePoints)) {
     if (declaredLocalNames.has(localName)) continue;
-    if (providerFunctionNames.has(localName)) {
+    if (use.functionLocalNames.has(localName)) {
       diagnostics.push({
         code: "provider_usage_incomplete",
         path: files[0]?.path ?? ".",
@@ -1107,528 +1193,204 @@ function compileModuleDirectory(
       childAliases: [],
     });
   }
-  // Both parsers check file syntax. Prefer the compiler's specific reason
-  // for the same file without hiding independent source or version errors.
-  const syntaxFailures = new Set(
-    diagnostics.filter((item) => item.fatal &&
-      (item.code === "hcl_incomplete" || item.code === "json_invalid"))
-      .map((item) => item.path),
-  );
   return {
     declarations,
-    requiredVersions,
-    providerLocalNames: [...providerLocalNames].sort(compareCodePoints),
-    providerFunctionLocalNames: [...providerFunctionNames].sort(
-      compareCodePoints,
-    ),
-    localModuleSources,
-    remoteModuleSources: moduleCalls.calls
-      .filter((call) => !isLocalModuleSource(call.source))
-      .map(({ name, source, path }) => ({ name, source, path })),
-    diagnostics: [
-      ...diagnostics.filter((item) => item.code !== "remote_module_source_unresolved"),
-      ...moduleCalls.diagnostics.filter((item) =>
-        (item.code !== "hcl_incomplete" && item.code !== "json_invalid") ||
-        !syntaxFailures.has(item.path)
-      ),
-    ],
+    requiredVersions: use.requiredVersions,
+    localModuleSources: [...calls.values()]
+      .filter((call) => isLocalModuleSource(call.source)),
+    remoteModuleSources: [...calls.values()]
+      .filter((call) => !isLocalModuleSource(call.source)),
+    diagnostics,
   };
 }
 
-function compileHclFile(file: OpenTofuSourceFile): Omit<CompiledDirectory, "remoteModuleSources"> {
-  const declarations: ProviderDeclaration[] = [];
-  const requiredVersions: Array<{ path: string; constraint: string }> = [];
-  const providerLocalNames = new Set<string>();
-  const providerFunctionNames = new Set<string>();
-  const localModuleSources: Array<{ source: string; path: string }> = [];
-  const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
-  const masked = maskHclCommentsAndHeredocs(file.text);
-  if (!masked.complete) {
+/** Everything in a file that this review has no meaning for. */
+function collectStructureProblems(
+  body: HclBody,
+  path: string,
+  diagnostics: OpenTofuConfigurationDiagnostic[],
+): void {
+  const unknown = (message: string): void => {
     diagnostics.push({
-      code: "hcl_incomplete",
-      path: file.path,
-      message: "HCL comments, strings, heredocs, or delimiters are incomplete.",
-      fatal: true,
+      code: "block_type_unsupported", path, message, fatal: true,
     });
-    return {
-      declarations,
-      requiredVersions,
-      providerLocalNames: [],
-      providerFunctionLocalNames: [],
-      localModuleSources,
-      diagnostics,
-    };
+  };
+  const inspect = (
+    parent: HclBody,
+    schema: HclBlockSchema,
+    place: string,
+  ): void => {
+    for (const block of parent.blocks) {
+      const known = schema.get(block.type);
+      if (!known) {
+        unknown(`Block type ${block.type} ${place} is not known to this review.`);
+      } else if (block.labels.length !== known.labels) {
+        unknown(`Block ${block.type} ${place} must have ${known.labels} labels.`);
+      }
+    }
+  };
+  for (const argument of body.attributes) {
+    unknown(`Argument ${argument.name} is not known at the top of a file.`);
   }
-  const terraform = topLevelBlocks(masked.text, "terraform", 0);
-  const modules = topLevelBlocks(masked.text, "module", 1);
-  const providerBlocks = topLevelBlocks(masked.text, "provider", 1);
-  const providerConsumers = ["resource", "data", "ephemeral"].map(
-    (blockType) => ({
-      blockType,
-      result: topLevelBlocks(masked.text, blockType, 2),
-    }),
-  );
-  if (
-    !terraform.complete ||
-    !modules.complete ||
-    !providerBlocks.complete ||
-    providerConsumers.some(({ result }) => !result.complete)
-  ) {
-    diagnostics.push({
-      code: "hcl_incomplete",
-      path: file.path,
-      message: "HCL block structure could not be parsed completely.",
-      fatal: true,
+  inspect(body, CONFIGURATION_BLOCKS, "at the top of a file");
+  for (const block of body.blocks) {
+    if (block.type === "check" || block.type === "removed") {
+      inspect(
+        block.body,
+        CONFIGURATION_BLOCKS.get(block.type)!.blocks!,
+        `in ${block.type}`,
+      );
+    }
+    if (block.type !== "terraform") continue;
+    inspect(block.body, TERRAFORM_BLOCKS, "in terraform");
+    for (const argument of block.body.attributes) {
+      if (TERRAFORM_ARGUMENTS.has(argument.name)) continue;
+      unknown(`Argument ${argument.name} is not known in terraform.`);
+    }
+    for (const encryption of block.body.blocks) {
+      if (encryption.type !== "encryption") continue;
+      inspect(encryption.body, ENCRYPTION_BLOCKS, "in encryption");
+      for (const part of encryption.body.blocks) {
+        if (part.labels[0] !== "external") continue;
+        unknown(`Encryption ${part.type} external starts a program.`);
+      }
+    }
+  }
+}
+
+function collectProviderUse(
+  body: HclBody,
+  path: string,
+  use: ProviderUse,
+): void {
+  const json = openTofuConfigurationFileKind(path) === "json";
+  const incomplete = (message: string): void => {
+    use.diagnostics.push({
+      code: "provider_usage_incomplete", path, message, fatal: true,
     });
-  }
-  for (const terraformBlock of terraform.blocks) {
-    const requirement = topLevelAssignmentExpression(terraformBlock.body, "required_version");
-    if (requirement.status === "invalid" ||
-      (requirement.status === "present" && literalString(requirement.expression) === undefined)) {
-      diagnostics.push({ code: "required_version_incomplete", path: file.path,
-        message: "terraform.required_version must be one static string.", fatal: true });
-    } else if (requirement.status === "present") {
-      requiredVersions.push({ path: file.path, constraint: literalString(requirement.expression)! });
-    }
-    const required = topLevelBlocks(
-      terraformBlock.body,
-      "required_providers",
-      0,
-    );
-    if (!required.complete) {
-      diagnostics.push({
-        code: "hcl_incomplete",
-        path: file.path,
-        message: "required_providers block structure is incomplete.",
-        fatal: true,
-      });
-    }
-    for (const block of required.blocks) {
-      const assignments = topLevelAssignments(block.body);
-      if (!assignments.complete) {
-        diagnostics.push({
-          code: "provider_declaration_incomplete",
-          path: file.path,
-          message: "A required_providers entry could not be parsed exactly.",
-          fatal: true,
-        });
-      }
-      for (const assignment of assignments.assignments) {
-        const declaration = providerDeclarationFromHclAssignment(
-          assignment,
-          file.path,
-        );
-        if (!declaration) {
-          diagnostics.push({
-            code: "provider_declaration_incomplete",
-            path: file.path,
-            message: `Provider ${assignment.name} could not be derived exactly.`,
-            fatal: true,
-          });
-          continue;
-        }
-        declarations.push(declaration);
-      }
-    }
-  }
-  for (const block of providerBlocks.blocks) {
-    const localName = block.labels[0];
-    if (!localName || !PROVIDER_LOCAL_NAME.test(localName)) {
-      diagnostics.push({
-        code: "provider_usage_incomplete",
-        path: file.path,
-        message: "A provider configuration local name could not be parsed exactly.",
-        fatal: true,
-      });
-      continue;
-    }
-    providerLocalNames.add(localName);
-  }
-  for (const { blockType, result } of providerConsumers) {
-    for (const block of result.blocks) {
-      const resourceType = block.labels[0];
-      const implicitLocalName = resourceType
-        ? providerLocalNameFromResourceType(resourceType)
-        : undefined;
-      const explicit = topLevelProviderReference(block.body);
-      if (explicit.status === "invalid") {
-        diagnostics.push({
-          code: "provider_usage_incomplete",
-          path: file.path,
-          message: `${blockType} ${resourceType ?? "<unknown>"} has a provider reference that could not be parsed exactly.`,
-          fatal: true,
-        });
-        continue;
-      }
-      const localName =
-        explicit.status === "present" ? explicit.localName : implicitLocalName;
-      if (!localName) {
-        diagnostics.push({
-          code: "provider_usage_incomplete",
-          path: file.path,
-          message: `${blockType} ${resourceType ?? "<unknown>"} does not identify an exact provider local name.`,
-          fatal: true,
-        });
-        continue;
-      }
-      providerLocalNames.add(localName);
-    }
-  }
-  const providerFunctions = providerFunctionLocalNames(file.text);
-  if (!providerFunctions.complete) {
-    diagnostics.push({
-      code: "hcl_incomplete",
-      path: file.path,
-      message: "HCL template expressions could not be parsed completely.",
-      fatal: true,
-    });
-  }
-  for (const localName of providerFunctions.localNames) {
-    providerLocalNames.add(localName);
-    providerFunctionNames.add(localName);
-  }
-  for (const moduleBlock of modules.blocks) {
-    const source = topLevelAssignmentExpression(moduleBlock.body, "source");
-    if (source.status === "invalid") {
-      diagnostics.push({
-        code: "local_module_source_incomplete",
-        path: file.path,
-        message: `Module ${moduleBlock.labels[0] ?? "<unknown>"} could not be parsed exactly.`,
-        fatal: true,
-      });
-      continue;
-    }
-    if (source.status === "absent") {
-      diagnostics.push({
-        code: "local_module_source_incomplete",
-        path: file.path,
-        message: `Module ${moduleBlock.labels[0] ?? "<unknown>"} has no source attribute.`,
-        fatal: true,
-      });
-      continue;
-    }
-    const value = literalString(source.expression);
-    if (value === undefined) {
-      diagnostics.push({
-        code: "local_module_source_incomplete",
-        path: file.path,
-        message: `Module ${moduleBlock.labels[0] ?? "<unknown>"} source is not a static string.`,
-        fatal: true,
-      });
-      continue;
-    }
-    if (isLocalModuleSource(value)) {
-      localModuleSources.push({ source: value, path: file.path });
+  };
+  const consumer = (block: HclBlock): void => {
+    const type = block.labels[0] ?? "<unknown>";
+    const explicit = attributeValue(block.body, "provider");
+    const localName = explicit
+      ? providerReference(explicit, json)
+      : providerLocalNameFromResourceType(type);
+    if (localName) {
+      use.localNames.add(localName);
     } else {
-      diagnostics.push({
-        code: "remote_module_source_unresolved",
-        path: file.path,
-        message: `Module ${moduleBlock.labels[0] ?? "<unknown>"} uses a non-local source whose provider requirements were not observed.`,
-        fatal: true,
-      });
+      incomplete(explicit
+        ? `${block.type} ${type} has a provider reference that could not be parsed exactly.`
+        : `${block.type} ${type} does not identify an exact provider local name.`);
     }
-  }
-  return {
-    declarations,
-    requiredVersions,
-    providerLocalNames: [...providerLocalNames].sort(compareCodePoints),
-    providerFunctionLocalNames: [...providerFunctionNames].sort(
-      compareCodePoints,
-    ),
-    localModuleSources,
-    diagnostics,
   };
-}
-
-function providerDeclarationFromHclAssignment(
-  assignment: Assignment,
-  path: string,
-): ProviderDeclaration | undefined {
-  const localName = assignment.name;
-  if (!PROVIDER_LOCAL_NAME.test(localName)) return undefined;
-  let source = `hashicorp/${localName}`;
-  let constraint: string | undefined;
-  let childAliases: readonly string[] = [];
-  const expression = assignment.expression.trim();
-  if (expression.startsWith("{")) {
-    if (!expression.endsWith("}")) return undefined;
-    const parsedAttributes = topLevelAssignments(expression.slice(1, -1));
-    if (!parsedAttributes.complete) return undefined;
-    const attributes = parsedAttributes.assignments;
-    if (new Set(attributes.map((entry) => entry.name)).size !== attributes.length) return undefined;
-    if (
-      attributes.some(
-        (entry) =>
-          entry.name !== "source" &&
-          entry.name !== "version" &&
-          entry.name !== "configuration_aliases",
-      )
-    ) {
-      return undefined;
-    }
-    const sourceAttribute = attributes.find((entry) => entry.name === "source");
-    if (sourceAttribute) {
-      const literal = literalString(sourceAttribute.expression);
-      if (literal === undefined) return undefined;
-      source = literal;
-    }
-    const versionAttribute = attributes.find(
-      (entry) => entry.name === "version",
-    );
-    if (versionAttribute) {
-      constraint = literalString(versionAttribute.expression);
-      if (constraint === undefined) return undefined;
-    }
-    const aliasesAttribute = attributes.find(
-      (entry) => entry.name === "configuration_aliases",
-    );
-    if (aliasesAttribute) {
-      const aliases = parseAliases(aliasesAttribute.expression, localName);
-      if (aliases === undefined) return undefined;
-      childAliases = aliases;
-    }
-  } else {
-    constraint = literalString(expression);
-    if (constraint === undefined) return undefined;
-  }
-  const canonical = canonicalProviderAddress(source);
-  if (!canonical) return undefined;
-  const version = constraint ? exactProviderVersion(constraint) : undefined;
-  return {
-    path,
-    ...(constraint ? { constraint } : {}),
-    source: canonical,
-    moduleLocalName: localName,
-    childAliases,
-    ...(version === undefined ? {} : { version }),
-  };
-}
-
-function compileJsonFile(file: OpenTofuSourceFile): Omit<CompiledDirectory, "remoteModuleSources"> {
-  const declarations: ProviderDeclaration[] = [];
-  const requiredVersions: Array<{ path: string; constraint: string }> = [];
-  const providerLocalNames = new Set<string>();
-  const providerFunctionNames = new Set<string>();
-  const localModuleSources: Array<{ source: string; path: string }> = [];
-  const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
-  let value: unknown;
-  try {
-    value = JSON.parse(file.text) as unknown;
-  } catch {
-    diagnostics.push({
-      code: "json_invalid",
-      path: file.path,
-      message: "OpenTofu JSON configuration is not valid JSON.",
-      fatal: true,
-    });
-    return {
-      declarations,
-      requiredVersions,
-      providerLocalNames: [],
-      providerFunctionLocalNames: [],
-      localModuleSources,
-      diagnostics,
-    };
-  }
-  if (!isRecord(value)) {
-    diagnostics.push({
-      code: "json_invalid",
-      path: file.path,
-      message: "OpenTofu JSON configuration root must be an object.",
-      fatal: true,
-    });
-    return {
-      declarations,
-      requiredVersions,
-      providerLocalNames: [],
-      providerFunctionLocalNames: [],
-      localModuleSources,
-      diagnostics,
-    };
-  }
-  diagnostics.push({
-    code: "json_semantics_unsupported",
-    path: file.path,
-    message:
-      "Provider identities are derived from JSON, but full compatibility semantics for JSON blocks are not yet classified.",
-    fatal: false,
-  });
-  for (const terraform of blockObjects(value.terraform)) {
-    if (Object.hasOwn(terraform, "required_version")) {
-      if (typeof terraform.required_version !== "string" ||
-        hasTemplate(terraform.required_version)) {
-        diagnostics.push({ code: "required_version_incomplete", path: file.path,
-          message: "terraform.required_version must be one static JSON string.", fatal: true });
-      } else {
-        requiredVersions.push({ path: file.path, constraint: terraform.required_version });
-      }
-    }
-    for (const required of blockObjects(terraform.required_providers)) {
-      for (const [localName, specification] of Object.entries(required)) {
-        const declaration = providerDeclarationFromJson(
-          localName,
-          specification,
-          file.path,
-        );
-        if (!declaration) {
-          diagnostics.push({
-            code: "provider_declaration_incomplete",
-            path: file.path,
-            message: `Provider ${localName} could not be derived exactly from JSON.`,
-            fatal: true,
-          });
-          continue;
-        }
-        declarations.push(declaration);
-      }
-    }
-  }
-  for (const providers of blockObjects(value.provider)) {
-    for (const localName of Object.keys(providers)) {
-      if (!PROVIDER_LOCAL_NAME.test(localName)) {
-        diagnostics.push({
-          code: "provider_usage_incomplete",
-          path: file.path,
-          message: "A JSON provider configuration local name could not be parsed exactly.",
-          fatal: true,
-        });
-        continue;
-      }
-      providerLocalNames.add(localName);
-    }
-  }
-  for (const blockType of ["resource", "data", "ephemeral"] as const) {
-    for (const collections of blockObjects(value[blockType])) {
-      for (const [resourceType, rawInstances] of Object.entries(collections)) {
-        const implicitLocalName = providerLocalNameFromResourceType(resourceType);
-        for (const instances of blockObjects(rawInstances)) {
-          for (const body of Object.values(instances).flatMap(blockObjects)) {
-            const explicit = jsonProviderReference(body.provider);
-            if (explicit.status === "invalid") {
-              diagnostics.push({
-                code: "provider_usage_incomplete",
-                path: file.path,
-                message: `${blockType} ${resourceType} has a JSON provider reference that could not be parsed exactly.`,
-                fatal: true,
-              });
-              continue;
-            }
-            const localName =
-              explicit.status === "present"
-                ? explicit.localName
-                : implicitLocalName;
-            if (!localName) {
-              diagnostics.push({
-                code: "provider_usage_incomplete",
-                path: file.path,
-                message: `${blockType} ${resourceType} does not identify an exact provider local name.`,
-                fatal: true,
-              });
-              continue;
-            }
-            providerLocalNames.add(localName);
-          }
-        }
-      }
-    }
-  }
-  for (const localName of jsonProviderFunctionLocalNames(value)) {
-    providerLocalNames.add(localName);
-    providerFunctionNames.add(localName);
-  }
-  for (const modules of blockObjects(value.module)) {
-    for (const [name, body] of Object.entries(modules)) {
-      for (const moduleBody of blockObjects(body)) {
-        if (!("source" in moduleBody)) {
-          diagnostics.push({
-            code: "local_module_source_incomplete",
-            path: file.path,
-            message: `Module ${name} has no source attribute.`,
-            fatal: true,
-          });
-          continue;
-        }
-        if (typeof moduleBody.source !== "string" || hasTemplate(moduleBody.source)) {
-          diagnostics.push({
-            code: "local_module_source_incomplete",
-            path: file.path,
-            message: `Module ${name} source is not a static JSON string.`,
-            fatal: true,
-          });
-          continue;
-        }
-        if (isLocalModuleSource(moduleBody.source)) {
-          localModuleSources.push({ source: moduleBody.source, path: file.path });
+  for (const block of body.blocks) {
+    switch (block.type) {
+      case "terraform":
+        collectTerraformSettings(block.body, path, use);
+        break;
+      case "provider":
+        if (CONFIGURATION_NAME.test(block.labels[0] ?? "")) {
+          use.localNames.add(block.labels[0]!);
         } else {
-          diagnostics.push({
-            code: "remote_module_source_unresolved",
-            path: file.path,
-            message: `Module ${name} uses a non-local source whose provider requirements were not observed.`,
-            fatal: true,
-          });
+          incomplete("A provider configuration local name could not be parsed exactly.");
         }
+        break;
+      case "resource":
+      case "data":
+      case "ephemeral":
+        consumer(block);
+        break;
+      case "check":
+        for (const inner of block.body.blocks) {
+          if (inner.type === "data") consumer(inner);
+        }
+        break;
+      case "import": {
+        // An import needs the provider of its target, even without a resource.
+        const explicit = attributeValue(block.body, "provider");
+        const type = importTargetType(attributeValue(block.body, "to"), json);
+        const localName = explicit
+          ? providerReference(explicit, json)
+          : type && providerLocalNameFromResourceType(type);
+        if (localName) use.localNames.add(localName);
+        else incomplete("An import target does not identify an exact provider.");
+        break;
       }
     }
   }
-  return {
-    declarations,
-    requiredVersions,
-    providerLocalNames: [...providerLocalNames].sort(compareCodePoints),
-    providerFunctionLocalNames: [...providerFunctionNames].sort(
-      compareCodePoints,
-    ),
-    localModuleSources,
-    diagnostics,
-  };
+  visitHclBodyExpressions(body, (expression) => {
+    if (expression.kind !== "call") return;
+    const [namespace, localName] = expression.name.split("::");
+    if (namespace !== "provider" || localName === undefined) return;
+    if (!CONFIGURATION_NAME.test(localName)) {
+      incomplete("A provider function namespace could not be parsed exactly.");
+      return;
+    }
+    use.localNames.add(localName);
+    use.functionLocalNames.add(localName);
+  });
 }
 
-function providerDeclarationFromJson(
+function collectTerraformSettings(
+  body: HclBody,
+  path: string,
+  use: ProviderUse,
+): void {
+  const version = attributeValue(body, "required_version");
+  if (version?.kind === "string") {
+    use.requiredVersions.push({ path, constraint: version.value });
+  } else if (version) {
+    use.diagnostics.push({ code: "required_version_incomplete", path,
+      message: "terraform.required_version must be one static string.", fatal: true });
+  }
+  for (const block of body.blocks) {
+    if (block.type !== "required_providers") continue;
+    const incomplete = (message: string): void => {
+      use.diagnostics.push({
+        code: "provider_declaration_incomplete", path, message, fatal: true,
+      });
+    };
+    if (block.body.blocks.length > 0) {
+      incomplete("A required_providers entry could not be parsed exactly.");
+    }
+    for (const { name, expression } of block.body.attributes) {
+      const declaration = providerDeclaration(name, expression, path);
+      if (declaration) use.declarations.push(declaration);
+      else incomplete(`Provider ${name} could not be derived exactly.`);
+    }
+  }
+}
+
+function providerDeclaration(
   localName: string,
-  specification: unknown,
+  specification: HclExpression,
   path: string,
 ): ProviderDeclaration | undefined {
-  if (!PROVIDER_LOCAL_NAME.test(localName)) return undefined;
+  if (!CONFIGURATION_NAME.test(localName)) return undefined;
   let source = `hashicorp/${localName}`;
   let constraint: string | undefined;
   let childAliases: readonly string[] = [];
-  if (typeof specification === "string") {
-    if (hasTemplate(specification)) return undefined;
-    constraint = specification;
-  } else if (isRecord(specification)) {
-    if (
-      Object.keys(specification).some(
-        (key) =>
-          key !== "source" &&
-          key !== "version" &&
-          key !== "configuration_aliases",
-      )
-    ) {
-      return undefined;
-    }
-    if ("source" in specification) {
-      if (
-        typeof specification.source !== "string" ||
-        hasTemplate(specification.source)
-      ) {
+  if (specification.kind === "string") {
+    constraint = specification.value;
+  } else if (specification.kind === "object") {
+    const seen = new Set<string>();
+    for (const { key, value } of specification.items) {
+      const name = staticHclObjectKey(key);
+      if (name === undefined || seen.has(name)) return undefined;
+      seen.add(name);
+      if (name === "configuration_aliases") {
+        const aliases = configurationAliases(value, localName);
+        if (!aliases) return undefined;
+        childAliases = aliases;
+      } else if (value.kind !== "string") {
+        return undefined;
+      } else if (name === "source") {
+        source = value.value;
+      } else if (name === "version") {
+        constraint = value.value;
+      } else {
         return undefined;
       }
-      source = specification.source;
-    }
-    if (
-      typeof specification.version === "string" &&
-      !hasTemplate(specification.version)
-    ) {
-      constraint = specification.version;
-    } else if (specification.version !== undefined) {
-      return undefined;
-    }
-    if (specification.configuration_aliases !== undefined) {
-      const aliases = parseJsonAliases(
-        specification.configuration_aliases,
-        localName,
-      );
-      if (aliases === undefined) return undefined;
-      childAliases = aliases;
     }
   } else {
     return undefined;
@@ -1646,145 +1408,77 @@ function providerDeclarationFromJson(
   };
 }
 
-type ProviderReferenceObservation =
-  | { readonly status: "absent" }
-  | { readonly status: "present"; readonly localName: string }
-  | { readonly status: "invalid" };
-
-type AssignmentExpressionObservation =
-  | { readonly status: "absent" }
-  | { readonly status: "present"; readonly expression: string }
-  | { readonly status: "invalid" };
-
-function topLevelAssignmentExpression(
-  source: string,
-  target: string,
-): AssignmentExpressionObservation {
-  let expression: string | undefined;
-  let braces = 0;
-  let brackets = 0;
-  let parentheses = 0;
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === '"') {
-      const end = quotedStringEnd(source, index);
-      if (end === undefined) return { status: "invalid" };
-      index = end - 1;
-      continue;
+function configurationAliases(
+  value: HclExpression,
+  localName: string,
+): readonly string[] | undefined {
+  if (value.kind !== "tuple") return undefined;
+  const aliases = new Set<string>();
+  for (const item of value.items) {
+    const reference = item.kind === "string"
+      ? readHclExpression(item.value)
+      : item;
+    if (reference?.kind !== "traversal" || reference.root !== localName ||
+      reference.steps.length !== 1) return undefined;
+    const alias = reference.steps[0];
+    if (typeof alias !== "string" || !CONFIGURATION_NAME.test(alias)) {
+      return undefined;
     }
-    if (source[index] === "{") braces += 1;
-    else if (source[index] === "}") braces -= 1;
-    else if (source[index] === "[") brackets += 1;
-    else if (source[index] === "]") brackets -= 1;
-    else if (source[index] === "(") parentheses += 1;
-    else if (source[index] === ")") parentheses -= 1;
-    if (braces < 0 || brackets < 0 || parentheses < 0) {
-      return { status: "invalid" };
-    }
-    if (braces !== 0 || brackets !== 0 || parentheses !== 0) continue;
-    const identifier = /^[A-Za-z_][A-Za-z0-9_-]*/u.exec(
-      source.slice(index),
-    );
-    if (!identifier) continue;
-    const name = identifier[0];
-    let cursor = skipWhitespace(source, index + name.length);
-    if (name !== target || source[cursor] !== "=") {
-      index += name.length - 1;
-      continue;
-    }
-    if (expression !== undefined) return { status: "invalid" };
-    cursor = skipWhitespace(source, cursor + 1);
-    const end = expressionEnd(source, cursor);
-    if (end === undefined) return { status: "invalid" };
-    expression = source.slice(cursor, end).trim().replace(/,+$/u, "").trim();
-    if (!expression) return { status: "invalid" };
-    index = end - 1;
+    aliases.add(alias);
   }
-  if (braces !== 0 || brackets !== 0 || parentheses !== 0) {
-    return { status: "invalid" };
-  }
-  return expression === undefined
-    ? { status: "absent" }
-    : { status: "present", expression };
+  return [...aliases].sort(compareCodePoints);
 }
 
-function topLevelProviderReference(
-  source: string,
-): ProviderReferenceObservation {
-  let observed: ProviderReferenceObservation = { status: "absent" };
-  let braces = 0;
-  let brackets = 0;
-  let parentheses = 0;
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === '"') {
-      const end = quotedStringEnd(source, index);
-      if (end === undefined) return { status: "invalid" };
-      index = end - 1;
-      continue;
-    }
-    if (source[index] === "{") braces += 1;
-    else if (source[index] === "}") braces -= 1;
-    else if (source[index] === "[") brackets += 1;
-    else if (source[index] === "]") brackets -= 1;
-    else if (source[index] === "(") parentheses += 1;
-    else if (source[index] === ")") parentheses -= 1;
-    if (braces < 0 || brackets < 0 || parentheses < 0) {
-      return { status: "invalid" };
-    }
-    if (braces !== 0 || brackets !== 0 || parentheses !== 0) continue;
-    const identifier = /^[A-Za-z_][A-Za-z0-9_-]*/u.exec(
-      source.slice(index),
-    );
-    if (!identifier) continue;
-    const name = identifier[0];
-    let cursor = skipWhitespace(source, index + name.length);
-    if (name !== "provider" || source[cursor] !== "=") {
-      index += name.length - 1;
-      continue;
-    }
-    cursor = skipWhitespace(source, cursor + 1);
-    const end = expressionEnd(source, cursor);
-    if (end === undefined) return { status: "invalid" };
-    const expression = source
-      .slice(cursor, end)
-      .trim()
-      .replace(/,+$/u, "")
-      .trim();
-    const reference = /^([A-Za-z_][A-Za-z0-9_-]*)(?:\.[A-Za-z_][A-Za-z0-9_-]*)?$/u.exec(
-      expression,
-    );
-    if (!reference || observed.status !== "absent") {
-      return { status: "invalid" };
-    }
-    observed = { status: "present", localName: reference[1]! };
-    index = end - 1;
-  }
-  return braces === 0 && brackets === 0 && parentheses === 0
-    ? observed
-    : { status: "invalid" };
+/** The value of an argument; a repeated one (JSON only) has no exact value. */
+function attributeValue(body: HclBody, name: string): HclExpression | undefined {
+  const found = body.attributes.filter((attribute) => attribute.name === name);
+  return found.length > 1
+    ? { kind: "operation", operands: [] }
+    : found[0]?.expression;
 }
 
-function jsonProviderReference(value: unknown): ProviderReferenceObservation {
-  if (value === undefined) return { status: "absent" };
-  if (typeof value !== "string") return { status: "invalid" };
-  const trimmed = value.trim();
-  const expression =
-    trimmed.startsWith("${") && trimmed.endsWith("}")
-      ? trimmed.slice(2, -1).trim()
-      : trimmed;
-  const reference = /^([A-Za-z_][A-Za-z0-9_-]*)(?:\.[A-Za-z_][A-Za-z0-9_-]*)?$/u.exec(
-    expression,
-  );
-  return reference
-    ? { status: "present", localName: reference[1]! }
-    : { status: "invalid" };
+/** JSON writes a reference as a string that holds the native syntax. */
+function jsonReference(value: HclExpression): HclExpression | undefined {
+  if (value.kind === "string") return readHclExpression(value.value);
+  return value.kind === "template" && value.parts.length === 1
+    ? value.parts[0]
+    : undefined;
+}
+
+/** Local name of `name` or `name.alias`. */
+function providerReference(
+  value: HclExpression,
+  json: boolean,
+): string | undefined {
+  const reference = json ? jsonReference(value) : value;
+  const name = reference && hclReferenceRoot(reference);
+  const alias = reference?.kind === "traversal" ? reference.steps : [];
+  return name !== undefined && CONFIGURATION_NAME.test(name) &&
+      alias.length <= 1 && alias.every((step) => typeof step === "string")
+    ? name
+    : undefined;
+}
+
+/** Resource type of `type.name`, also below `module.name` with any index. */
+function importTargetType(
+  to: HclExpression | undefined,
+  json: boolean,
+): string | undefined {
+  const target = to && json ? jsonReference(to) : to;
+  if (target?.kind !== "traversal") return undefined;
+  const names = [
+    target.root,
+    ...target.steps.filter((step) => typeof step === "string"),
+  ];
+  while (names[0] === "module") names.splice(0, 2);
+  return names.length === 2 ? names[0] : undefined;
 }
 
 function providerLocalNameFromResourceType(
   resourceType: string,
 ): string | undefined {
-  const separator = resourceType.indexOf("_");
-  const localName = separator > 0 ? resourceType.slice(0, separator) : resourceType;
-  return PROVIDER_LOCAL_NAME.test(localName) ? localName : undefined;
+  const localName = resourceType.split("_", 1)[0]!;
+  return CONFIGURATION_NAME.test(localName) ? localName : undefined;
 }
 
 function implicitProviderSource(localName: string): string | undefined {
@@ -1793,232 +1487,6 @@ function implicitProviderSource(localName: string): string | undefined {
       ? "terraform.io/builtin/terraform"
       : `hashicorp/${localName}`,
   );
-}
-
-function providerFunctionLocalNames(source: string): Readonly<{
-  localNames: readonly string[];
-  complete: boolean;
-}> {
-  const names = new Set<string>();
-  let complete = true;
-
-  const commentEnd = (index: number, end: number): number | undefined => {
-    if (
-      source[index] === "#" ||
-      (source[index] === "/" && source[index + 1] === "/")
-    ) {
-      const newline = source.indexOf("\n", index);
-      return newline === -1 || newline >= end ? end : newline + 1;
-    }
-    if (source[index] !== "/" || source[index + 1] !== "*") {
-      return undefined;
-    }
-    const close = source.indexOf("*/", index + 2);
-    if (close === -1 || close + 2 > end) {
-      complete = false;
-      return end;
-    }
-    return close + 2;
-  };
-
-  const observeProviderFunction = (index: number, end: number): number => {
-    if (
-      source[index] !== "p" ||
-      !source.startsWith("provider::", index)
-    ) {
-      return index + 1;
-    }
-    const match = /^provider::([A-Za-z_][A-Za-z0-9_-]*)::/u.exec(
-      source.slice(index, end),
-    );
-    if (
-      !match ||
-      (index > 0 && /[A-Za-z0-9_]/u.test(source[index - 1]!))
-    ) {
-      return index + 1;
-    }
-    names.add(match[1]!);
-    return index + match[0].length;
-  };
-
-  const heredocRange = (
-    index: number,
-    end: number,
-  ):
-    | Readonly<{ bodyStart: number; bodyEnd: number; end: number }>
-    | undefined => {
-    if (source[index] !== "<" || source[index + 1] !== "<") {
-      return undefined;
-    }
-    const heredoc = /^<<-?([A-Za-z_][A-Za-z0-9_]*)\r?\n/u.exec(
-      source.slice(index, end),
-    );
-    if (!heredoc) return undefined;
-    const tag = heredoc[1]!;
-    const bodyStart = index + heredoc[0].length;
-    const terminator = new RegExp(
-      `(?:^|\\n)[ \\t]*${tag}[ \\t]*(?:\\r?\\n|$)`,
-      "u",
-    ).exec(source.slice(bodyStart, end));
-    if (!terminator) {
-      complete = false;
-      return { bodyStart, bodyEnd: end, end };
-    }
-    return {
-      bodyStart,
-      bodyEnd: bodyStart + terminator.index,
-      end: bodyStart + terminator.index + terminator[0].length,
-    };
-  };
-
-  function scanTemplateBody(start: number, end: number): void {
-    for (let index = start; index < end;) {
-      if (
-        (source.startsWith("$${", index) ||
-          source.startsWith("%%{", index)) &&
-        index + 3 <= end
-      ) {
-        index += 3;
-        continue;
-      }
-      if (
-        (source.startsWith("${", index) ||
-          source.startsWith("%{", index)) &&
-        index + 2 <= end
-      ) {
-        const expressionEnd = scanTemplateExpression(index + 1, end);
-        if (expressionEnd === undefined) {
-          complete = false;
-          return;
-        }
-        index = expressionEnd;
-        continue;
-      }
-      index += 1;
-    }
-  }
-
-  function scanQuotedTemplate(start: number, end: number): number | undefined {
-    if (source[start] !== '"') return undefined;
-    for (let index = start + 1; index < end;) {
-      if (source[index] === "\\") {
-        index += 2;
-        continue;
-      }
-      if (
-        source.startsWith("$${", index) ||
-        source.startsWith("%%{", index)
-      ) {
-        index += 3;
-        continue;
-      }
-      if (
-        source.startsWith("${", index) ||
-        source.startsWith("%{", index)
-      ) {
-        const expressionEnd = scanTemplateExpression(index + 1, end);
-        if (expressionEnd === undefined) return undefined;
-        index = expressionEnd;
-        continue;
-      }
-      if (source[index] === '"') return index + 1;
-      index += 1;
-    }
-    complete = false;
-    return undefined;
-  }
-
-  function scanTemplateExpression(
-    openBrace: number,
-    end: number,
-  ): number | undefined {
-    let depth = 1;
-    for (let index = openBrace + 1; index < end;) {
-      const skippedCommentEnd = commentEnd(index, end);
-      if (skippedCommentEnd !== undefined) {
-        index = skippedCommentEnd;
-        continue;
-      }
-      if (source[index] === '"') {
-        const quotedEnd = scanQuotedTemplate(index, end);
-        if (quotedEnd === undefined) return undefined;
-        index = quotedEnd;
-        continue;
-      }
-      const heredoc = heredocRange(index, end);
-      if (heredoc) {
-        scanTemplateBody(heredoc.bodyStart, heredoc.bodyEnd);
-        index = heredoc.end;
-        continue;
-      }
-      if (source[index] === "{") {
-        depth += 1;
-        index += 1;
-        continue;
-      }
-      if (source[index] === "}") {
-        depth -= 1;
-        index += 1;
-        if (depth === 0) return index;
-        continue;
-      }
-      index = observeProviderFunction(index, end);
-    }
-    complete = false;
-    return undefined;
-  }
-
-  function scanCode(start: number, end: number): void {
-    for (let index = start; index < end;) {
-      const skippedCommentEnd = commentEnd(index, end);
-      if (skippedCommentEnd !== undefined) {
-        index = skippedCommentEnd;
-        continue;
-      }
-      if (source[index] === '"') {
-        const quotedEnd = scanQuotedTemplate(index, end);
-        if (quotedEnd === undefined) return;
-        index = quotedEnd;
-        continue;
-      }
-      const heredoc = heredocRange(index, end);
-      if (heredoc) {
-        scanTemplateBody(heredoc.bodyStart, heredoc.bodyEnd);
-        index = heredoc.end;
-        continue;
-      }
-      index = observeProviderFunction(index, end);
-    }
-  }
-
-  scanCode(0, source.length);
-  return {
-    localNames: [...names].sort(compareCodePoints),
-    complete,
-  };
-}
-
-function jsonProviderFunctionLocalNames(value: unknown): readonly string[] {
-  const names = new Set<string>();
-  const pending: unknown[] = [value];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (typeof current === "string") {
-      if (!current.includes("${")) continue;
-      for (const match of current.matchAll(
-        /\bprovider::([A-Za-z_][A-Za-z0-9_-]*)::/gu,
-      )) {
-        names.add(match[1]!);
-      }
-      continue;
-    }
-    if (Array.isArray(current)) {
-      pending.push(...current);
-      continue;
-    }
-    if (isRecord(current)) pending.push(...Object.values(current));
-  }
-  return [...names].sort(compareCodePoints);
 }
 
 function conflictingExactProviderVersionDiagnostics(
@@ -2117,292 +1585,6 @@ function exactProviderVersionsBySource(
   return exactVersionsBySource;
 }
 
-interface HclMask {
-  readonly text: string;
-  readonly complete: boolean;
-}
-
-function maskHclCommentsAndHeredocs(source: string): HclMask {
-  const output = source.split("");
-  let complete = true;
-  const mask = (start: number, end: number): void => {
-    for (let index = start; index < end && index < output.length; index += 1) {
-      if (output[index] !== "\n") output[index] = " ";
-    }
-  };
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === '"') {
-      const end = quotedStringEnd(source, index);
-      if (end === undefined) {
-        complete = false;
-        break;
-      }
-      index = end - 1;
-      continue;
-    }
-    if (source[index] === "#" || (source[index] === "/" && source[index + 1] === "/")) {
-      const newline = source.indexOf("\n", index);
-      const end = newline === -1 ? source.length : newline;
-      mask(index, end);
-      index = end - 1;
-      continue;
-    }
-    if (source[index] === "/" && source[index + 1] === "*") {
-      const close = source.indexOf("*/", index + 2);
-      if (close === -1) {
-        mask(index, source.length);
-        complete = false;
-        break;
-      }
-      mask(index, close + 2);
-      index = close + 1;
-      continue;
-    }
-    const heredoc = /^<<-?([A-Za-z_][A-Za-z0-9_]*)\r?\n/u.exec(
-      source.slice(index),
-    );
-    if (!heredoc) continue;
-    const tag = heredoc[1]!;
-    const bodyStart = index + heredoc[0].length;
-    const terminator = new RegExp(`(?:^|\\n)[ \\t]*${tag}[ \\t]*(?:\\r?\\n|$)`, "u").exec(
-      source.slice(bodyStart),
-    );
-    if (!terminator) {
-      mask(bodyStart, source.length);
-      complete = false;
-      break;
-    }
-    const end = bodyStart + terminator.index + terminator[0].length;
-    mask(index, end);
-    index = end - 1;
-  }
-  return { text: output.join(""), complete };
-}
-
-interface HclBlock {
-  readonly labels: readonly string[];
-  readonly body: string;
-}
-
-function topLevelBlocks(
-  source: string,
-  blockType: string,
-  labelCount: number,
-): Readonly<{ blocks: readonly HclBlock[]; complete: boolean }> {
-  const blocks: HclBlock[] = [];
-  let complete = true;
-  for (let index = 0; index < source.length;) {
-    index = skipWhitespace(source, index);
-    if (index >= source.length) break;
-    if (source[index] === '"') {
-      const end = quotedStringEnd(source, index);
-      if (end === undefined) return { blocks, complete: false };
-      index = end;
-      continue;
-    }
-    const identifier = /^[A-Za-z_][A-Za-z0-9_-]*/u.exec(source.slice(index));
-    if (!identifier) {
-      if (source[index] === "{") {
-        const end = matchingDelimiter(source, index, "{", "}");
-        if (end === undefined) return { blocks, complete: false };
-        index = end;
-      } else {
-        index += 1;
-      }
-      continue;
-    }
-    const name = identifier[0];
-    let cursor = index + name.length;
-    const labels: string[] = [];
-    for (let label = 0; label < labelCount; label += 1) {
-      cursor = skipWhitespace(source, cursor);
-      const token = readQuotedString(source, cursor);
-      if (!token) break;
-      labels.push(token.value);
-      cursor = token.end;
-    }
-    cursor = skipWhitespace(source, cursor);
-    if (source[cursor] !== "{") {
-      index += name.length;
-      continue;
-    }
-    const end = matchingDelimiter(source, cursor, "{", "}");
-    if (end === undefined) {
-      complete = false;
-      break;
-    }
-    if (name === blockType && labels.length === labelCount) {
-      blocks.push({ labels, body: source.slice(cursor + 1, end - 1) });
-    }
-    index = end;
-  }
-  return { blocks, complete };
-}
-
-interface Assignment {
-  readonly name: string;
-  readonly expression: string;
-}
-
-function topLevelAssignments(
-  source: string,
-): Readonly<{ assignments: readonly Assignment[]; complete: boolean }> {
-  const assignments: Assignment[] = [];
-  for (let index = 0; index < source.length;) {
-    index = skipWhitespaceAndCommas(source, index);
-    if (index >= source.length) break;
-    const identifier = /^[A-Za-z_][A-Za-z0-9_-]*/u.exec(source.slice(index));
-    if (!identifier) {
-      return { assignments, complete: false };
-    }
-    const name = identifier[0];
-    let cursor = skipWhitespace(source, index + name.length);
-    if (source[cursor] !== "=") {
-      return { assignments, complete: false };
-    }
-    cursor = skipWhitespace(source, cursor + 1);
-    if (cursor >= source.length) return { assignments, complete: false };
-    const end = expressionEnd(source, cursor);
-    if (end === undefined) {
-      return { assignments, complete: false };
-    }
-    const expression = source.slice(cursor, end).trim();
-    if (expression.length === 0) return { assignments, complete: false };
-    assignments.push({ name, expression });
-    index = end;
-  }
-  return { assignments, complete: true };
-}
-
-function expressionEnd(source: string, start: number): number | undefined {
-  const first = source[start];
-  if (first === "{") return matchingDelimiter(source, start, "{", "}");
-  if (first === "[") return matchingDelimiter(source, start, "[", "]");
-  if (first === "(") return matchingDelimiter(source, start, "(", ")");
-  if (first === '"') return quotedStringEnd(source, start);
-  let index = start;
-  while (index < source.length) {
-    if (source[index] === "\n" || source[index] === ",") return index + 1;
-    const next = /^\s+([A-Za-z_][A-Za-z0-9_-]*)\s*=/u.exec(
-      source.slice(index),
-    );
-    if (next) return index + next[0].indexOf(next[1]!);
-    index += 1;
-  }
-  return source.length;
-}
-
-function matchingDelimiter(
-  source: string,
-  openIndex: number,
-  open: string,
-  close: string,
-): number | undefined {
-  let depth = 0;
-  for (let index = openIndex; index < source.length; index += 1) {
-    if (source[index] === '"') {
-      const end = quotedStringEnd(source, index);
-      if (end === undefined) return undefined;
-      index = end - 1;
-      continue;
-    }
-    if (source[index] === open) depth += 1;
-    if (source[index] !== close) continue;
-    depth -= 1;
-    if (depth === 0) return index + 1;
-  }
-  return undefined;
-}
-
-function quotedStringEnd(source: string, start: number): number | undefined {
-  if (source[start] !== '"') return undefined;
-  for (let index = start + 1; index < source.length; index += 1) {
-    if (source[index] === "\\") {
-      index += 1;
-      continue;
-    }
-    if (source[index] === '"') return index + 1;
-  }
-  return undefined;
-}
-
-function readQuotedString(
-  source: string,
-  start: number,
-): Readonly<{ value: string; end: number }> | undefined {
-  const end = quotedStringEnd(source, start);
-  if (end === undefined) return undefined;
-  const raw = source.slice(start, end);
-  try {
-    return { value: JSON.parse(raw) as string, end };
-  } catch {
-    return undefined;
-  }
-}
-
-function literalString(expression: string): string | undefined {
-  const raw = expression.trim().replace(/[\r\n,]+$/u, "").trim();
-  const token = readQuotedString(raw, 0);
-  if (!token || token.end !== raw.length || hasTemplate(token.value)) {
-    return undefined;
-  }
-  return token.value;
-}
-
-function parseAliases(
-  expression: string,
-  localName: string,
-): readonly string[] | undefined {
-  const source = expression.trim().replace(/,+$/u, "").trim();
-  if (!source.startsWith("[") || !source.endsWith("]")) return undefined;
-  return parseAliasEntries(source.slice(1, -1), localName);
-}
-
-function parseJsonAliases(
-  value: unknown,
-  localName: string,
-): readonly string[] | undefined {
-  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-    return undefined;
-  }
-  return normalizeAliasEntries(value as string[], localName);
-}
-
-function parseAliasEntries(
-  source: string,
-  localName: string,
-): readonly string[] | undefined {
-  const entries = source
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const literal = literalString(entry);
-      return literal ?? entry;
-    });
-  return normalizeAliasEntries(entries, localName);
-}
-
-function normalizeAliasEntries(
-  entries: readonly string[],
-  localName: string,
-): readonly string[] | undefined {
-  const aliases = new Set<string>();
-  for (const entry of entries) {
-    const match = /^([A-Za-z_][A-Za-z0-9_-]*)\.([A-Za-z_][A-Za-z0-9_-]*)$/u.exec(
-      entry,
-    );
-    if (!match || match[1] !== localName) return undefined;
-    aliases.add(match[2]!);
-  }
-  return [...aliases].sort(compareCodePoints);
-}
-
-function blockObjects(value: unknown): readonly Record<string, unknown>[] {
-  if (Array.isArray(value)) return value.flatMap(blockObjects);
-  return isRecord(value) ? [value] : [];
-}
-
 function canonicalProviderAddress(source: string): string | undefined {
   const canonical = canonicalProviderSource(source);
   return PROVIDER_SOURCE.test(canonical) ? canonical : undefined;
@@ -2471,10 +1653,6 @@ function isLocalModuleSource(source: string): boolean {
   return source.startsWith("./") || source.startsWith("../");
 }
 
-function hasTemplate(value: string): boolean {
-  return value.includes("${") || value.includes("%{");
-}
-
 /**
  * A compatibility requirement may carry only one proven concrete version.
  * OpenTofu accepts range/operator expressions in required_providers, but those
@@ -2483,27 +1661,6 @@ function hasTemplate(value: string): boolean {
 function exactProviderVersion(constraint: string): string | undefined {
   const candidate = constraint.trim().replace(/^=\s*/u, "");
   return EXACT_PROVIDER_VERSION.test(candidate) ? candidate : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function skipWhitespace(source: string, start: number): number {
-  let index = start;
-  while (index < source.length && /\s/u.test(source[index]!)) index += 1;
-  return index;
-}
-
-function skipWhitespaceAndCommas(source: string, start: number): number {
-  let index = start;
-  while (
-    index < source.length &&
-    (/\s/u.test(source[index]!) || source[index] === ",")
-  ) {
-    index += 1;
-  }
-  return index;
 }
 
 function compareCodePoints(left: string, right: string): number {
@@ -2533,7 +1690,7 @@ function assertLimits(limits: OpenTofuConfigurationLimits): void {
   }
 }
 
-const PROVIDER_LOCAL_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
+const CONFIGURATION_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
 const PROVIDER_SOURCE =
   /^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?\/[a-z0-9_-]+\/[a-z0-9_-]+$/u;
 const EXACT_PROVIDER_VERSION =

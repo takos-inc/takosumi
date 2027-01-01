@@ -250,15 +250,23 @@ while reading their pipes. Exceeding it stops the command group. Profiles cannot
 raise these ceilings. Compressed archives are size-checked before reading and
 remain subject to the 50 MiB streaming cap during reads, relay uploads and restore.
 
-Compatibility analysis resolves named HCL block ranges with one forward brace
-scan instead of rescanning each block body. This range scan has a fixed
-256-level block/object nesting ceiling outside quoted templates; comments and
-heredoc data do not contribute braces. Exceeding the ceiling returns an
+The Runner and compatibility analysis read OpenTofu configuration with one
+parser (`lib/opentofu-configuration/src/hcl.ts`) that follows the HCL native
+syntax and JSON specifications. It reads a file once from left to right, so the
+work grows linearly with its size. A file that does not match the grammar is
+refused as a whole (`hcl_incomplete`, `json_invalid`); no text is skipped. A block
+type, label count or top-level argument without a known meaning is refused too
+(`block_type_unsupported`), because OpenTofu might load a provider or start a
+program for it. Add a new OpenTofu block type to the schema in
+`lib/opentofu-configuration/src/mod.ts` together with what the review must learn
+from it. `opentofu_differential_test.ts` compares the result with the real `tofu`.
+
+Blocks and object values may nest 256 levels deep; all brackets, calls and
+templates together 384. Exceeding a ceiling returns an
 `unsupported` finding with code `hcl_block_scan_budget_exceeded`, preserving
 existing configuration diagnostics and returning no partial declaration metadata.
-Standalone root declaration readers also refuse over-budget input. This bound
-does not replace the configuration reader's 1 MiB/file and 4 MiB/total byte limits
-or qualify the whole HCL parser's runtime cost.
+Standalone root declaration readers refuse unreadable and over-budget input. These
+bounds do not replace the configuration reader's 1 MiB/file and 4 MiB/total byte limits.
 
 Plan, Apply, Destroy, and Refresh are guarded Run operations, not separate
 ledgers. OpenTofu Outputs remain ordinary module values; an Interface may

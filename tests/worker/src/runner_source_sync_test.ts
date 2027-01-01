@@ -924,7 +924,7 @@ test("runSourceSync imports a pinned foreign-origin Gitlink without forwarding t
     const parent = join(fixtureRoot, "parent");
     const child = join(fixtureRoot, "child");
     git(fixtureRoot, ["init", "-b", "main", "child"]);
-    await writeFile(join(child, "main.tf"), 'terraform { required_providers { null = { source = "hashicorp/null" } } }\n');
+    await writeFile(join(child, "main.tf"), 'terraform {\n  required_providers {\n    null = { source = "hashicorp/null" }\n  }\n}\n');
     git(child, ["add", "."]);
     git(child, ["-c", "user.email=test@example.com", "-c", "user.name=Fixture", "commit", "-qm", "child"]);
     const childCommit = git(child, ["rev-parse", "HEAD"]);
@@ -1234,16 +1234,16 @@ test("readRepositoryModules indexes tracked real roots and exact provider tuples
     );
     await writeFile(
       join(root, "modules", "child", "providers.tf"),
-      `terraform { required_providers { random = { source = "hashicorp/random" } } }`,
+      `terraform {\n  required_providers {\n    random = { source = "hashicorp/random" }\n  }\n}`,
     );
     await writeFile(
       join(root, "deploy", "takoform", "providers.tf"),
-      `terraform { required_providers { takoform = { source = "takos/takoform" } } }`,
+      `terraform {\n  required_providers {\n    takoform = { source = "takos/takoform" }\n  }\n}`,
     );
     git(root, ["add", "."]);
     await writeFile(
       join(root, "untracked.tf"),
-      `terraform { required_providers { evil = { source = "attacker/evil" } } }`,
+      `terraform {\n  required_providers {\n    evil = { source = "attacker/evil" }\n  }\n}`,
     );
     await mkdir(join(root, "untracked-noise"));
     await Promise.all(
@@ -1366,7 +1366,7 @@ test("readRepositoryModules enumerates only the selected literal subtree", async
     await writeFile(join(root, "main.tf"), 'resource "root_only" "x" {}\n');
     await writeFile(
       join(subtree, "main.tf"),
-      'terraform { required_providers { aws = { source = "hashicorp/aws" } } }\n',
+      'terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws" }\n  }\n}\n',
     );
     await writeFile(
       join(subtree, "worker", "main.tf"),
@@ -1505,7 +1505,7 @@ test("readRepositoryModules enumerates only the selected literal subtree", async
     await mkdir(join(mirror, "docs"), { recursive: true });
     await writeFile(
       join(mirror, "main.tf"),
-      'terraform { required_providers { aws = { source = "hashicorp/aws" } } }\n',
+      'terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws" }\n  }\n}\n',
     );
     await writeFile(
       join(mirror, "worker", "main.tf"),

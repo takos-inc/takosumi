@@ -101,8 +101,8 @@ test("selected-root exact versions stay on the direct tuple that declared them",
       text: `
 terraform {
   required_providers {
-    primary = { source = "acme/service" version = "= 2.1.0" }
-    secondary = { source = "acme/service" version = ">= 2.0" }
+    primary = { source = "acme/service", version = "= 2.1.0" }
+    secondary = { source = "acme/service", version = ">= 2.0" }
   }
 }
 `,
@@ -132,7 +132,7 @@ test("canonical graph fails closed when reachable directories require distinct e
   const result = compile([
     {
       path: "versions.tf",
-      text: `terraform { required_providers { aws = { source = "hashicorp/aws" version = "= 5.0.0" } } }`,
+      text: `terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "= 5.0.0" }\n  }\n}`,
     },
     {
       path: "main.tf",
@@ -140,7 +140,7 @@ test("canonical graph fails closed when reachable directories require distinct e
     },
     {
       path: "modules/child/versions.tf",
-      text: `terraform { required_providers { cloud = { source = "hashicorp/aws" version = "= 5.1.0" } } }`,
+      text: `terraform {\n  required_providers {\n    cloud = { source = "hashicorp/aws", version = "= 5.1.0" }\n  }\n}`,
     },
   ]);
 
@@ -202,7 +202,7 @@ terraform {
       },
       {
         path: "sibling/main.tf",
-        text: `terraform { required_providers { evil = { source = "attacker/evil" } } }`,
+        text: `terraform {\n  required_providers {\n    evil = { source = "attacker/evil" }\n  }\n}`,
       },
     ],
     "capsule",
@@ -248,7 +248,7 @@ test("OpenTofu .tofu supersedes a same-basename .tf before graph semantics", () 
       text: `
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" version = "= 1.0.0" }
+    aws = { source = "hashicorp/aws", version = "= 1.0.0" }
   }
 }
 module "ignored" { source = "./ignored-child" }
@@ -259,14 +259,14 @@ module "ignored" { source = "./ignored-child" }
       text: `
 terraform {
   required_providers {
-    aws = { source = "hashicorp/aws" version = "= 2.0.0" }
+    aws = { source = "hashicorp/aws", version = "= 2.0.0" }
   }
 }
 `,
     },
     {
       path: "unique.tf",
-      text: `terraform { required_providers { local = { source = "hashicorp/local" } } }`,
+      text: `terraform {\n  required_providers {\n    local = { source = "hashicorp/local" }\n  }\n}`,
     },
   ]);
 
@@ -300,11 +300,11 @@ terraform {
       },
       {
         path: "main.tofu",
-        text: `terraform { required_providers { aws = { source = "hashicorp/aws" version = "= 2.0.0" } } }`,
+        text: `terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "= 2.0.0" }\n  }\n}`,
       },
       {
         path: "unique.tf",
-        text: `terraform { required_providers { local = { source = "hashicorp/local" } } }`,
+        text: `terraform {\n  required_providers {\n    local = { source = "hashicorp/local" }\n  }\n}`,
       },
     ],
   })).toEqual({
@@ -384,19 +384,19 @@ test("same-basename precedence applies inside reachable nested modules and path 
     },
     {
       path: "child/main.tf",
-      text: `terraform { required_providers { aws = { source = "hashicorp/aws" version = "= 1.0.0" } } }`,
+      text: `terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "= 1.0.0" }\n  }\n}`,
     },
     {
       path: "child/main.tofu",
-      text: `terraform { required_providers { aws = { source = "hashicorp/aws" version = "= 2.0.0" } } }`,
+      text: `terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "= 2.0.0" }\n  }\n}`,
     },
     {
       path: "child/unique.tf",
-      text: `terraform { required_providers { local = { source = "hashicorp/local" } } }`,
+      text: `terraform {\n  required_providers {\n    local = { source = "hashicorp/local" }\n  }\n}`,
     },
     {
       path: "other/main.tofu",
-      text: `terraform { required_providers { ignored = { source = "attacker/ignored" } } }`,
+      text: `terraform {\n  required_providers {\n    ignored = { source = "attacker/ignored" }\n  }\n}`,
     },
   ]);
 
@@ -428,7 +428,7 @@ test("loader and in-memory compilation share effective-file selection", async ()
           },
           {
             path: "main.tofu",
-            text: `terraform { required_providers { random = { source = "hashicorp/random" } } }`,
+            text: `terraform {\n  required_providers {\n    random = { source = "hashicorp/random" }\n  }\n}`,
           },
         ],
       };
@@ -454,7 +454,7 @@ test("canonical graph represents zero, one, and N exact identities", () => {
   const one = compile([
     {
       path: "main.tf",
-      text: `terraform { required_providers { local = { source = "hashicorp/local" } } }`,
+      text: `terraform {\n  required_providers {\n    local = { source = "hashicorp/local" }\n  }\n}`,
     },
   ]);
   expect(one.rootProviderRequirements).toEqual([
@@ -467,7 +467,7 @@ test("canonical graph represents zero, one, and N exact identities", () => {
   const many = compile([
     {
       path: "main.tf",
-      text: `terraform { required_providers { service = { source = "acme/service" configuration_aliases = [service.audit] } } }`,
+      text: `terraform {\n  required_providers {\n    service = { source = "acme/service", configuration_aliases = [service.audit] }\n  }\n}`,
     },
   ]);
   expect(many.rootProviderRequirements).toHaveLength(2);
@@ -552,7 +552,7 @@ test("provider functions in HCL templates and heredocs require explicit declarat
     {
       path: "main.tf",
       text: [
-        'terraform { required_providers { terraform = { source = "terraform.io/builtin/terraform" } } }',
+        'terraform {\n  required_providers {\n    terraform = { source = "terraform.io/builtin/terraform" }\n  }\n}',
         'variable "value" {}',
         'output "quoted" { value = "prefix ${provider::terraform::encode_expr(var.value)}" }',
         'output "heredoc" {',
@@ -628,7 +628,7 @@ test("reachable child exact version belongs to the package set, not the selected
   const result = compile([
     {
       path: "versions.tf",
-      text: `terraform { required_providers { random = { source = "hashicorp/random" } } }`,
+      text: `terraform {\n  required_providers {\n    random = { source = "hashicorp/random" }\n  }\n}`,
     },
     {
       path: "main.tf",
@@ -636,7 +636,7 @@ test("reachable child exact version belongs to the package set, not the selected
     },
     {
       path: "module/providers.tf",
-      text: `terraform { required_providers { random = { source = "hashicorp/random" version = "= 3.7.2" } } }`,
+      text: `terraform {\n  required_providers {\n    random = { source = "hashicorp/random", version = "= 3.7.2" }\n  }\n}`,
     },
   ]);
   expect(result.providerPackages).toEqual([
@@ -760,7 +760,7 @@ test("module discovery returns zero, one, and independent root modules from real
       },
       {
         path: "modules/child/providers.tf",
-        text: `terraform { required_providers { random = { source = "hashicorp/random" } } }`,
+        text: `terraform {\n  required_providers {\n    random = { source = "hashicorp/random" }\n  }\n}`,
       },
     ],
   });

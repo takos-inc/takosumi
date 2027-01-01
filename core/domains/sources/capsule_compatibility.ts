@@ -18,11 +18,21 @@ import { TAKOSUMI_REPOSITORY_MANIFEST_PATH } from "takosumi-contract/repository-
 import type { SourceSnapshot } from "takosumi-contract/sources";
 import {
   compileOpenTofuConfigurationGraph,
-  openTofuConfigurationFileKind,
   incompatibleProviderLocks,
+  MAX_HCL_BLOCK_NESTING_DEPTH,
+  openTofuConfigurationFileKind,
   parseOpenTofuProviderLockObservation,
-  type ProviderVersionConstraint,
+  readHclExpression,
+  readOpenTofuConfigurationFile,
+  selectEffectiveOpenTofuFiles,
+  staticHclObjectKey,
+  visitHclBodyExpressions,
+  visitHclExpression,
+  type HclBlock,
+  type HclBody,
+  type HclExpression,
   type OpenTofuConfigurationDiagnostic,
+  type ProviderVersionConstraint,
 } from "takosumi-opentofu-configuration";
 
 export interface CapsuleSourceFile {
@@ -77,8 +87,6 @@ const CREDENTIAL_PROVIDER_ATTRIBUTES = new Set([
   "password",
 ]);
 
-const MAX_HCL_BLOCK_NESTING_DEPTH = 256;
-
 class HclBlockScanBudgetExceeded extends Error {
   readonly code = "hcl_block_scan_budget_exceeded";
   constructor() {
@@ -128,10 +136,16 @@ export function analyzeOpenTofuCapsuleFiles(
     files: input.files,
   });
   collectOpenTofuConfigurationDiagnostics(configuration.diagnostics, findings);
-  const hclFiles = configuration.files.filter(
-    (file) => openTofuConfigurationFileKind(file.path) === "hcl",
-  );
-  const blockDepthBudgetFile = hclFiles.find(file => exceedsHclBlockNestingBudget(file.text));
+  // Only what the review needs is kept of a file, not its parsed structure.
+  // A file that cannot be read already has a diagnostic.
+  const reviews: FileReview[] = [];
+  let blockDepthBudgetFile: CapsuleSourceFile | undefined;
+  for (const file of configuration.files) {
+    const read = readOpenTofuConfigurationFile(file);
+    if (read.ok) reviews.push(reviewFile(file, read.body));
+    else if (read.reason === "nesting") blockDepthBudgetFile ??= file;
+  }
+  const hclReviews = reviews.filter((review) => review.kind === "hcl");
   if (blockDepthBudgetFile) {
     findings.push({
       severity: "error",
@@ -147,7 +161,7 @@ export function analyzeOpenTofuCapsuleFiles(
       rootModuleVariables: [], rootModuleVariableDeclarations: [], rootModuleOutputs: [],
     };
   }
-  const rootModuleOutputs = collectRootModuleOutputDeclarations(hclFiles);
+  const rootModuleOutputs = mergeRootModuleOutputs(reviews);
   for (const output of rootModuleOutputs) {
     if (output.sensitive === null || output.ephemeral === null) {
       findings.push({
@@ -175,7 +189,7 @@ export function analyzeOpenTofuCapsuleFiles(
     });
   }
 
-  const rootModuleVariableScan = scanRootModuleVariableDeclarations(configuration.files);
+  const rootModuleVariableScan = mergeRootModuleVariables(reviews);
   for (const declaration of rootModuleVariableScan.declarations) {
     if (declaration.sensitive !== null && declaration.ephemeral !== null) continue;
     findings.push({
@@ -273,15 +287,15 @@ export function analyzeOpenTofuCapsuleFiles(
       context: { provider: providerPackage.source },
     });
   }
-  collectHclConfigurationFindings(hclFiles, findings);
-  const resources = collectResources(hclFiles, resourceAllowlist);
+  collectHclConfigurationFindings(hclReviews, findings);
+  const resources = collectResources(hclReviews, resourceAllowlist);
   const dataSources = collectDataSources(
-    hclFiles,
+    hclReviews,
     dataSourceAllowlist,
     forbidExternalDataSource,
   );
   const provisioners = collectProvisioners(
-    hclFiles,
+    hclReviews,
     provisionerAllowlist,
     forbidLocalExec,
   );
@@ -293,15 +307,15 @@ export function analyzeOpenTofuCapsuleFiles(
   const locked = collectDependencyLockFindings(
     input.files,
     configuration.versionConstraints,
-    hclFiles,
+    hclReviews,
     providerPackages,
     hasInstallableProviderBackedBlocks,
     findings,
   );
-  collectFilesystemSensitiveExpressionFindings(hclFiles, findings);
-  collectEdgeRotatableResourceFindings(hclFiles, findings);
+  collectFilesystemSensitiveExpressionFindings(hclReviews, findings);
+  collectEdgeRotatableResourceFindings(hclReviews, findings);
   collectManifestOutputParityFindings(input, rootModuleOutputs, findings);
-  collectVolatileFunctionFindings(hclFiles, findings);
+  collectVolatileFunctionFindings(hclReviews, findings);
 
   if (providerPackages.length === 0 && hasInstallableProviderBackedBlocks) {
     findings.push({
@@ -314,7 +328,7 @@ export function analyzeOpenTofuCapsuleFiles(
     });
   }
 
-  if (!hasOutputBlock(hclFiles)) {
+  if (!hclReviews.some((review) => review.outputs.length > 0)) {
     findings.push({
       severity: "warning",
       compatibilityImpact: "needs_patch",
@@ -386,7 +400,7 @@ export function analyzeOpenTofuCapsuleFiles(
     dataSources,
     provisioners,
     rootModuleVariables: Array.from(new Set([
-      ...collectRootModuleVariableNames(hclFiles),
+      ...rootModuleVariableNames(hclReviews),
       ...rootModuleVariableScan.declarations.map((declaration) => declaration.name),
     ])).sort(),
     rootModuleVariableDeclarations: rootModuleVariableScan.declarations,
@@ -429,58 +443,183 @@ function collectOpenTofuConfigurationDiagnostics(
   }
 }
 
+/** What the compatibility review needs to know of one configuration file. */
+interface FileReview {
+  readonly path: string;
+  readonly kind: "hcl" | "json";
+  readonly variables: readonly RootModuleVariableDeclarationOccurrence[];
+  readonly outputs: readonly OutputOccurrence[];
+  readonly providers: readonly {
+    readonly name: string;
+    readonly hasCredentials: boolean;
+    readonly hasConfiguration: boolean;
+  }[];
+  readonly backends: readonly string[];
+  /** One entry for each block, so that a type can be counted. */
+  readonly resourceTypes: readonly string[];
+  readonly dataSourceTypes: ReadonlySet<string>;
+  readonly provisionerTypes: ReadonlySet<string>;
+  readonly rotatableResources: readonly {
+    readonly type: string;
+    readonly name: string;
+    readonly createBeforeDestroy: boolean;
+    readonly hasStaticName: boolean;
+  }[];
+  readonly moduleLocalFilesystem: readonly string[];
+  readonly hostFilesystem: readonly string[];
+  readonly volatileFunctions: readonly string[];
+}
+
+interface OutputOccurrence {
+  readonly name: string;
+  readonly sensitive?: boolean | null;
+  readonly ephemeral?: boolean | null;
+}
+
+function reviewFile(file: CapsuleSourceFile, body: HclBody): FileReview {
+  const kind = openTofuConfigurationFileKind(file.path) ?? "hcl";
+  const named = (type: string): readonly HclBlock[] =>
+    body.blocks.filter((block) => block.type === type);
+  const label = (block: HclBlock): string => block.labels[0] ?? "";
+  const resources = named("resource");
+  const provisionerTypes = new Set<string>();
+  // Provisioners run programs, so they count wherever they are written.
+  visitBlocks(body, (block) => {
+    if (block.type === "provisioner") provisionerTypes.add(label(block));
+  });
+  const dataSources = [
+    ...named("data"),
+    ...named("check").flatMap((check) =>
+      check.body.blocks.filter((block) => block.type === "data")
+    ),
+  ];
+  return {
+    path: file.path,
+    kind,
+    variables: named("variable").map((block) =>
+      variableOccurrence(block, file.path, kind)
+    ),
+    outputs: named("output").map((block) => ({
+      name: label(block),
+      ...booleanMetadata(block.body, "sensitive"),
+      ...booleanMetadata(block.body, "ephemeral"),
+    })),
+    providers: named("provider").map((block) => ({
+      name: label(block),
+      hasCredentials: containsCredentialAttribute(block.body),
+      hasConfiguration:
+        block.body.attributes.length > 0 || block.body.blocks.length > 0,
+    })),
+    backends: named("terraform").flatMap((block) =>
+      block.body.blocks.filter((inner) => inner.type === "backend").map(label)
+    ),
+    resourceTypes: resources.map(label),
+    dataSourceTypes: new Set(dataSources.map(label)),
+    provisionerTypes,
+    rotatableResources: resources
+      .filter((block) =>
+        EDGE_ROTATABLE_IMMUTABLE_RESOURCE_TYPES.has(label(block))
+      )
+      .map((block) => ({
+        type: label(block),
+        name: block.labels[1] ?? "",
+        createBeforeDestroy: lifecycleDirectives(block.body).createBeforeDestroy,
+        hasStaticName:
+          attribute(block.body, "name")?.kind === "string",
+      })),
+    ...filesystemExpressions(file.text, body),
+    volatileFunctions: volatileFunctions(body),
+  };
+}
+
+function attribute(body: HclBody, name: string): HclExpression | undefined {
+  return body.attributes.find((entry) => entry.name === name)?.expression;
+}
+
+function visitBlocks(body: HclBody, visit: (block: HclBlock) => void): void {
+  for (const block of body.blocks) {
+    visit(block);
+    visitBlocks(block.body, visit);
+  }
+}
+
+/** `null` stands for a value that is not a literal `true` or `false`. */
+function booleanMetadata<Name extends "sensitive" | "ephemeral">(
+  body: HclBody,
+  name: Name,
+): { readonly [Key in Name]?: boolean | null } {
+  const value = attribute(body, name);
+  if (!value) return {};
+  return { [name]: value.kind === "keyword" ? value.value : null } as {
+    readonly [Key in Name]?: boolean | null;
+  };
+}
+
+/** Whether a credential is set anywhere in a provider block. */
+function containsCredentialAttribute(provider: HclBody): boolean {
+  const names = new Set(provider.attributes.map(({ name }) => name));
+  visitBlocks(provider, (block) => {
+    for (const { name } of block.body.attributes) names.add(name);
+  });
+  visitHclBodyExpressions(provider, (expression) => {
+    if (expression.kind !== "object") return;
+    for (const { key } of expression.items) {
+      names.add(staticHclObjectKey(key) ?? "");
+    }
+  });
+  return [...CREDENTIAL_PROVIDER_ATTRIBUTES].some((name) => names.has(name));
+}
+
 function collectHclConfigurationFindings(
-  files: readonly CapsuleSourceFile[],
+  reviews: readonly FileReview[],
   findings: CapsuleGateFinding[],
 ): void {
-  for (const file of files) {
-    for (const providerBlock of matchNamedBlocks(file.text, "provider")) {
-      if (containsCredentialAttribute(providerBlock.body)) {
+  for (const { path, providers, backends } of reviews) {
+    for (const provider of providers) {
+      if (provider.hasCredentials) {
         findings.push({
           severity: "warning",
           compatibilityImpact: "needs_patch",
           code: "provider_credentials_in_source",
-          message: `Provider ${providerBlock.name} contains credential-like attributes.`,
-          path: file.path,
-          context: { provider: providerBlock.name },
+          message: `Provider ${provider.name} contains credential-like attributes.`,
+          path,
+          context: { provider: provider.name },
           suggestion:
             "Remove provider credentials from HCL and deliver them at Run time through a Provider Connection and Credential Recipe.",
         });
       }
-      if (providerBlock.body.trim().length > 0) {
+      if (provider.hasConfiguration) {
         findings.push({
           severity: "info",
           compatibilityImpact: "none",
           code: "provider_configuration_preserved",
-          message: `Provider ${providerBlock.name} configuration remains part of the repository module.`,
-          path: file.path,
-          context: { provider: providerBlock.name },
+          message: `Provider ${provider.name} configuration remains part of the repository module.`,
+          path,
+          context: { provider: provider.name },
           suggestion:
             "Keep non-secret provider configuration in the module; deliver secret material through a Provider Connection.",
         });
       }
     }
-    for (const backend of matchNamedBlocks(file.text, "backend")) {
+    for (const backend of backends) {
       findings.push({
         severity: "info",
         compatibilityImpact: "none",
         code: "backend_state_isolated",
-        message: `Backend ${backend.name} is not rewritten; Takosumi owns the Run state boundary outside the repository configuration.`,
-        path: file.path,
+        message: `Backend ${backend} is not rewritten; Takosumi owns the Run state boundary outside the repository configuration.`,
+        path,
       });
     }
   }
 }
 
 function collectResources(
-  files: readonly CapsuleSourceFile[],
+  reviews: readonly FileReview[],
   allowedResources: ExplicitAllowlist,
 ): CapsuleResourceSummary[] {
   const counts = new Map<string, number>();
-  for (const file of files) {
-    for (const resource of matchNamedBlocks(file.text, "resource")) {
-      counts.set(resource.name, (counts.get(resource.name) ?? 0) + 1);
-    }
+  for (const type of reviews.flatMap((review) => review.resourceTypes)) {
+    counts.set(type, (counts.get(type) ?? 0) + 1);
   }
   return Array.from(counts.entries())
     .map(([type, count]) => ({
@@ -492,16 +631,13 @@ function collectResources(
 }
 
 function collectDataSources(
-  files: readonly CapsuleSourceFile[],
+  reviews: readonly FileReview[],
   allowedDataSources: ExplicitAllowlist,
   forbidLocalExec = false,
 ): CapsuleDataSourceSummary[] {
-  const types = new Set<string>();
-  for (const file of files) {
-    for (const dataSource of matchNamedBlocks(file.text, "data")) {
-      types.add(dataSource.name);
-    }
-  }
+  const types = new Set(
+    reviews.flatMap((review) => [...review.dataSourceTypes]),
+  );
   return Array.from(types)
     .map((type) => ({
       type,
@@ -519,16 +655,13 @@ function collectDataSources(
 }
 
 function collectProvisioners(
-  files: readonly CapsuleSourceFile[],
+  reviews: readonly FileReview[],
   allowedProvisioners: ReadonlySet<string>,
   forbidLocalExec = false,
 ): CapsuleProvisionerSummary[] {
-  const types = new Set<string>();
-  for (const file of files) {
-    for (const provisioner of matchNamedBlocks(file.text, "provisioner")) {
-      types.add(provisioner.name);
-    }
-  }
+  const types = new Set(
+    reviews.flatMap((review) => [...review.provisionerTypes]),
+  );
   return Array.from(types)
     .map((type) => ({
       type,
@@ -551,7 +684,7 @@ function withLockedVersion<T extends { source: string; version?: string }>(
 function collectDependencyLockFindings(
   files: readonly CapsuleSourceFile[],
   constraints: readonly ProviderVersionConstraint[],
-  hclFiles: readonly CapsuleSourceFile[],
+  hclReviews: readonly FileReview[],
   providerPackages: readonly CapsuleProviderPackage[],
   hasInstallableProviderBackedBlocks: boolean,
   findings: CapsuleGateFinding[],
@@ -574,7 +707,7 @@ function collectDependencyLockFindings(
         (providerPackage) =>
           !isOpenTofuBuiltinProviderSource(providerPackage.source),
       ) || hasInstallableProviderBackedBlocks;
-    if (hclFiles.length > 0 && usesExternalProviders) {
+    if (hclReviews.length > 0 && usesExternalProviders) {
       findings.push({
         severity: "warning",
         compatibilityImpact: "none",
@@ -656,25 +789,13 @@ function collectDependencyLockFindings(
   return pinned;
 }
 
-const MODULE_LOCAL_FILESYSTEM_PATTERNS: readonly {
-  readonly pattern: RegExp;
-  readonly label: string;
-}[] = [
-  { pattern: /\bfile\s*\(/, label: "file()" },
-  { pattern: /\bfileset\s*\(/, label: "fileset()" },
-  { pattern: /\bfilesha256\s*\(/, label: "filesha256()" },
-  { pattern: /\btemplatefile\s*\(/, label: "templatefile()" },
-  { pattern: /\bpath\.module\b/, label: "path.module" },
-];
-
-const HOST_FILESYSTEM_PATTERNS: readonly {
-  readonly pattern: RegExp;
-  readonly label: string;
-}[] = [
-  { pattern: /\babspath\s*\(/, label: "abspath()" },
-  { pattern: /\bpathexpand\s*\(/, label: "pathexpand()" },
-  { pattern: /\bpath\.root\b/, label: "path.root" },
-];
+/** Labels in the order of the message. */
+const MODULE_LOCAL_FILESYSTEM_EXPRESSIONS = [
+  "file()", "fileset()", "filesha256()", "templatefile()", "path.module",
+] as const;
+const HOST_FILESYSTEM_EXPRESSIONS = [
+  "abspath()", "pathexpand()", "path.root",
+] as const;
 
 /**
  * OpenTofu's file-reading builtins take the path to read as their first
@@ -685,8 +806,11 @@ const HOST_FILESYSTEM_PATTERNS: readonly {
  * `fileset("/tmp/takosumi-runs", …)` state sweep are host reads that the
  * module-local warning alone let through as `ready`.
  */
-const FILE_READ_CALL_PATH_LITERAL_PATTERN =
-  /\b(file|fileexists|fileset|filebase64|filebase64sha256|filebase64sha512|filemd5|filesha1|filesha256|filesha512|templatefile)\s*\(\s*"((?:[^"\\]|\\.)*)"/g;
+const FILE_READ_FUNCTIONS: ReadonlySet<string> = new Set([
+  "file", "fileexists", "fileset", "filebase64", "filebase64sha256",
+  "filebase64sha512", "filemd5", "filesha1", "filesha256", "filesha512",
+  "templatefile",
+]);
 
 /**
  * A path literal escapes the module when it is rooted at the host filesystem
@@ -699,54 +823,67 @@ function escapesModuleFilesystem(literal: string): boolean {
   return literal.split("/").includes("..");
 }
 
-function collectHostPathLiterals(text: string): string[] {
-  const literals = new Set<string>();
-  for (const match of text.matchAll(FILE_READ_CALL_PATH_LITERAL_PATTERN)) {
-    const literal = match[2] ?? "";
-    if (escapesModuleFilesystem(literal)) {
-      literals.add(`${match[1]}("${literal}")`);
+/** The name of a built-in function, which may also be written `core::name`. */
+function builtinFunctionName(name: string): string {
+  return name.startsWith("core::") ? name.slice("core::".length) : name;
+}
+
+function filesystemExpressions(
+  text: string,
+  body: HclBody,
+): Pick<FileReview, "moduleLocalFilesystem" | "hostFilesystem"> {
+  const found = new Set<string>();
+  const hostPaths: { readonly at: number; readonly call: string }[] = [];
+  visitHclBodyExpressions(body, (expression) => {
+    if (expression.kind === "traversal" && expression.root === "path") {
+      found.add(`path.${String(expression.steps[0])}`);
     }
-  }
-  return [...literals];
+    if (expression.kind !== "call") return;
+    const name = builtinFunctionName(expression.name);
+    found.add(`${name}()`);
+    const path = expression.args[0];
+    if (!FILE_READ_FUNCTIONS.has(name) ||
+      (path?.kind !== "string" && path?.kind !== "template")) return;
+    const source = text.slice(path.start + 1, path.end - 1);
+    if (escapesModuleFilesystem(path.kind === "string" ? path.value : source)) {
+      hostPaths.push({ at: path.start, call: `${name}("${source}")` });
+    }
+  });
+  return {
+    moduleLocalFilesystem: MODULE_LOCAL_FILESYSTEM_EXPRESSIONS
+      .filter((label) => found.has(label)),
+    hostFilesystem: [
+      ...HOST_FILESYSTEM_EXPRESSIONS.filter((label) => found.has(label)),
+      ...new Set(hostPaths.sort((a, b) => a.at - b.at).map(({ call }) => call)),
+    ],
+  };
 }
 
 function collectFilesystemSensitiveExpressionFindings(
-  files: readonly CapsuleSourceFile[],
+  reviews: readonly FileReview[],
   findings: CapsuleGateFinding[],
 ): void {
-  for (const file of files) {
-    const moduleLocalHits = MODULE_LOCAL_FILESYSTEM_PATTERNS.filter((entry) =>
-      entry.pattern.test(file.text),
-    );
-    if (moduleLocalHits.length > 0) {
+  for (const { path, moduleLocalFilesystem, hostFilesystem } of reviews) {
+    if (moduleLocalFilesystem.length > 0) {
       findings.push({
         severity: "warning",
         compatibilityImpact: "none",
         code: "filesystem_sensitive_expression",
-        message: `Module-local OpenTofu filesystem expressions were detected: ${moduleLocalHits
-          .map((hit) => hit.label)
-          .join(", ")}.`,
-        path: file.path,
+        message: `Module-local OpenTofu filesystem expressions were detected: ${moduleLocalFilesystem.join(", ")}.`,
+        path,
         suggestion:
           "Keep artifact paths explicit and confined to files shipped inside the repository module.",
       });
     }
-
-    const hostHits = [
-      ...HOST_FILESYSTEM_PATTERNS.filter((entry) =>
-        entry.pattern.test(file.text),
-      ).map((entry) => entry.label),
-      ...collectHostPathLiterals(file.text),
-    ];
-    if (hostHits.length > 0) {
+    if (hostFilesystem.length > 0) {
       findings.push({
         severity: "warning",
         compatibilityImpact: "needs_patch",
         code: "filesystem_host_path_expression",
-        message: `Host-path-sensitive OpenTofu expressions were detected: ${hostHits.join(
+        message: `Host-path-sensitive OpenTofu expressions were detected: ${hostFilesystem.join(
           ", ",
         )}.`,
-        path: file.path,
+        path,
         suggestion:
           "Avoid host-path expansion in reusable Capsules; pass explicit files through the module source or variables.",
       });
@@ -761,18 +898,9 @@ const EDGE_ROTATABLE_IMMUTABLE_RESOURCE_TYPES = new Set([
   "edge_sqlite_migration_application",
 ]);
 
-const VOLATILE_DRIFT_FUNCTION_PATTERN =
-  /(?<![.:A-Za-z0-9_-])(timestamp|uuid|plantimestamp)\s*\(/g;
-
-const HCL_IDENT_STICKY = /[A-Za-z_][A-Za-z0-9_-]*/uy;
-
-interface HclBodySegment {
-  readonly kind: "attribute" | "block";
-  readonly ownerKey: string;
-  readonly text: string;
-  readonly rhs?: string;
-  readonly body?: string;
-}
+const VOLATILE_DRIFT_FUNCTIONS: ReadonlySet<string> = new Set([
+  "timestamp", "uuid", "plantimestamp",
+]);
 
 interface ResourceLifecycleDirectives {
   readonly createBeforeDestroy: boolean;
@@ -780,50 +908,58 @@ interface ResourceLifecycleDirectives {
   readonly ignoredAttributes: ReadonlySet<string>;
 }
 
+/** The lifecycle arguments that change what the review reports. */
+function lifecycleDirectives(resource: HclBody): ResourceLifecycleDirectives {
+  let createBeforeDestroy = false;
+  let ignoresAll = false;
+  const ignoredAttributes = new Set<string>();
+  for (const block of resource.blocks) {
+    if (block.type !== "lifecycle") continue;
+    const replacement = attribute(block.body, "create_before_destroy");
+    if (replacement?.kind === "keyword" && replacement.value === true) {
+      createBeforeDestroy = true;
+    }
+    const ignored = attribute(block.body, "ignore_changes");
+    if (ignored?.kind === "traversal" && ignored.root === "all") {
+      ignoresAll = true;
+    }
+    for (const item of ignored?.kind === "tuple" ? ignored.items : []) {
+      if (item.kind === "traversal") ignoredAttributes.add(item.root);
+    }
+  }
+  return { createBeforeDestroy, ignoresAll, ignoredAttributes };
+}
+
 function collectEdgeRotatableResourceFindings(
-  files: readonly CapsuleSourceFile[],
+  reviews: readonly FileReview[],
   findings: CapsuleGateFinding[],
 ): void {
-  for (const file of files) {
-    for (const resource of matchNamedBlockRanges(file.text, "resource")) {
-      if (!EDGE_ROTATABLE_IMMUTABLE_RESOURCE_TYPES.has(resource.name)) {
-        continue;
-      }
-      const segments = parseHclBodySegments(resource.body);
-      const lifecycle = extractResourceLifecycleDirectives(segments);
+  for (const { path, rotatableResources } of reviews) {
+    for (const resource of rotatableResources) {
       const resourceContext: Record<string, string> = {
-        resourceType: resource.name,
-        ...(resource.secondLabel ? { resourceName: resource.secondLabel } : {}),
+        resourceType: resource.type,
+        resourceName: resource.name,
       };
-      const resourceDisplay = resource.secondLabel
-        ? `${resource.name}.${resource.secondLabel}`
-        : resource.name;
-      if (!lifecycle.createBeforeDestroy) {
+      const resourceDisplay = `${resource.type}.${resource.name}`;
+      if (!resource.createBeforeDestroy) {
         findings.push({
           severity: "warning",
           compatibilityImpact: "none",
           code: "edge_rotatable_resource_missing_create_before_destroy",
           message: `Immutable/rotatable resource ${resourceDisplay} does not set lifecycle { create_before_destroy = true }, which can cause upgrade downtime or replacement conflicts.`,
-          path: file.path,
+          path,
           context: resourceContext,
           suggestion:
             "Add lifecycle { create_before_destroy = true } so updates stage the replacement artifact before destroying the previous revision.",
         });
       }
-      const staticNameSegment = segments.find(
-        (segment) =>
-          segment.kind === "attribute" &&
-          segment.ownerKey === "name" &&
-          segment.rhs !== undefined &&
-          isStaticQuotedHclStringLiteral(segment.rhs),
-      );
-      if (staticNameSegment) {
+      if (resource.hasStaticName) {
         findings.push({
           severity: "warning",
           compatibilityImpact: "none",
           code: "edge_rotatable_resource_static_name",
           message: `Immutable/rotatable resource ${resourceDisplay} uses a hardcoded static name without interpolation or a content hash suffix, which risks name collisions during rotation.`,
-          path: file.path,
+          path,
           context: resourceContext,
           suggestion:
             'Include a content hash or version interpolation in name (for example, name = "bundle-${substr(filesha256(...), 0, 12)}") so each revision gets a distinct name.',
@@ -982,330 +1118,52 @@ function collectManifestDeclaredOutputReferences(
   return references;
 }
 
+/** Volatile functions, except where a resource ignores the change. */
+function volatileFunctions(body: HclBody): readonly string[] {
+  const detected = new Set<string>();
+  const collect = (expression: HclExpression): void => {
+    if (expression.kind !== "call") return;
+    const name = builtinFunctionName(expression.name);
+    if (VOLATILE_DRIFT_FUNCTIONS.has(name)) detected.add(name);
+  };
+  for (const { expression } of body.attributes) visitHclExpression(expression, collect);
+  for (const block of body.blocks) {
+    if (block.type !== "resource") {
+      visitHclBodyExpressions(block.body, collect);
+      continue;
+    }
+    const lifecycle = lifecycleDirectives(block.body);
+    if (lifecycle.ignoresAll) continue;
+    for (const { name, expression } of block.body.attributes) {
+      if (lifecycle.ignoredAttributes.has(name)) continue;
+      visitHclExpression(expression, collect);
+    }
+    for (const inner of block.body.blocks) {
+      if (inner.type === "lifecycle" ||
+        lifecycle.ignoredAttributes.has(inner.type)) continue;
+      visitHclBodyExpressions(inner.body, collect);
+    }
+  }
+  return [...detected].sort();
+}
+
 function collectVolatileFunctionFindings(
-  files: readonly CapsuleSourceFile[],
+  reviews: readonly FileReview[],
   findings: CapsuleGateFinding[],
 ): void {
-  for (const file of files) {
-    const masked = maskHclCommentsAndHeredocs(file.text);
-    const resourceRanges = matchNamedBlockRanges(file.text, "resource");
-    const detected = new Set<string>();
-
-    for (const resource of resourceRanges) {
-      const segments = parseHclBodySegments(resource.body);
-      const lifecycle = extractResourceLifecycleDirectives(segments);
-      if (lifecycle.ignoresAll) continue;
-      for (const segment of segments) {
-        if (segment.ownerKey === "lifecycle") continue;
-        if (lifecycle.ignoredAttributes.has(segment.ownerKey)) continue;
-        collectVolatileFunctionCallsInMaskedHcl(segment.text, detected);
-      }
-    }
-
-    const outsideResources = maskRangesWithSpaces(masked, resourceRanges);
-    collectVolatileFunctionCallsInMaskedHcl(outsideResources, detected);
-
-    if (detected.size > 0) {
-      const sorted = [...detected].sort();
-      findings.push({
-        severity: "warning",
-        compatibilityImpact: "none",
-        code: "drift_inducing_volatile_function",
-        message: `Drift-inducing volatile OpenTofu functions were detected outside lifecycle ignore_changes: ${sorted.map((fn) => `${fn}()`).join(", ")}.`,
-        path: file.path,
-        context: { functions: sorted.join(",") },
-        suggestion:
-          "Replace timestamp(), uuid(), or plantimestamp() with deterministic content hashes or time_static resources, or cover the affected attribute with lifecycle { ignore_changes = [...] }.",
-      });
-    }
-  }
-}
-
-function collectVolatileFunctionCallsInMaskedHcl(
-  maskedHcl: string,
-  out: Set<string>,
-): void {
-  const executable = maskPlainHclStringText(maskedHcl);
-  for (const match of executable.matchAll(VOLATILE_DRIFT_FUNCTION_PATTERN)) {
-    const fnName = match[1];
-    if (fnName) out.add(fnName);
-  }
-}
-
-function maskRangesWithSpaces(
-  text: string,
-  ranges: readonly { readonly start: number; readonly end: number }[],
-): string {
-  if (ranges.length === 0) return text;
-  const chars = text.split("");
-  for (const range of ranges) {
-    for (let i = range.start; i < range.end && i < chars.length; i += 1) {
-      if (chars[i] !== "\n") chars[i] = " ";
-    }
-  }
-  return chars.join("");
-}
-
-/**
- * Replace non-interpolation plain text inside double-quoted HCL strings with
- * spaces while preserving `${...}` / `%{...}` template expressions so volatile
- * function scans catch `"deploy-${timestamp()}"` without flagging prose strings.
- */
-function maskPlainHclStringText(maskedHcl: string): string {
-  const out = maskedHcl.split("");
-  for (let i = 0; i < maskedHcl.length; i += 1) {
-    if (maskedHcl[i] !== '"') continue;
-    out[i] = " ";
-    const expressionDepths = [0];
-    let index = i + 1;
-    for (; index < maskedHcl.length; index += 1) {
-      const frame = expressionDepths.length - 1;
-      const depth = expressionDepths[frame]!;
-      const char = maskedHcl[index]!;
-      if (depth === 0) {
-        if (char === "\\") {
-          out[index] = " ";
-          if (index + 1 < out.length && out[index + 1] !== "\n") {
-            out[index + 1] = " ";
-          }
-          index += 1;
-          continue;
-        }
-        if (char === '"') {
-          out[index] = " ";
-          expressionDepths.pop();
-          if (expressionDepths.length === 0) break;
-          continue;
-        }
-        if (char === "$" || char === "%") {
-          if (maskedHcl[index + 1] === char && maskedHcl[index + 2] === "{") {
-            out[index] = " ";
-            if (out[index + 1] !== "\n") out[index + 1] = " ";
-            if (out[index + 2] !== "\n") out[index + 2] = " ";
-            index += 2;
-            continue;
-          }
-          if (maskedHcl[index + 1] === "{") {
-            out[index] = " ";
-            if (out[index + 1] !== "\n") out[index + 1] = " ";
-            expressionDepths[frame] = 1;
-            index += 1;
-            continue;
-          }
-        }
-        if (char !== "\n") out[index] = " ";
-        continue;
-      }
-      if (char === '"') {
-        out[index] = " ";
-        expressionDepths.push(0);
-      } else if (char === "{") {
-        expressionDepths[frame] = depth + 1;
-      } else if (char === "}") {
-        expressionDepths[frame] = depth - 1;
-        if (depth === 1) out[index] = " ";
-      }
-    }
-    i = index;
-  }
-  return out.join("");
-}
-
-function isStaticQuotedHclStringLiteral(rawRhs: string): boolean {
-  const rhs = rawRhs.trim();
-  if (!rhs.startsWith('"')) return false;
-  if (quotedHclTemplateEnd(rhs, 0) !== rhs.length) return false;
-  return !hasUnescapedHclInterpolation(rhs);
-}
-
-function hasUnescapedHclInterpolation(quotedLiteral: string): boolean {
-  for (let i = 1; i < quotedLiteral.length - 1; i += 1) {
-    const char = quotedLiteral[i];
-    if (char === "\\") {
-      i += 1;
-      continue;
-    }
-    if (char === "$" || char === "%") {
-      if (quotedLiteral[i + 1] === char && quotedLiteral[i + 2] === "{") {
-        i += 2;
-        continue;
-      }
-      if (quotedLiteral[i + 1] === "{") {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function parseHclBodySegments(maskedBody: string): readonly HclBodySegment[] {
-  const segments: HclBodySegment[] = [];
-  const length = maskedBody.length;
-  let i = 0;
-  while (i < length) {
-    while (i < length && /\s/u.test(maskedBody[i]!)) i += 1;
-    if (i >= length) break;
-    HCL_IDENT_STICKY.lastIndex = i;
-    const identMatch = HCL_IDENT_STICKY.exec(maskedBody);
-    if (!identMatch) {
-      const nextNewline = maskedBody.indexOf("\n", i);
-      i = nextNewline === -1 ? length : nextNewline + 1;
-      continue;
-    }
-    const start = i;
-    const ownerKey = identMatch[0];
-    let cursor = i + ownerKey.length;
-    while (
-      cursor < length &&
-      (maskedBody[cursor] === " " || maskedBody[cursor] === "\t")
-    ) {
-      cursor += 1;
-    }
-    if (maskedBody[cursor] === "=" && maskedBody[cursor + 1] !== "=") {
-      const rhsStart = cursor + 1;
-      cursor = rhsStart;
-      let braceDepth = 0;
-      let bracketDepth = 0;
-      let parenDepth = 0;
-      while (cursor < length) {
-        const ch = maskedBody[cursor]!;
-        if (ch === '"') {
-          cursor = quotedHclTemplateEnd(maskedBody, cursor);
-          continue;
-        }
-        if (ch === "{") braceDepth += 1;
-        else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
-        else if (ch === "[") bracketDepth += 1;
-        else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
-        else if (ch === "(") parenDepth += 1;
-        else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
-        else if (
-          (ch === "\n" || ch === ";") &&
-          braceDepth === 0 &&
-          bracketDepth === 0 &&
-          parenDepth === 0
-        ) {
-          break;
-        }
-        cursor += 1;
-      }
-      segments.push({
-        kind: "attribute",
-        ownerKey,
-        text: maskedBody.slice(start, cursor),
-        rhs: maskedBody.slice(rhsStart, cursor),
-      });
-      i = cursor + 1;
-      continue;
-    }
-
-    // Nested block: skip optional labels until `{`, then consume balanced `{ ... }`.
-    let openBrace = -1;
-    while (cursor < length) {
-      const ch = maskedBody[cursor]!;
-      if (ch === '"') {
-        cursor = quotedHclTemplateEnd(maskedBody, cursor);
-        continue;
-      }
-      if (ch === "{") {
-        openBrace = cursor;
-        break;
-      }
-      if (ch === "\n") break;
-      cursor += 1;
-    }
-    if (openBrace === -1) {
-      const nextNewline = maskedBody.indexOf("\n", cursor);
-      i = nextNewline === -1 ? length : nextNewline + 1;
-      continue;
-    }
-    let depth = 1;
-    cursor = openBrace + 1;
-    while (cursor < length && depth > 0) {
-      const ch = maskedBody[cursor]!;
-      if (ch === '"') {
-        cursor = quotedHclTemplateEnd(maskedBody, cursor);
-        continue;
-      }
-      if (ch === "{") depth += 1;
-      else if (ch === "}") depth -= 1;
-      cursor += 1;
-    }
-    const end = cursor;
-    segments.push({
-      kind: "block",
-      ownerKey,
-      text: maskedBody.slice(start, end),
-      body: depth === 0 ? maskedBody.slice(openBrace + 1, end - 1) : maskedBody.slice(openBrace + 1),
+  for (const { path, volatileFunctions: detected } of reviews) {
+    if (detected.length === 0) continue;
+    findings.push({
+      severity: "warning",
+      compatibilityImpact: "none",
+      code: "drift_inducing_volatile_function",
+      message: `Drift-inducing volatile OpenTofu functions were detected outside lifecycle ignore_changes: ${detected.map((fn) => `${fn}()`).join(", ")}.`,
+      path,
+      context: { functions: detected.join(",") },
+      suggestion:
+        "Replace timestamp(), uuid(), or plantimestamp() with deterministic content hashes or time_static resources, or cover the affected attribute with lifecycle { ignore_changes = [...] }.",
     });
-    i = end;
   }
-  return segments;
-}
-
-function extractResourceLifecycleDirectives(
-  segments: readonly HclBodySegment[],
-): ResourceLifecycleDirectives {
-  let createBeforeDestroy = false;
-  let ignoresAll = false;
-  const ignoredAttributes = new Set<string>();
-  for (const segment of segments) {
-    if (segment.kind !== "block" || segment.ownerKey !== "lifecycle") continue;
-    const body = segment.body ?? "";
-    for (const child of parseHclBodySegments(body)) {
-      if (child.kind !== "attribute" || child.rhs === undefined) continue;
-      const rhs = child.rhs.trim();
-      if (child.ownerKey === "create_before_destroy") {
-        if (/^true\b/u.test(rhs)) {
-          createBeforeDestroy = true;
-        }
-      } else if (child.ownerKey === "ignore_changes") {
-        if (/^all\b/u.test(rhs)) {
-          ignoresAll = true;
-        } else if (rhs.startsWith("[")) {
-          const closeIndex = rhs.lastIndexOf("]");
-          const inner = closeIndex > 0 ? rhs.slice(1, closeIndex) : rhs.slice(1);
-          for (const item of splitTopLevelCommaItems(inner)) {
-            const leading = /^\s*([A-Za-z_][A-Za-z0-9_-]*)/u.exec(item);
-            if (leading?.[1]) ignoredAttributes.add(leading[1]);
-          }
-        }
-      }
-    }
-  }
-  return { createBeforeDestroy, ignoresAll, ignoredAttributes };
-}
-
-function splitTopLevelCommaItems(text: string): readonly string[] {
-  const items: string[] = [];
-  let start = 0;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-  let parenDepth = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]!;
-    if (ch === '"') {
-      i = quotedHclTemplateEnd(text, i) - 1;
-      continue;
-    }
-    if (ch === "{") braceDepth += 1;
-    else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
-    else if (ch === "[") bracketDepth += 1;
-    else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
-    else if (ch === "(") parenDepth += 1;
-    else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
-    else if (
-      ch === "," &&
-      braceDepth === 0 &&
-      bracketDepth === 0 &&
-      parenDepth === 0
-    ) {
-      items.push(text.slice(start, i));
-      start = i + 1;
-    }
-  }
-  items.push(text.slice(start));
-  return items;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -1328,26 +1186,50 @@ function compatibilityLevel(
   return "ready";
 }
 
-function hasOutputBlock(files: readonly CapsuleSourceFile[]): boolean {
-  return files.some((file) => matchNamedBlocks(file.text, "output").length > 0);
-}
-
 export function collectRootModuleVariableNames(
   files: readonly CapsuleSourceFile[],
 ): readonly string[] {
-  return collectRootModuleNamedBlocks(files, "variable");
+  return rootModuleVariableNames(
+    reviewRootModule(files).filter((review) => review.kind === "hcl"),
+  );
 }
 
 export function collectRootModuleVariableDeclarations(
   files: readonly CapsuleSourceFile[],
 ): readonly CapsuleRootModuleVariableDeclaration[] {
-  return scanRootModuleVariableDeclarations(files).declarations;
+  return mergeRootModuleVariables(reviewRootModule(files)).declarations;
+}
+
+/** Declarations of files that OpenTofu would load from the root directory. */
+function reviewRootModule(
+  files: readonly CapsuleSourceFile[],
+): readonly FileReview[] {
+  return selectEffectiveOpenTofuFiles(
+    files.filter((file) => isRootModuleConfigurationFile(file.path)),
+  ).map((file) => {
+    const read = readOpenTofuConfigurationFile(file);
+    if (read.ok) return reviewFile(file, read.body);
+    if (read.reason === "nesting") throw new HclBlockScanBudgetExceeded();
+    throw new Error(
+      `OpenTofu configuration ${file.path} could not be read exactly at line ${read.line}.`,
+    );
+  });
+}
+
+function rootModuleVariableNames(
+  reviews: readonly FileReview[],
+): readonly string[] {
+  return Array.from(new Set(
+    reviews
+      .filter((review) => isRootModuleConfigurationFile(review.path))
+      .flatMap((review) => review.variables)
+      .map((occurrence) => occurrence.declaration.name),
+  )).sort();
 }
 
 interface RootModuleVariableDeclarationOccurrence {
   readonly declaration: CapsuleRootModuleVariableDeclaration;
   readonly path: string;
-  readonly order: number;
   readonly hasTypeAttribute: boolean;
   readonly hasDefaultAttribute: boolean;
   readonly hasSensitiveAttribute: boolean;
@@ -1360,70 +1242,46 @@ interface RootModuleVariableDeclarationScan {
   readonly orphanOverrides: readonly { readonly name: string; readonly path: string }[];
 }
 
-function scanRootModuleVariableDeclarations(
-  files: readonly CapsuleSourceFile[],
+function variableOccurrence(
+  block: HclBlock,
+  path: string,
+  kind: "hcl" | "json",
+): RootModuleVariableDeclarationOccurrence {
+  const type = attribute(block.body, "type");
+  const hasDefault = attribute(block.body, "default") !== undefined;
+  const sensitive = booleanMetadata(block.body, "sensitive");
+  const ephemeral = booleanMetadata(block.body, "ephemeral");
+  return {
+    declaration: {
+      name: block.labels[0] ?? "",
+      // JSON writes a type as a string that holds the native syntax.
+      type: variableBasicType(
+        kind === "json" && type?.kind === "string"
+          ? readHclExpression(type.value)
+          : type,
+      ),
+      hasDefault,
+      ...sensitive,
+      ...ephemeral,
+    },
+    path,
+    hasTypeAttribute: type !== undefined,
+    hasDefaultAttribute: hasDefault,
+    hasSensitiveAttribute: "sensitive" in sensitive,
+    hasEphemeralAttribute: "ephemeral" in ephemeral,
+  };
+}
+
+function mergeRootModuleVariables(
+  reviews: readonly FileReview[],
 ): RootModuleVariableDeclarationScan {
-  const baseOccurrences: RootModuleVariableDeclarationOccurrence[] = [];
-  const overrideOccurrences: RootModuleVariableDeclarationOccurrence[] = [];
-  let order = 0;
-  for (const file of files) {
-    if (!isRootModuleConfigurationFile(file.path)) continue;
-    const isOverride = isRootModuleOverrideFile(file.path);
-    if (openTofuConfigurationFileKind(file.path) === "json") {
-      let parsed: unknown;
-      try { parsed = JSON.parse(file.text) as unknown; } catch { continue; }
-      if (!isPlainRecord(parsed)) continue;
-      const variables = parsed.variable;
-      for (const block of jsonVariableBlocks(variables)) {
-        for (const [name, body] of Object.entries(block)) {
-          if (!isPlainRecord(body)) continue;
-          const occurrence = {
-            declaration: {
-              name,
-              type: rootModuleVariableJsonBasicType(body.type),
-              hasDefault: Object.hasOwn(body, "default"),
-              ...(Object.hasOwn(body, "sensitive") ? { sensitive: jsonBooleanMetadata(body.sensitive) } : {}),
-              ...(Object.hasOwn(body, "ephemeral") ? { ephemeral: jsonBooleanMetadata(body.ephemeral) } : {}),
-            },
-            path: file.path,
-            order: order++,
-            hasTypeAttribute: Object.hasOwn(body, "type"),
-            hasDefaultAttribute: Object.hasOwn(body, "default"),
-            hasSensitiveAttribute: Object.hasOwn(body, "sensitive"),
-            hasEphemeralAttribute: Object.hasOwn(body, "ephemeral"),
-          } satisfies RootModuleVariableDeclarationOccurrence;
-          (isOverride ? overrideOccurrences : baseOccurrences).push(occurrence);
-        }
-      }
-      continue;
-    }
-    for (const block of matchNamedBlocks(file.text, "variable")) {
-      const maskedBody = maskHclCommentsAndHeredocs(block.body);
-      const attributes = parseHclBodySegments(maskedBody).filter((segment) => segment.kind === "attribute");
-      const sensitive = hclVariableBooleanMetadata(attributes, "sensitive");
-      const ephemeral = hclVariableBooleanMetadata(attributes, "ephemeral");
-      const occurrence = {
-        declaration: {
-          name: block.name,
-          type: rootModuleVariableBasicType(block.body),
-          hasDefault: rootModuleVariableHasDefault(block.body),
-          ...(sensitive !== undefined ? { sensitive } : {}),
-          ...(ephemeral !== undefined ? { ephemeral } : {}),
-        },
-        path: file.path,
-        order: order++,
-        hasTypeAttribute: /^\s*type\s*=/mu.test(maskedBody),
-        hasDefaultAttribute: /^\s*default\s*=/mu.test(maskedBody),
-        hasSensitiveAttribute: sensitive !== undefined,
-        hasEphemeralAttribute: ephemeral !== undefined,
-      } satisfies RootModuleVariableDeclarationOccurrence;
-      (isOverride ? overrideOccurrences : baseOccurrences).push(occurrence);
-    }
-  }
-  const sortedBase = baseOccurrences.sort(compareRootModuleVariableOccurrences);
-  const sortedOverrides = overrideOccurrences.sort(
-    compareRootModuleVariableOccurrences,
-  );
+  const rootReviews = rootModuleReviews(reviews);
+  const baseOccurrences = rootReviews
+    .filter((review) => !isRootModuleOverrideFile(review.path))
+    .flatMap((review) => review.variables);
+  const overrideOccurrences = rootReviews
+    .filter((review) => isRootModuleOverrideFile(review.path))
+    .flatMap((review) => review.variables);
   const seenNames = new Set<string>();
   const duplicateByName = new Map<
     string,
@@ -1433,7 +1291,7 @@ function scanRootModuleVariableDeclarations(
     string,
     CapsuleRootModuleVariableDeclaration
   >();
-  for (const occurrence of sortedBase) {
+  for (const occurrence of baseOccurrences) {
     const name = occurrence.declaration.name;
     if (seenNames.has(name)) {
       duplicateByName.set(
@@ -1451,7 +1309,7 @@ function scanRootModuleVariableDeclarations(
     string,
     { readonly name: string; readonly path: string }
   >();
-  for (const occurrence of sortedOverrides) {
+  for (const occurrence of overrideOccurrences) {
     const name = occurrence.declaration.name;
     if (duplicateNames.has(name)) continue;
     const base = baseDeclarations.get(name);
@@ -1499,13 +1357,13 @@ function scanRootModuleVariableDeclarations(
   };
 }
 
-function compareRootModuleVariableOccurrences(
-  left: RootModuleVariableDeclarationOccurrence,
-  right: RootModuleVariableDeclarationOccurrence,
-): number {
-  const pathOrder = compareCodePoints(left.path, right.path);
-  if (pathOrder !== 0) return pathOrder;
-  return left.order - right.order;
+/** Files of the root module in the order in which OpenTofu reads them. */
+function rootModuleReviews(
+  reviews: readonly FileReview[],
+): readonly FileReview[] {
+  return reviews
+    .filter((review) => isRootModuleConfigurationFile(review.path))
+    .sort((left, right) => compareCodePoints(left.path, right.path));
 }
 
 function isRootModuleOverrideFile(path: string): boolean {
@@ -1526,48 +1384,20 @@ function isRootModuleConfigurationFile(path: string): boolean {
   return !path.includes("/") && openTofuConfigurationFileKind(path) !== undefined;
 }
 
-function jsonVariableBlocks(value: unknown): readonly Record<string, unknown>[] {
-  if (Array.isArray(value)) return value.flatMap(jsonVariableBlocks);
-  return isPlainRecord(value) ? [value] : [];
-}
-
-function jsonBooleanMetadata(value: unknown): boolean | null {
-  return typeof value === "boolean" ? value : null;
-}
-
-function rootModuleVariableJsonBasicType(value: unknown): CapsuleRootModuleVariableDeclaration["type"] {
-  if (typeof value !== "string") return "unknown";
-  switch (value.trim()) {
-    case "string": return "string";
-    case "number": return "number";
-    case "bool": return "boolean";
-    case "any": return "json";
-    default: return /^(?:list|map|object|set|tuple)\s*\(/u.test(value.trim()) ? "json" : "unknown";
-  }
-}
-
-function hclVariableBooleanMetadata(
-  attributes: readonly HclBodySegment[],
-  name: "sensitive" | "ephemeral",
-): boolean | null | undefined {
-  const matches = attributes.filter((segment) => segment.ownerKey === name);
-  if (matches.length === 0) return undefined;
-  if (matches.length !== 1) return null;
-  const value = matches[0]!.rhs?.trim();
-  return value === "true" ? true : value === "false" ? false : null;
-}
-
-function rootModuleVariableBasicType(
-  blockBody: string,
+function variableBasicType(
+  type: HclExpression | undefined,
 ): CapsuleRootModuleVariableDeclaration["type"] {
-  const masked = maskHclCommentsAndHeredocs(blockBody);
-  const match = /^\s*type\s*=\s*([A-Za-z_][A-Za-z0-9_]*)/mu.exec(masked);
-  if (!match) return "unknown";
-  switch (match[1]) {
+  const name = type?.kind === "call"
+    ? type.name
+    : type?.kind === "traversal" && type.steps.length === 0
+      ? type.root
+      : undefined;
+  switch (name) {
     case "string":
     case "number":
+      return name;
     case "bool":
-      return match[1] === "bool" ? "boolean" : match[1];
+      return "boolean";
     case "any":
     case "list":
     case "map":
@@ -1578,10 +1408,6 @@ function rootModuleVariableBasicType(
     default:
       return "unknown";
   }
-}
-
-function rootModuleVariableHasDefault(blockBody: string): boolean {
-  return /^\s*default\s*=/mu.test(maskHclCommentsAndHeredocs(blockBody));
 }
 
 export function collectRootModuleOutputNames(
@@ -1595,53 +1421,33 @@ export function collectRootModuleOutputNames(
 export function collectRootModuleOutputDeclarations(
   files: readonly CapsuleSourceFile[],
 ): readonly CapsuleRootModuleOutputDeclaration[] {
+  return mergeRootModuleOutputs(reviewRootModule(files));
+}
+
+function mergeRootModuleOutputs(
+  reviews: readonly FileReview[],
+): readonly CapsuleRootModuleOutputDeclaration[] {
+  const rootReviews = rootModuleReviews(reviews)
+    .filter((review) => review.kind === "hcl");
   const byName = new Map<string, CapsuleRootModuleOutputDeclaration>();
-  for (const file of files) {
-    if (!isRootModuleTfFile(file.path)) continue;
-    for (const block of matchNamedBlocks(file.text, "output")) {
-      byName.set(block.name, {
-        name: block.name,
-        sensitive: literalBooleanAttribute(block.body, "sensitive"),
-        ephemeral: literalBooleanAttribute(block.body, "ephemeral"),
-      });
+  // An override file changes only the arguments that it names.
+  for (const isOverride of [false, true]) {
+    for (const review of rootReviews) {
+      if (isRootModuleOverrideFile(review.path) !== isOverride) continue;
+      for (const output of review.outputs) {
+        const { name, sensitive, ephemeral } = output;
+        const base = (isOverride ? byName.get(name) : undefined) ??
+          { sensitive: false, ephemeral: false };
+        byName.set(name, {
+          name,
+          sensitive: sensitive === undefined ? base.sensitive : sensitive,
+          ephemeral: ephemeral === undefined ? base.ephemeral : ephemeral,
+        });
+      }
     }
   }
   return Array.from(byName.values()).sort((a, b) =>
     a.name.localeCompare(b.name),
-  );
-}
-
-function literalBooleanAttribute(
-  blockBody: string,
-  attribute: "sensitive" | "ephemeral",
-): boolean | null {
-  const assignment = new RegExp(`^\\s*${attribute}\\s*=`, "imu");
-  if (!assignment.test(blockBody)) return false;
-  const literal = new RegExp(
-    `^\\s*${attribute}\\s*=\\s*(true|false)\\s*(?:(?:#|//).*)?$`,
-    "imu",
-  ).exec(blockBody);
-  if (!literal) return null;
-  return literal[1] === "true";
-}
-
-function collectRootModuleNamedBlocks(
-  files: readonly CapsuleSourceFile[],
-  blockType: "variable" | "output",
-): readonly string[] {
-  const names = new Set<string>();
-  for (const file of files) {
-    if (!isRootModuleTfFile(file.path)) continue;
-    for (const block of matchNamedBlocks(file.text, blockType)) {
-      names.add(block.name);
-    }
-  }
-  return Array.from(names).sort();
-}
-
-function isRootModuleTfFile(path: string): boolean {
-  return (
-    (path.endsWith(".tf") || path.endsWith(".tofu")) && !path.includes("/")
   );
 }
 
@@ -1734,207 +1540,4 @@ function explicitProviderSet(
     providers.add(canonicalProviderSource(provider));
   }
   return providers;
-}
-
-function containsCredentialAttribute(body: string): boolean {
-  for (const attr of CREDENTIAL_PROVIDER_ATTRIBUTES) {
-    const pattern = new RegExp(`(^|\\n)\\s*${attr}\\s*=`, "m");
-    if (pattern.test(body)) return true;
-  }
-  return false;
-}
-
-interface NamedBlock {
-  readonly name: string;
-  readonly secondLabel?: string;
-  readonly body: string;
-}
-
-interface BlockRange extends NamedBlock {
-  readonly start: number;
-  readonly end: number;
-}
-
-// Return the first offset after a whole quoted template. Quotes inside a
-// ${...}/%{...} expression start another template rather than ending this one.
-// Keep the scan iterative so nested templates do not recurse on the JS stack.
-function quotedHclTemplateEnd(text: string, start: number): number {
-  const expressionDepths = [0];
-  for (let index = start + 1; index < text.length; index += 1) {
-    const frame = expressionDepths.length - 1;
-    const depth = expressionDepths[frame]!;
-    const char = text[index];
-    if (depth === 0) {
-      if (char === "\\") { index += 1; continue; }
-      if (char === '"') {
-        expressionDepths.pop();
-        if (expressionDepths.length === 0) return index + 1;
-      } else if (char === "$" || char === "%") {
-        if (text[index + 1] === char && text[index + 2] === "{") {
-          index += 2;
-        } else if (text[index + 1] === "{") {
-          expressionDepths[frame] = 1;
-          index += 1;
-        }
-      }
-      continue;
-    }
-    if (char === '"') {
-      expressionDepths.push(0);
-    } else if (char === "#" || (char === "/" && text[index + 1] === "/")) {
-      const end = text.indexOf("\n", index);
-      if (end === -1) return text.length;
-      index = end;
-    } else if (char === "/" && text[index + 1] === "*") {
-      const end = text.indexOf("*/", index + 2);
-      if (end === -1) return text.length;
-      index = end + 1;
-    } else if (char === "<" && text[index + 1] === "<") {
-      const heredoc = /^<<-?(\w+)\r?\n/u.exec(text.slice(index));
-      if (!heredoc) continue;
-      const bodyStart = index + heredoc[0].length;
-      const terminator = new RegExp(`(?:^|\\n)[ \\t]*${heredoc[1]}[ \\t]*(?:\\r?\\n|$)`, "u").exec(text.slice(bodyStart));
-      if (!terminator) return text.length;
-      index = bodyStart + terminator.index + terminator[0].length - 1;
-    } else if (char === "{") {
-      expressionDepths[frame] = depth + 1;
-    } else if (char === "}") {
-      expressionDepths[frame] = depth - 1;
-    }
-  }
-  return text.length;
-}
-
-// HCL comments (`#` / `//` line, `/* */` block) and heredoc bodies can carry
-// brace characters and decoy keywords (e.g. a commented-out `provisioner`), so
-// a naive regex + brace-counting scan can be evaded by a crafted-but-valid
-// Capsule (e.g. `provisioner /* x */ "local-exec" { command = "…" }` parses as
-// provisioners:[] yet runs local-exec at apply). Before any block matching we
-// neutralize comment and heredoc content with an equal-length run of spaces so
-// every BlockRange `start`/`end` offset stays aligned with the original text
-// (consumed by removeRanges) while braces/keywords inside comments and heredocs
-// no longer participate in matching or brace counting. String literals are left
-// intact so attributes like `"http://x"` are never mistaken for comments.
-function maskHclCommentsAndHeredocs(text: string): string {
-  const out = text.split("");
-  const mask = (start: number, end: number) => {
-    for (let i = start; i < end && i < out.length; i += 1) {
-      if (out[i] !== "\n") out[i] = " ";
-    }
-  };
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    if (char === '"') {
-      i = quotedHclTemplateEnd(text, i) - 1;
-      continue;
-    }
-    if (char === "#" || (char === "/" && text[i + 1] === "/")) {
-      const lineEnd = text.indexOf("\n", i);
-      const end = lineEnd === -1 ? text.length : lineEnd;
-      mask(i, end);
-      i = end - 1;
-      continue;
-    }
-    if (char === "/" && text[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      const end = close === -1 ? text.length : close + 2;
-      mask(i, end);
-      i = end - 1;
-      continue;
-    }
-    const heredoc = /^<<-?(\w+)\r?\n/.exec(text.slice(i));
-    if (heredoc) {
-      const tag = heredoc[1]!;
-      const bodyStart = i + heredoc[0].length;
-      const terminator = new RegExp(`(?:^|\\n)[ \\t]*${tag}[ \\t]*(?:\\r?\\n|$)`, "u").exec(
-        text.slice(bodyStart),
-      );
-      const bodyEnd = terminator
-        ? bodyStart + terminator.index
-        : text.length;
-      mask(bodyStart, bodyEnd);
-      i = terminator ? bodyEnd + terminator[0].length - 1 : text.length;
-      continue;
-    }
-  }
-  return out.join("");
-}
-
-// Comments/heredocs are already masked. Quoted text (including escaped
-// quotes) remains available for attribute readers but contributes no structural
-// brace or nesting work. This also keeps braces in block labels out of ranges.
-function* structuralHclBraces(masked: string): Generator<readonly [number, "{" | "}"]> {
-  for (let index = 0; index < masked.length; index += 1) {
-    const char = masked[index];
-    if (char === '"') { index = quotedHclTemplateEnd(masked, index) - 1; continue; }
-    if (char === "{" || char === "}") yield [index, char];
-  }
-}
-
-function exceedsHclBlockNestingBudget(text: string): boolean {
-  let depth = 0;
-  for (const [, brace] of structuralHclBraces(maskHclCommentsAndHeredocs(text))) {
-    if (brace === "{") {
-      depth += 1;
-      if (depth > MAX_HCL_BLOCK_NESTING_DEPTH) return true;
-    } else if (depth > 0) depth -= 1;
-  }
-  return false;
-}
-
-function matchNamedBlocks(text: string, blockType: string): NamedBlock[] {
-  return matchNamedBlockRanges(text, blockType);
-}
-
-function matchNamedBlockRanges(text: string, blockType: string): BlockRange[] {
-  const masked = maskHclCommentsAndHeredocs(text);
-  const pattern = new RegExp(
-    `\\b${blockType}\\b\\s+"([^"]+)"(?:\\s+"([^"]+)")?\\s*\\{`,
-    "g",
-  );
-  const candidates: Array<{
-    readonly name: string;
-    readonly secondLabel?: string;
-    readonly start: number;
-    readonly open: number;
-    end?: number;
-  }> = [];
-  for (const match of masked.matchAll(pattern)) {
-    candidates.push({
-      name: match[1]!,
-      ...(match[2] !== undefined ? { secondLabel: match[2] } : {}),
-      start: match.index!,
-      open: match.index! + match[0].length - 1,
-    });
-  }
-  const candidatesByOpen = new Map(candidates.map(candidate => [candidate.open, candidate]));
-  const openings: number[] = [];
-  // Resolve each candidate's closing brace once, rather than restarting a walk
-  // for each header. Keep the bound here for standalone declaration consumers.
-  for (const [index, brace] of structuralHclBraces(masked)) {
-    if (brace === "{") {
-      if (openings.length >= MAX_HCL_BLOCK_NESTING_DEPTH) throw new HclBlockScanBudgetExceeded();
-      openings.push(index);
-      continue;
-    }
-    const open = openings.pop();
-    if (open === undefined) continue;
-    const candidate = candidatesByOpen.get(open);
-    if (candidate) candidate.end = index + 1;
-  }
-  const blocks: BlockRange[] = [];
-  for (const candidate of candidates) {
-    const end = candidate.end;
-    if (end === undefined) continue;
-    blocks.push({
-      name: candidate.name,
-      ...(candidate.secondLabel !== undefined
-        ? { secondLabel: candidate.secondLabel }
-        : {}),
-      start: candidate.start,
-      end,
-      get body() { return masked.slice(candidate.open + 1, end - 1); },
-    });
-  }
-  return blocks;
 }

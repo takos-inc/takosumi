@@ -79,7 +79,8 @@ directory with `sourcePath`.
 | A `../` module source that leaves the selected module's directory | Put the module inside the selected module's directory |
 | A module source that is not a plain string, or one that points to a missing directory | Write `source` as a string such as `"./modules/app"` and commit that directory |
 | Different exact versions of the same provider within one module and the local modules it calls | Use the same version |
-| HCL, or provider declarations or uses, that cannot be read exactly, or a duplicated file | Fix it so that OpenTofu reads it |
+| HCL, or provider declarations or uses, that cannot be read exactly, or a duplicated file | Fix it so that OpenTofu reads it. The message names the file and the line |
+| A block type that Takosumi does not know, such as one from a newer OpenTofu, or state encryption that starts a program (`external`) | Remove it |
 | An unreadable JSON configuration file, or files over the count or size limits | Fix it, or narrow what is read (see "Size limits" below) |
 
 ### Problems that stop only that module
@@ -91,7 +92,7 @@ directory with `sourcePath`.
 | A provisioner (`local-exec`, `remote-exec`, `file`) | Remove it. It works only if the people who run Takosumi allow it |
 | The `external` data source | Remove it. It works only if the people who run Takosumi allow it |
 | A provider, resource, or data source the people who run Takosumi do not allow | Use an allowed one, or ask them |
-| `path.root`, `abspath()`, or `pathexpand()` | Use a file inside the module or a variable instead. Even a mention in a comment stops it |
+| `path.root`, `abspath()`, or `pathexpand()` | Use a file inside the module or a variable instead |
 | A string path passed to `file()`, `templatefile()`, and the like that starts with `/` or `~` or contains `..` | Read files inside the module with a relative path, or pass them in a variable |
 | An `ephemeral` root output, or `sensitive` set to anything other than `true`/`false` | Write `sensitive` and `ephemeral` as the literal `true` or `false` |
 | A root variable declared twice, or a variable that only an override file declares | Declare each variable once, and change only declared variables in override files |

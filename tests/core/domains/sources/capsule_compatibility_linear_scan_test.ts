@@ -55,7 +55,7 @@ test("refuses a small unclosed nested named-block fixture before extracting reso
 
 test("quoted braces are data outside the structural depth budget", () => {
   const text = "{".repeat(300) + "}".repeat(300);
-  const result = analyze(`resource "aws_s3_bucket" "a" { bucket = "fixture" tags = { note = ${JSON.stringify(text)} } }\noutput "bucket" { value = aws_s3_bucket.a.bucket }`);
+  const result = analyze(`resource "aws_s3_bucket" "a" {\n  bucket = "fixture"\n  tags   = { note = ${JSON.stringify(text)} }\n}\noutput "bucket" { value = aws_s3_bucket.a.bucket }`);
   expect(result.level).toBe("ready");
   expect(result.resources).toEqual([{ type: "aws_s3_bucket", count: 1, allowed: true }]);
 });
@@ -77,7 +77,7 @@ TEXT
   const bodies = [["marker prefix", `prefix\nTEXT is data\n${braces}\n`], ["empty body", ""]] as const;
   for (const [label, body] of bodies) {
     test(`heredoc retains the real following blocks: ${label}`, () => {
-      const result = analyze(`locals { value = <<-TEXT\n${body}TEXT\n}\nresource "terraform_data" "a" {}\noutput "value" { value = local.value }`);
+      const result = analyze(`locals {\n  value = <<-TEXT\n${body}TEXT\n}\nresource "terraform_data" "a" {}\noutput "value" { value = local.value }`);
       expect(result.level).toBe("ready");
       expect(result.resources).toEqual([{ type: "terraform_data", count: 1, allowed: true }]);
       expect(result.rootModuleOutputs).toEqual([{ name: "value", sensitive: false, ephemeral: false }]);
@@ -125,19 +125,18 @@ test("quoted interpolation strings keep literal braces outside the block budget"
   }
 }
 
-test("preserves the existing incomplete-template diagnostics for comment-like interpolation data", () => {
+test("a comment opener inside an interpolated string is text", () => {
   const literal = JSON.stringify("{".repeat(300) + "}".repeat(300));
   const value = '"${format("http://%s", ' + literal + ')}"';
   const result = analyze(`locals { value = ${value} }\nresource "aws_s3_bucket" "a" { bucket = "fixture" }\noutput "value" { value = local.value }`);
-  expect(result.level).toBe("unsupported");
+  expect(result.level).toBe("ready");
   expect(result.findings.map(finding => finding.code)).toEqual([
-    "opentofu_configuration_hcl_incomplete",
     "dependency_lock_missing",
-    "required_providers_missing",
   ]);
+  expect(result.resources).toEqual([{ type: "aws_s3_bucket", count: 1, allowed: true }]);
 });
 
-test("parseHclBodySegments scans a 20,000-attribute resource block in linear time", () => {
+test("scans a 20,000-attribute resource block in linear time", () => {
   const attrs = Array.from({ length: 20_000 }, (_, i) => `  attr_${i} = "v${i}"`).join("\n");
   const hcl = `resource "edge_worker_bundle" "large" {\n  name = "static-large"\n${attrs}\n}\noutput "ok" { value = true }\n`;
   const started = performance.now();

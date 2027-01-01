@@ -9,7 +9,10 @@ import {
 test("static module call parser keeps exact source and version without interpreting comments", () => {
   const parsed = readOpenTofuModuleCalls([
     { path: "main.tf", text: `# module "fake" { source = "evil" }
-module "network" { source = "terraform-aws-modules/vpc/aws" version = "5.21.0" }
+module "network" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = "5.21.0"
+}
 module "git" { source = "git::https://example.com/repo.git?ref=0123456789012345678901234567890123456789" }` },
   ]);
   expect(parsed.complete).toBe(true);
@@ -21,7 +24,7 @@ module "git" { source = "git::https://example.com/repo.git?ref=01234567890123456
 
 test("chooser roots exclude locked installed modules while deriving their provider set", () => {
   const trackedFiles = [
-    { path: "app/main.tf", text: `module "network" { source = "team/network/aws" version = "1.2.3" }` },
+    { path: "app/main.tf", text: `module "network" {\n  source = "team/network/aws"\n  version = "1.2.3"\n}` },
   ];
   const installedFiles = [
     { path: "app/.terraform/modules/network/main.tf", text: `terraform {
@@ -42,7 +45,7 @@ test("chooser roots exclude locked installed modules while deriving their provid
 
 test("candidate root listing retains nested installable modules with remote children", () => {
   const candidates = discoverOpenTofuCandidateDirectories([
-    { path: "app/main.tf", text: `module "network" { source = "team/network/aws" version = "1.2.3" }` },
+    { path: "app/main.tf", text: `module "network" {\n  source = "team/network/aws"\n  version = "1.2.3"\n}` },
     { path: "app/local/main.tf", text: `output "x" { value = true }` },
     { path: "tool/main.tf", text: `module "child" { source = "./child" }` },
     { path: "tool/child/main.tf", text: `output "y" { value = true }` },
@@ -53,7 +56,7 @@ test("candidate root listing retains nested installable modules with remote chil
 
 test("verified installed remote directory contributes providers and required_version", () => {
   const files = [
-    { path: "main.tf", text: `module "network" { source = "terraform-aws-modules/vpc/aws" version = "5.21.0" }` },
+    { path: "main.tf", text: `module "network" {\n  source = "terraform-aws-modules/vpc/aws"\n  version = "5.21.0"\n}` },
     { path: ".terraform/modules/network/main.tf", text: `terraform {
   required_version = ">= 1.10.0"
   required_providers { aws = { source = "hashicorp/aws", version = "= 5.0.0" } }
@@ -71,7 +74,7 @@ test("verified installed remote directory contributes providers and required_ver
 
 test("dynamic module version is never treated as absent", () => {
   const parsed = readOpenTofuModuleCalls([
-    { path: "main.tf", text: `module "x" { source = "owner/name/aws" version = var.version }` },
+    { path: "main.tf", text: `module "x" {\n  source = "owner/name/aws"\n  version = var.version\n}` },
   ]);
   expect(parsed.complete).toBe(false);
   expect(parsed.calls).toEqual([]);
@@ -81,7 +84,7 @@ test("two parsers report file syntax once without hiding other module failures",
   const result = compileOpenTofuConfigurationGraph({ files: [
     { path: "incomplete.tf", text: 'module "oops" { source = "' },
     { path: "broken.tf.json", text: '{"module":' },
-    { path: "other.tf", text: 'module "other" { source = "team/network/aws" version = var.version }' },
+    { path: "other.tf", text: 'module "other" {\n  source = "team/network/aws"\n  version = var.version\n}' },
   ] });
   expect(result.complete).toBe(false);
   for (const [path, code] of [

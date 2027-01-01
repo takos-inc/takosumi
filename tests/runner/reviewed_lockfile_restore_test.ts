@@ -36,7 +36,7 @@ test("reviewed provider lock marker and restored bytes are checked before init",
   try {
     await mkdir(workspace.sourceRoot, { recursive: true });
     await writeFile(join(workspace.sourceRoot, "main.tf"),
-      'terraform { required_providers { null = { source = "hashicorp/null" } } }\n');
+      'terraform {\n  required_providers {\n    null = { source = "hashicorp/null" }\n  }\n}\n');
     await writeFile(workspace.planPath, planBytes);
     const restored = await handleRunnerRequest(new Request(
       "https://runner.internal/runs/" + encodeURIComponent(runId) + "/provider-lockfile/restore",

@@ -1750,13 +1750,13 @@ test("unrestricted compatibility keeps more than nine provider pins including a 
     "registry.internal.example:8443/acme/widgets",
   ];
   const declarations = providers.map((source, index) =>
-    `p${index} = { source = "${source}" version = "= 1.2.3" }`
+    `p${index} = { source = "${source}", version = "= 1.2.3" }`
   ).join("\n");
   const locks = providers.map((source) =>
     `provider "${source}" { version = "1.2.3" }`
   ).join("\n");
   const files = [
-    { path: "main.tf", text: `terraform { required_providers {\n${declarations}\n} }\noutput "ok" { value = true }\n` },
+    { path: "main.tf", text: `terraform {\n  required_providers {\n${declarations}\n  }\n}\noutput "ok" { value = true }\n` },
     { path: ".terraform.lock.hcl", text: locks },
   ];
   const result = analyzeOpenTofuCapsuleFiles({ sourceId: "src_native_providers", sourceSnapshot: snapshot, files });
@@ -2953,7 +2953,8 @@ terraform {
 locals {
   deterministic = uuidv5("dns", "example.test")
   provider_fn   = provider::acme::timestamp()
-  member_call   = local.uuid()
+  uuid          = "fixture"
+  member_name   = local.uuid
   plain_text    = "timestamp() uuid() plantimestamp() in plain text"
   # timestamp() in comment
 }
@@ -2999,12 +3000,16 @@ test("only a compatible dependency lock resolves a provider range across the sel
     sourceId: snapshot.sourceId, sourceSnapshot: snapshot,
     files: [
       { path: "main.tf", text: `
-        terraform { required_providers { cloud = { source = "${source}" version = "~> 5.0" configuration_aliases = [cloud.west] } } }
+        terraform {
+          required_providers {
+            cloud = { source = "${source}", version = "~> 5.0", configuration_aliases = [cloud.west] }
+          }
+        }
         module "child" { source = "./child" }
         output "ok" { value = true }
       ` },
-      { path: "child/main.tf", text: `terraform { required_providers { service = { source = "${source}" version = ">= 5.2, != 5.3.1" } } }` },
-      { path: "other/main.tf", text: `terraform { required_providers { unrelated = { source = "${source}" version = "7.0.0" } } }` },
+      { path: "child/main.tf", text: `terraform {\n  required_providers {\n    service = { source = "${source}", version = ">= 5.2, != 5.3.1" }\n  }\n}` },
+      { path: "other/main.tf", text: `terraform {\n  required_providers {\n    unrelated = { source = "${source}", version = "7.0.0" }\n  }\n}` },
       ...(body === undefined ? [] : [{ path: ".terraform.lock.hcl", text: `provider "${source}" { ${body} }` }]),
     ],
   });
@@ -3028,7 +3033,7 @@ test("two lock observations cannot select the first release by file order", () =
   const result = analyzeOpenTofuCapsuleFiles({
     sourceId: snapshot.sourceId, sourceSnapshot: snapshot,
     files: [
-      { path: "main.tf", text: 'terraform { required_providers { cloud = { source = "team/cloud" version = ">= 2" } } }' },
+      { path: "main.tf", text: 'terraform {\n  required_providers {\n    cloud = { source = "team/cloud", version = ">= 2" }\n  }\n}' },
       ...["2.1.0", "2.2.0"].map((version) => ({
         path: ".terraform.lock.hcl", text: `provider "team/cloud" { version = "${version}" }`,
       })),

@@ -26,14 +26,16 @@ module "child" { source = "./child" }` },
 });
 
 test("required_version rejects dynamic and duplicate HCL declarations", () => {
-  for (const text of [
-    `terraform { required_version = var.version }`,
-    `terraform { required_version = ">= 1.0.0" required_version = "< 2.0.0" }`,
-  ]) {
+  for (const [text, code] of [
+    [`terraform { required_version = var.version }`, "required_version_incomplete"],
+    // One block cannot repeat an argument, so the file itself is unreadable.
+    [`terraform {
+  required_version = ">= 1.0.0"
+  required_version = "< 2.0.0"
+}`, "hcl_incomplete"],
+  ] as const) {
     const result = compileOpenTofuConfigurationGraph({ files: [{ path: "main.tf", text }] });
     expect(result.complete).toBe(false);
-    expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
-      "required_version_incomplete",
-    );
+    expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(code);
   }
 });
