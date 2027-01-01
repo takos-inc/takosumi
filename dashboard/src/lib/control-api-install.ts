@@ -292,6 +292,10 @@ export const advanceGitRevisionPlan: GitRevisionPlanClient["advanceGitRevisionPl
   ...args
 ) => gitRevisionPlanClient().advanceGitRevisionPlan(...args);
 
+export const revisionCheckStarted: GitRevisionPlanClient["revisionCheckStarted"] = (
+  ...args
+) => gitRevisionPlanClient().revisionCheckStarted(...args);
+
 /**
  * Advances an install attempt bound to a never-applied app through its own
  * reconciliation until it asks for a review (`continue_install`).

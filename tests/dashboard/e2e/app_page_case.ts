@@ -3021,6 +3021,51 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(errors).toEqual([]);
     });
 
+    test("reopening an app during its update check shows the check and continues without a click", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const errors = pageErrors(page);
+      const capsuleId = "cap_update_check", revisionPlanId = "grp_update_check";
+      const writes: string[] = [];
+      let checking = true;
+      const plan = () => ({ nextAction: checking ? "reconcile" : "none",
+        ...(checking ? { compatibilityCheckStarted: true } : {}),
+        revisionPlan: { id: revisionPlanId, operation: "revision", capsuleId, workspaceId: "ws_alpha",
+          sourceId: `src_${capsuleId}`, revision: { targetRef: "v2" },
+          phase: checking ? "analyzing_compatibility" : "failed",
+          ...(checking ? {} : { diagnostic: { code: "revision_compatibility_check_failed", message: "stopped" } }) },
+        links: { self: `/api/v1/revision-plans/${revisionPlanId}` } });
+      await page.route("**/api/v1/**", async route => {
+        const request = route.request(), path = new URL(request.url()).pathname;
+        if (request.method() !== "GET") writes.push(path);
+        if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{ capsuleId, name: "Check app", role: "owner",
+          state: "updating", primaryAction: "open" }] } });
+        if (path === `/api/v1/capsules/${capsuleId}`) return route.fulfill({ json: { capsule: {
+          id: capsuleId, workspaceId: "ws_alpha", name: "Check app", slug: "check-app", sourceId: `src_${capsuleId}`,
+          installConfigId: `cfg_${capsuleId}`, environment: "production", currentStateVersionId: "state_check",
+          currentStateGeneration: 1, status: "active", freshness: "fresh",
+          createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD } } });
+        if (path === `/api/v1/capsules/${capsuleId}/app`) return route.fulfill({ json: { app: appView(capsuleId, "Check app", {
+          viewerRole: "owner", ...(checking ? { state: "updating", progress: { revisionPreparing: true, revisionPlanId } } : {}),
+        }) } });
+        if (path.startsWith(`/api/v1/revision-plans/${revisionPlanId}`)) return route.fulfill({ json: plan() });
+        if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/runs`) return route.fulfill({ json: { runs: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/provider-bindings`) return route.fulfill({ json: {
+          providerBindingSet: { id: "pbs_check", capsuleId, workspaceId: "ws_alpha", environment: "production", bindings: [] },
+        } });
+        return route.fallback();
+      });
+      await page.goto(`/apps/${capsuleId}`, { waitUntil: "domcontentloaded" });
+      await expect(page.getByText("互換性を確認しています…")).toBeVisible();
+      await expect(page.getByRole("button", { name: "準備を続ける" })).toHaveCount(0);
+      await expect.poll(() => writes.length).toBeGreaterThan(1);
+      checking = false;
+      await expect(page.getByText("互換性の確認が途中で止まりました。アプリは変更していません。もう一度更新してください。").first()).toBeVisible();
+      expect(new Set(writes)).toEqual(new Set([`/api/v1/revision-plans/${revisionPlanId}/reconcile`]));
+      expect(errors).toEqual([]);
+    });
+
     test("an owner can rotate saved private values from settings through an update review only", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const errors = pageErrors(page);

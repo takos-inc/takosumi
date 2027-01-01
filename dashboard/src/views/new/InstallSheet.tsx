@@ -314,7 +314,8 @@ function ProgressLine(props: {
             <InstallProgressCard
               stage="preparing"
               statusText={t(props.attempt.submittingInstall()
-                ? "installStore.progress.submitting" : preparationStatusKey(props.attempt.response()?.installPlan.phase))}
+                ? "installStore.progress.submitting" : preparationStatusKey(props.attempt.response()?.installPlan.phase,
+    props.attempt.response()?.compatibilityCheckStarted))}
               id={APPLY_REASON_ID}
               dispatched={props.attempt.installDispatched()}
               hint={!props.attempt.submittingInstall() &&

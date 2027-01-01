@@ -1,4 +1,4 @@
-import { bindOwnedCompatibility, customerCompatibilityReader } from "./run_owner_compatibility.ts";
+import { bindOwnedCheck, bindOwnedCompatibility, customerCompatibilityStarter, type OwnedCheckService } from "./run_owner_compatibility.ts";
 import { resolvedRunnerProfiles } from "./connection_runner_profiles.ts";
 import { createD1CustomerRunnerRegistrationPort, withD1CustomerRunnerEnrollment } from "./d1_customer_runner_registrations.ts";
 import { connectionReceiptProbe } from "./connection_recovery.ts";
@@ -238,7 +238,7 @@ interface WorkerServiceOptions {
   readonly privateRunFiles?: WorkerPrivateRunFilesComposition;
 }
 
-export interface WorkerRunOwnerService extends CreatedTakosumiService {
+export interface WorkerRunOwnerService extends CreatedTakosumiService, OwnedCheckService {
   readonly dispatchOwnedRun: RunOwnerDispatch;
   readonly inspectOwnedSource: ReturnType<typeof bindOwnedCompatibility>;
 }
@@ -795,7 +795,7 @@ export async function createWorkerServiceApp(
     operatorCapabilities,
     opentofuRunner,
     ...(mode !== "run-owner" && options.connectionRunners?.length
-      ? { readOwnedCustomerCompatibility: customerCompatibilityReader(env) }
+      ? { startOwnedCustomerCompatibility: customerCompatibilityStarter(env) }
       : {}),
     ...(runnerExecutors
       ? { opentofuRunnerExecutors: runnerExecutors }
@@ -849,8 +849,10 @@ export async function createWorkerServiceApp(
   });
   ownNotificationOperations = service.operations;
   if (mode === "run-owner") {
+    const inspectOwnedSource = bindOwnedCompatibility(env.TAKOSUMI_CONTROL_DB, opentofuControlStore, runnerExecutors);
     return Object.assign(service, {
-      inspectOwnedSource: bindOwnedCompatibility(env.TAKOSUMI_CONTROL_DB, opentofuControlStore, runnerExecutors),
+      inspectOwnedSource,
+      ...bindOwnedCheck(env.TAKOSUMI_CONTROL_DB, inspectOwnedSource, service.operations.settleOwnedCompatibilityCheck),
       dispatchOwnedRun: bindRunOwnerDispatch(service, opentofuRunner,
         options.connectionRunners !== undefined && runnerExecutors
           ? (runId, workspaceId) => connectionReceiptProbe(env.TAKOSUMI_CONTROL_DB, runnerExecutors, runId, workspaceId)

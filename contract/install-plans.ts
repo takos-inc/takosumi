@@ -710,6 +710,9 @@ export interface GitInstallPlanReviewSummary {
 }
 
 export interface GitInstallPlanResponse {
+  /** This attempt's compatibility check was already admitted to its Run
+   * owner. Following it never starts another execution. */
+  readonly compatibilityCheckStarted?: true;
   /** Server-owned source preparation. Active/unknown permit reads only.
    * Paused proves the owner stopped without authorizing another automatic
    * command; the existing attempt can use its ordinary manual actions. */
@@ -792,6 +795,9 @@ export interface ListOpenGitInstallPlansResponse {
 }
 
 export interface GitRevisionPlanResponse {
+  /** This revision's compatibility check was already admitted to its Run
+   * owner. Following it never starts another execution. */
+  readonly compatibilityCheckStarted?: true;
   readonly revisionPlan: GitRevisionPlan;
   /** Read-only progress of the private preparation owner, when present. */
   readonly backgroundPreparation?: "active" | "paused" | "unknown";

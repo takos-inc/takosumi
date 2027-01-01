@@ -93,7 +93,7 @@ import type {
   CommitCapsuleForceRemovalInput,
   WorkspaceManagementAuthority,
 } from "../../../core/domains/deploy-control/store.ts";
-import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest } from "../../../core/domains/sources/mod.ts";
+import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest, OwnedCompatibilityCheck } from "../../../core/domains/sources/mod.ts";
 import type {
   ProviderResolution,
   PublicProviderResolution,
@@ -976,6 +976,10 @@ export interface ControlPlaneOperations {
     request?: CreateSourceCompatibilityCheckRequest,
     context?: CompatibilityCheckManagementContext,
   ): Promise<CapsuleCompatibilityReportResponse>;
+  /** Keeps an admitted check with its Run owner. Never admits a new one. */
+  followOwnedCompatibilityCheck?(
+    check: OwnedCompatibilityCheck, options?: { readonly readOnly?: true },
+  ): Promise<"running" | "settled" | undefined>;
   getCompatibilityReport(
     reportId: string,
   ): Promise<CapsuleCompatibilityReportResponse>;

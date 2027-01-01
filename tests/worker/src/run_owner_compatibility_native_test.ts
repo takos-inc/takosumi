@@ -7,10 +7,18 @@ import { createD1TestDirectory } from "../../helpers/closed_d1_template.ts";
 async function bundle(): Promise<string> {
   const path = join(import.meta.dir, "inspection-owner-fixture.ts");
   const source = `
-    import { customerCompatibilityReader, inspectOnRunOwner } from "../../../worker/src/run_owner_compatibility.ts";
+    import { inspectOnRunOwner } from "../../../worker/src/run_owner_compatibility.ts";
     import { runOwnerReceiptContext } from "../../../worker/src/run_owner_receipts.ts";
     const input = { runId: "ccr_1234567812345678", sourceSnapshotId: "snap_original",
       workspaceId: "ws_fixture", leaseToken: "a".repeat(32) };
+    // What a Web Worker that predates the alarm path sends.
+    const customerCompatibilityReader = (env) => async (job) => {
+      const response = await env.RUN_OWNER.get(env.RUN_OWNER.idFromName(job.runId)).fetch(
+        "https://opentofu-run-owner/inspect-source", { method: "POST",
+          headers: { "content-type": "application/json" }, body: JSON.stringify(job) });
+      if (response.status !== 200) throw new Error("unavailable");
+      return response.json();
+    };
     export class Owner {
       constructor(state, env) { this.state = state; this.env = env; }
       async fetch(request) {

@@ -1302,6 +1302,17 @@ A lost reply cannot replace the recorded decision. A later selection change
 blocks new work on that decision. The rule does not extend paid approvals,
 delegate access or the life of an expired attempt.
 
+#### Follow a compatibility check that is already running
+
+On a customer destination the check runs outside the HTTP request, so it
+continues when the client disconnects. While it runs, install and revision
+plan responses carry `compatibilityCheckStarted: true`. Keep reading the plan
+or sending reconcile with a pause between requests; neither launches the check
+again. An interrupted check is recorded as failed about one minute after the
+interruption at the latest, and is never repeated on its own. An install then offers `canRetryInspection`. An update ends with
+`diagnostic.code: "revision_compatibility_check_failed"`, and a new update can
+be requested.
+
 #### Recheck a saved source after an interrupted inspection
 
 A signed-in installer may see `installPlan.canRetryInspection` on a failed

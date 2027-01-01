@@ -1,3 +1,4 @@
+import { deferChecksToOwner } from "../../../helpers/owned_check_double.ts";
 import { expect, test } from "bun:test";
 import type { RunnerRegistrationPort } from "../../../../contract/runner-registrations.ts";
 
@@ -532,6 +533,42 @@ test("a matching running compatibility Run stays pending without a second execut
     expect(fixture.counts.compatibility).toBe(0);
     expect(fixture.runs.get(runId)).toEqual(original);
   }
+});
+
+test.each(["succeeded", "failed"] as const)("a long update check is followed by reads until it is %s", async (status) => {
+  const fixture = revisionFixture();
+  const created = await fixture.request("/api/v1/capsules/cap_revision/revision-plans", "POST",
+    { ref: "release/v2" }, { "idempotency-key": "long-check" });
+  const id = (await created.json()).revisionPlan.id as string;
+  const owner = deferChecksToOwner(fixture.operations);
+  await fixture.reconcile(id);
+  fixture.succeedSourceSync();
+  await fixture.reconcile(id);
+  expect((await (await fixture.reconcile(id)).json())).toMatchObject({
+    compatibilityCheckStarted: true, nextAction: "reconcile", revisionPlan: { phase: "analyzing_compatibility" } });
+  const stored = await fixture.planStore.get(id);
+  for (let poll = 0; poll < 50; poll++) {
+    const answer = await fixture.reconcile(id);
+    expect(answer.status).toBe(200);
+    expect((await answer.json()).compatibilityCheckStarted).toBe(true);
+  }
+  // The launch compares the stored record exactly, so a read must not touch it.
+  expect(await fixture.planStore.get(id)).toEqual(stored!);
+  expect(owner.contexts).toHaveLength(1);
+  expect(new Set(owner.starts.map(({ runId }) => runId)).size).toBe(1);
+  const reopened = await fixture.request(`/api/v1/revision-plans/${id}`, "GET");
+  expect((await reopened.json()).compatibilityCheckStarted).toBe(true);
+  owner.finish();
+  if (status === "failed") {
+    const settle = fixture.operations.createSourceCompatibilityCheck;
+    fixture.operations.createSourceCompatibilityCheck = async (...input) => {
+      const result = await settle(...input);
+      return { ...result, run: { ...result.run!, status: "failed" } };
+    };
+  }
+  const finished = (await (await fixture.reconcile(id)).json()).revisionPlan;
+  if (status === "succeeded") expect(finished.phase).toBe("planning");
+  else expect(finished).toMatchObject({ phase: "failed", diagnostic: { code: "revision_compatibility_check_failed" } });
 });
 
 test("a running compatibility Run for another scope cannot be adopted", async () => {

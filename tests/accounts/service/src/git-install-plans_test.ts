@@ -1,3 +1,4 @@
+import { deferChecksToOwner } from "../../../helpers/owned_check_double.ts";
 import { expect, test } from "bun:test";
 
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
@@ -5455,6 +5456,84 @@ test("a failed repository inspection never becomes an unsupported verdict or a r
     expect(fixture.counts.capsule).toBe(0);
   }
 });
+
+for (const mode of ["manifest", "generic"] as const) {
+  const start = async (status: "succeeded" | "failed" = "succeeded") => {
+    const fixture = attemptFixture({
+      ...(mode === "manifest" ? { repositoryManifest: repositoryManifest(["."]) } : {}),
+      compatibilityRunStatus: status,
+    });
+    const id = await startAttempt(fixture, attemptBody({ modulePath: "." }));
+    const owner = deferChecksToOwner(fixture.operations, async (check) => {
+      // The owner must find the plan as it stays: a later write would refuse the launch.
+      const stored = (await fixture.planStore.get(id))!;
+      expect(stored).toMatchObject({ compatibilityCheckRunId: check.runId, compatibilityReportId: check.reportId });
+    });
+    const reconcile = async () => await (await fixture.request(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
+    let waiting: any;
+    for (let step = 0; step < 6 && !owner.starts.length; step++) {
+      waiting = await reconcile();
+      if (waiting.installPlan.sourceSyncRunId) fixture.succeedSourceSync();
+    }
+    expect(owner.starts).toHaveLength(1);
+    return { fixture, id, owner, reconcile, waiting };
+  };
+
+  test(`a long check is followed by reads and finishes the same attempt (${mode})`, async () => {
+    const { fixture, id, owner, reconcile, waiting } = await start();
+    expect(waiting).toMatchObject({ compatibilityCheckStarted: true, nextAction: "reconcile", userAction: { kind: "wait" } });
+    const stored = await fixture.planStore.get(id);
+    for (let poll = 0; poll < 50; poll++) {
+      expect(await reconcile()).toMatchObject({ compatibilityCheckStarted: true, installPlan: { phase: waiting.installPlan.phase } });
+    }
+    // Progress reads leave the record alone and admit no second check.
+    expect(await fixture.planStore.get(id)).toEqual(stored!);
+    expect(owner.contexts).toEqual([expect.objectContaining({ kind: "captured", deferToOwner: true })]);
+    expect(new Set(owner.starts.map(({ runId }) => runId)).size).toBe(1);
+    const reopened = await (await fixture.request(`/api/v1/install-plans/${id}`)).json();
+    expect(reopened.compatibilityCheckStarted).toBe(true);
+    owner.finish();
+    const done = await reconcileUntilIdle(fixture, id);
+    expect(done.installPlan.phase).toBe("awaiting_input");
+    expect(done.compatibilityCheckStarted).toBeUndefined();
+    expect(fixture.compatibilityMutationCount).toBe(1);
+  });
+
+  test(`an attempt stored with the unresolvable check conflict recovers (${mode})`, async () => {
+    const { fixture, id, owner, reconcile } = await start("failed");
+    const before = (await fixture.planStore.get(id))!;
+    const at = new Date();
+    const claim = await fixture.planStore.claimReconcile({ id, expectedGeneration: before.generation, leaseToken: "old",
+      claimedAt: at.toISOString(), leaseExpiresAt: new Date(at.getTime() + 30_000).toISOString(),
+      expectedWorkspaceManagementAuthority: before.workspaceManagementAuthority! });
+    if (claim.status !== "claimed") throw new Error("fixture claim failed");
+    // Exactly what the previous version stored on each retry.
+    await fixture.planStore.completeReconcile({ id, expectedGeneration: claim.claim.plan.generation, leaseToken: "old",
+      plan: { ...claim.claim.plan, diagnostic: { code: "install_plan_reconcile_retryable", message: "retry",
+        planCreationStage: "preparation", controllerCode: "failed_precondition",
+        reason: "compatibility_evidence_identity_conflict" } } });
+    const stuck = await (await fixture.request(`/api/v1/install-plans/${id}`)).json();
+    expect(stuck).toMatchObject({ compatibilityCheckStarted: true, userAction: { kind: "retry", restart: false } });
+    const resumed = await reconcile();
+    expect(resumed).toMatchObject({ compatibilityCheckStarted: true, userAction: { kind: "wait" } });
+    expect(resumed.installPlan.diagnostic).toBeUndefined();
+    owner.finish();
+    const failed = await reconcileUntilIdle(fixture, id);
+    expect(failed.installPlan).toMatchObject({ phase: "failed", diagnostic: {
+      code: mode === "manifest" ? "install_module_inspection_failed" : "generic_opentofu_compatibility_analysis_failed" } });
+  });
+
+  test(`an attempt can be cancelled during its check (${mode})`, async () => {
+    const { fixture, id, owner } = await start();
+    const cancelled = await discard(fixture, id, (await fixture.planStore.get(id))!.generation);
+    expect(cancelled.status).toBe(200);
+    expect((await cancelled.json()).installPlan.phase).toBe("discarded");
+    const starts = owner.starts.length;
+    await fixture.request(`/api/v1/install-plans/${id}/reconcile`, "POST");
+    expect(owner.starts).toHaveLength(starts);
+    expect(fixture.counts.capsule).toBe(0);
+  });
+}
 
 test("discard before any Capsule exists skips Interface revocation", async () => {
   const fixture = attemptFixture({ compatibilityReportLevel: "unsupported" });

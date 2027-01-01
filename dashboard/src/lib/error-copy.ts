@@ -86,6 +86,8 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   install_config_not_found: "controlError.configNotFound",
   // An update that could lock the app's Takosumi accounts out.
   capsule_update_held: "controlError.updateHeld",
+  // The check stopped (its runner was lost); the version was not judged.
+  revision_compatibility_check_failed: "controlError.revisionCheckFailed",
   // A second version change while one is still being prepared (409).
   revision_in_progress: "controlError.revisionInProgress",
   // A version check whose target is exactly the applied revision.
