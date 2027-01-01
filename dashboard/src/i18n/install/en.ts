@@ -83,6 +83,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.handoffReturnHint": "When ready, you'll return to {product} to connect.",
   "installStore.inDevelopment": "In development",
   "installStore.installAcceptedHint": "You can close this tab. This installation will continue.",
+  "installStore.unlistedSource": "This app is not in the store. It can act on the account you connect, so install it only if you trust its publisher.",
   "installStore.installAnotherHint": "This installs a separate app. Its data and settings are not shared.",
   "installStore.addSeparateApp": "Install separately",
   "installStore.installSettings": "Install settings",

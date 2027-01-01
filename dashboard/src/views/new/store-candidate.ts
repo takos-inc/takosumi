@@ -1,3 +1,5 @@
+import { normalizeInstallConfigSourceUrl } from "takosumi-contract";
+
 /** Only the operator build supplies candidates. A listing cannot provide a ref. */
 function matchingReview(
   config: string | undefined,
@@ -36,4 +38,23 @@ export function storeRelease(...args: Parameters<typeof matchingReview>) {
   if (!release || typeof release.tag !== "string" ||
     !/^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(release.tag)) return;
   return { tag: release.tag, commit: release.commit, installerMcp: release.installerMcp === true };
+}
+
+/** Whether the operator reviewed a release of this repository. It decides a
+ * notice only, never what may be installed. */
+export function reviewedRepository(
+  config: string | undefined,
+  origin: string,
+  git: string | undefined,
+): boolean {
+  if (!config || !git) return false;
+  try {
+    const rule = JSON.parse(config);
+    return rule.origin === origin && Array.isArray(rule.candidates) &&
+      rule.candidates.some((item: Record<string, unknown>) =>
+        typeof item?.git === "string" &&
+        normalizeInstallConfigSourceUrl(item.git) === normalizeInstallConfigSourceUrl(git));
+  } catch {
+    return false;
+  }
 }

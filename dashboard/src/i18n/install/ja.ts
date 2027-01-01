@@ -81,6 +81,7 @@ export const jaInstall = {
   "installStore.handoffReturnHint": "準備が終わったら {product} に戻って接続します。",
   "installStore.inDevelopment": "開発中",
   "installStore.installAcceptedHint": "この画面を閉じても導入処理は続きます。",
+  "installStore.unlistedSource": "ストアにないアプリです。接続先のアカウントを操作できるため、信頼できる提供元のものだけをインストールしてください。",
   "installStore.installAnotherHint": "別のアプリとして新しくインストールします。データや設定は共有されません。",
   "installStore.addSeparateApp": "同じアプリをもう1つ",
   "installStore.installSettings": "インストール設定",

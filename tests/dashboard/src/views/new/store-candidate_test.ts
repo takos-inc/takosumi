@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { storeCandidate, storeRelease } from "../../../../../dashboard/src/views/new/store-candidate.ts";
+import { reviewedRepository, storeCandidate, storeRelease } from "../../../../../dashboard/src/views/new/store-candidate.ts";
 import { platformDashboardBuildEnvironment } from "../../../../../scripts/platform-worker-release.ts";
 
 const origin = "https://app-staging.takosumi.com";
@@ -109,4 +109,16 @@ test("stable reviews pin tags and commits only in their own Store and dashboard"
       .VITE_TAKOSUMI_STORE_RELEASES)).toBeUndefined();
     expect(match(config)).toBeUndefined();
   }
+});
+
+test("only a repository without a reviewed release is announced as not in the store", () => {
+  const releases = platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_RELEASES;
+  expect(reviewedRepository(releases, origin, git)).toBe(true);
+  expect(reviewedRepository(releases, origin, `${git}.git`)).toBe(true);
+  expect(reviewedRepository(releases, origin, "https://github.com/someone/yurucommu")).toBe(false);
+  expect(reviewedRepository(releases, "https://app.example.test", git)).toBe(false);
+  for (const config of [undefined, "{", "null", "{}"]) {
+    expect(reviewedRepository(config, origin, git)).toBe(false);
+  }
+  expect(reviewedRepository(releases, origin, undefined)).toBe(false);
 });
