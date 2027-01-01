@@ -57,7 +57,7 @@ test("analyzer allows consented commands and preserves ordinary data sources", (
     { customerComputeCommands: { localExec: true, externalDataSource: true } }, ceiling, true);
   const analysis = analyzeOpenTofuCapsuleFiles({
     sourceId: "source_1", sourceSnapshot: { id: "snapshot_1", path: "." } as SourceSnapshot,
-    files: [{ path: "main.tf", text: 'data "external" "cmd" { program = ["echo", "ok"] }\ndata "aws_caller_identity" "me" {}\nresource "terraform_data" "x" { provisioner "local-exec" { command = "echo ok" } }' }],
+    files: [{ path: "main.tf", text: 'data "external" "cmd" { program = ["echo", "ok"] }\ndata "aws_caller_identity" "me" {}\nresource "terraform_data" "x" {\n  provisioner "local-exec" { command = "echo ok" }\n}' }],
     policy, forbidLocalExecProvisioner: false, forbidExternalDataSource: false,
   });
   expect(analysis.dataSources).toEqual([{ type: "aws_caller_identity", allowed: true }, { type: "external", allowed: true }]);

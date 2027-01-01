@@ -225,7 +225,7 @@ async function fixture(options: {
   const sourcesService = new SourcesService({
     store, artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
     now: () => new Date(TIME), newId, newHookSecret: () => "whk_secret",
-    readCapsuleSourceFiles: () => Promise.resolve([{ path: "main.tf", text: `terraform { required_providers { cloudflare = { source = "cloudflare/cloudflare" } } }\noutput "launch_url" { value = "https://app.example.com" }` }]),
+    readCapsuleSourceFiles: () => Promise.resolve([{ path: "main.tf", text: `terraform {\n  required_providers {\n    cloudflare = { source = "cloudflare/cloudflare" }\n  }\n}\noutput "launch_url" { value = "https://app.example.com" }` }]),
   });
   const runner = new InstallRunner();
   runner.planResourceChanges = options.changes === null ? undefined : options.changes ?? [];

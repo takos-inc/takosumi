@@ -205,7 +205,7 @@ test("canonical provider scan follows only reachable local modules across every 
     );
     await writeFile(
       join(root, "examples", "unselected", "main.tf"),
-      'terraform { required_providers { evil = { source = "attacker/evil" } } }\n',
+      'terraform {\n  required_providers {\n    evil = { source = "attacker/evil" }\n  }\n}\n',
     );
 
     const scan = await requiredProviderSourcesFromTerraformTree(root);
@@ -235,13 +235,13 @@ test("runner allows reachable child packages without inventing selected-root bin
     await writeFile(
       join(root, "main.tf"),
       [
-        'terraform { required_providers { aws = { source = "hashicorp/aws" } } }',
+        'terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws" }\n  }\n}',
         'module "child" { source = "./modules/child" }',
       ].join("\n"),
     );
     await writeFile(
       join(root, "modules", "child", "providers.tf"),
-      'terraform { required_providers { edge = { source = "cloudflare/cloudflare" configuration_aliases = [edge.zone] } } }',
+      'terraform {\n  required_providers {\n    edge = { source = "cloudflare/cloudflare", configuration_aliases = [edge.zone] }\n  }\n}',
     );
 
     const scan = await requiredProviderSourcesFromTerraformTree(root);
@@ -320,7 +320,7 @@ test("canonical provider scan represents zero and one provider without inventing
     });
     await writeFile(
       join(root, "provider.tf"),
-      'terraform { required_providers { local = { source = "hashicorp/local" } } }\n',
+      'terraform {\n  required_providers {\n    local = { source = "hashicorp/local" }\n  }\n}\n',
     );
     expect(await requiredProviderSourcesFromTerraformTree(root)).toMatchObject({
       complete: true,
@@ -339,7 +339,7 @@ test("post-init provider observation rejects source growth, alias change, and lo
   await withRoot(async (root) => {
     await writeFile(
       join(root, "provider.tf"),
-      'terraform { required_providers { edge = { source = "cloudflare/cloudflare" } } }\n',
+      'terraform {\n  required_providers {\n    edge = { source = "cloudflare/cloudflare" }\n  }\n}\n',
     );
     const before = await requiredProviderSourcesFromTerraformTree(root);
     const matchingLock =
@@ -350,7 +350,7 @@ test("post-init provider observation rejects source growth, alias change, and lo
 
     await writeFile(
       join(root, "provider.tf"),
-      'terraform { required_providers { edge = { source = "cloudflare/cloudflare" configuration_aliases = [edge.zone] } } }\n',
+      'terraform {\n  required_providers {\n    edge = { source = "cloudflare/cloudflare", configuration_aliases = [edge.zone] }\n  }\n}\n',
     );
     const changed = await requiredProviderSourcesFromTerraformTree(root);
     expect(() =>
@@ -372,8 +372,8 @@ test("post-init provider observation rejects source growth, alias change, and lo
 test("builtin-only provider usage needs no dependency lock but rejects an impossible builtin lock row", async () => {
   await withRoot(async (root) => {
     const builtinSource = [
-      'terraform { required_providers { terraform = { source = "terraform.io/builtin/terraform" } } }',
-      'data "terraform_remote_state" "shared" { backend = "local" config = { path = "shared.tfstate" } }',
+      'terraform {\n  required_providers {\n    terraform = { source = "terraform.io/builtin/terraform" }\n  }\n}',
+      'data "terraform_remote_state" "shared" {\n  backend = "local"\n  config  = { path = "shared.tfstate" }\n}',
       'output "encoded" { value = provider::terraform::encode_expr(data.terraform_remote_state.shared.outputs) }',
       "",
     ].join("\n");
@@ -440,7 +440,7 @@ test("post-init lock comparison omits builtins but still requires every installa
     await writeFile(
       join(root, "provider.tf"),
       [
-        'terraform { required_providers { cloudflare = { source = "cloudflare/cloudflare" } terraform = { source = "terraform.io/builtin/terraform" } } }',
+        'terraform {\n  required_providers {\n    cloudflare = { source = "cloudflare/cloudflare" }\n    terraform = { source = "terraform.io/builtin/terraform" }\n  }\n}',
         'output "encoded" { value = provider::terraform::encode_expr("ready") }',
         "",
       ].join("\n"),
@@ -469,7 +469,7 @@ test("runner derivation binds every exact compatibility-reviewed provider identi
   await withRoot(async (root) => {
     await writeFile(
       join(root, "provider.tf"),
-      'terraform { required_providers { edge = { source = "cloudflare/cloudflare" configuration_aliases = [edge.zone] } } }\n',
+      'terraform {\n  required_providers {\n    edge = { source = "cloudflare/cloudflare", configuration_aliases = [edge.zone] }\n  }\n}\n',
     );
     const request = {
       planRun: {
@@ -565,7 +565,7 @@ test("provider-free scan predicate rejects empty, incomplete, and backend roots"
     await rm(join(root, "broken.tf.json"));
     await writeFile(
       join(root, "backend.tf"),
-      'terraform { backend "local" { path = "state.tfstate" } }\n',
+      'terraform {\n  backend "local" { path = "state.tfstate" }\n}\n',
     );
     const backendScan = await requiredProviderSourcesFromTerraformTree(root);
     expect(backendScan.complete).toBe(true);
@@ -641,7 +641,7 @@ test("post-init lockfile FIFO is rejected without blocking the runner", async ()
   await withRoot(async (root) => {
     await writeFile(
       join(root, "provider.tf"),
-      'terraform { required_providers { aws = { source = "hashicorp/aws" } } }\n',
+      'terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws" }\n  }\n}\n',
     );
     const fake = await fakeTofu(`#!/usr/bin/env bash
 set -euo pipefail

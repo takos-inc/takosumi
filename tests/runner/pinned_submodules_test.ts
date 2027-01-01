@@ -29,7 +29,7 @@ test("a real nested Gitlink and repository symlinks replay as regular files", as
       await mkdir(repo);
       git(repo, ["init", "--template=", "-q"], home);
     }
-    await writeFile(join(leaf, "providers.tf"), 'terraform { required_providers { null = { source = "hashicorp/null" } } }\n');
+    await writeFile(join(leaf, "providers.tf"), 'terraform {\n  required_providers {\n    null = { source = "hashicorp/null" }\n  }\n}\n');
     git(leaf, ["add", "."], home);
     git(leaf, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "leaf"], home);
     const leafCommit = git(leaf, ["rev-parse", "HEAD"], home);
@@ -49,7 +49,7 @@ test("a real nested Gitlink and repository symlinks replay as regular files", as
     git(parent, ["update-index", "--add", "--cacheinfo", "160000", childCommit, "modules/child"], home);
     git(parent, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "parent"], home);
     const parentCommit = git(parent, ["rev-parse", "HEAD"], home);
-    await writeFile(join(leaf, "providers.tf"), 'terraform { required_providers { tls = { source = "hashicorp/tls" } } }\n');
+    await writeFile(join(leaf, "providers.tf"), 'terraform {\n  required_providers {\n    tls = { source = "hashicorp/tls" }\n  }\n}\n');
     git(leaf, ["add", "."], home);
     git(leaf, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "later"], home);
     await mkdir(checkout);
@@ -88,7 +88,7 @@ test("a real nested Gitlink and repository symlinks replay as regular files", as
     });
     expect(unpack.exitCode, new TextDecoder().decode(unpack.stderr)).toBe(0);
     expect(await readFile(join(replay, "modules/child/nested/leaf/providers.tf"), "utf8"))
-      .toBe('terraform { required_providers { null = { source = "hashicorp/null" } } }\n');
+      .toBe('terraform {\n  required_providers {\n    null = { source = "hashicorp/null" }\n  }\n}\n');
     expect((await lstat(join(replay, "alias-child"))).isDirectory()).toBe(true);
   } finally {
     await rm(scratch, { recursive: true, force: true });

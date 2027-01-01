@@ -67,6 +67,7 @@ import {
   openTofuConfigurationFileKind,
   incompatibleProviderLocks,
   parseOpenTofuProviderLockObservation,
+  readOpenTofuConfigurationFile,
   type OpenTofuModuleDirectory,
 } from "../../lib/opentofu-configuration/src/mod.ts";
 import { verifyMaterializedRemoteModules } from "./remote_modules.ts";
@@ -511,7 +512,12 @@ function hasUnprojectedProviderRuntimeConfiguration(text: string): boolean {
   // required_providers entry is an OpenTofu builtin. Provider configuration
   // and backend blocks remain separate runtime authority and stay excluded
   // from the provider-free policy exception.
-  return /\bprovider\s+"|\bbackend\s+"/u.test(text);
+  const read = readOpenTofuConfigurationFile({ path: "main.tf", text });
+  return !read.ok || read.body.blocks.some((block) =>
+    block.type === "provider" ||
+    (block.type === "terraform" &&
+      block.body.blocks.some(({ type }) => type === "backend" || type === "cloud"))
+  );
 }
 
 /**

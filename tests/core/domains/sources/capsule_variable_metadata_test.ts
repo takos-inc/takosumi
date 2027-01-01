@@ -57,7 +57,7 @@ output "ok" { value = true }
 
 test("HCL overrides only replace explicitly assigned metadata and later false wins", () => {
   const result = analyze([
-    { path: "main.tf", text: `variable "token" { type = string\n sensitive = true\n ephemeral = true\n}\noutput "ok" { value = true }` },
+    { path: "main.tf", text: `variable "token" {\n type = string\n sensitive = true\n ephemeral = true\n}\noutput "ok" { value = true }` },
     { path: "a_override.tf", text: `variable "token" { sensitive = false }` },
     { path: "z_override.tf", text: `variable "token" { ephemeral = false }` },
   ]);
@@ -68,8 +68,8 @@ test("HCL overrides only replace explicitly assigned metadata and later false wi
 
 test("duplicate root declaration never supplies a chosen secret classification", () => {
   const result = analyze([{ path: "main.tf", text: `
-variable "token" { type = string\n sensitive = true\n ephemeral = true\n}
-variable "token" { type = string\n sensitive = false\n ephemeral = false\n}
+variable "token" {\n type = string\n sensitive = true\n ephemeral = true\n}
+variable "token" {\n type = string\n sensitive = false\n ephemeral = false\n}
 output "ok" { value = true }
 ` }]);
   expect(result.level).toBe("unsupported");
