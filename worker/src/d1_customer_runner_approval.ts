@@ -454,14 +454,20 @@ export async function writeD1CustomerRunnerApproval(
         connection.connection_json,invocation.requestedBy,consentDigest,app.scopePlanId).run();
   } else {
   if (!found) deny();
-  const planFence = found.plan.operation === "install" &&
-    (invocation.phase === "source_sync" || invocation.phase === "compatibility_check")
-    ? installPreparationMatches("?", invocation.phase) : "g.record_json=?";
+  // A progress poll can advance the plan while these Runs start. An update's
+  // Apply can start before the poll that settles its plan. No poll can claim a
+  // settled plan, so any other Apply compares it exactly.
+  const unsettled = invocation.phase === "apply" && found.plan.operation === "revision" &&
+    found.row.phase === "planning";
+  const planFence = invocation.phase === "source_sync" ||
+    invocation.phase === "compatibility_check" || invocation.phase === "plan" ||
+    (invocation.phase === "apply" && unsettled)
+    ? installPreparationMatches("?", invocation.phase, found.plan.operation) : "g.record_json=?";
   await db.prepare(`insert into customer_runner_task_approvals
     (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
       invocation_json,approval_id,expires_at,created_at)
     select ?,?,?,?,?,?,?,?,?,? from runs r
-    join git_install_plans g on g.id=? and ${planFence} and g.phase=?
+    join git_install_plans g on g.id=? and ${planFence} and g.phase in (?${unsettled ? ",'reviewable'" : ""})
       and g.actor_subject=? and g.workspace_id=r.space_id
     join customer_runner_registrations e on e.id=? and e.status='active'
     join connections k on k.id=e.connection_id and k.status='verified'

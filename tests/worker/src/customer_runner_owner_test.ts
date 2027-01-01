@@ -26,7 +26,10 @@ import { createRunnerTaskApprovalStore } from "../../../deploy/node-postgres/src
 import { claimD1ConnectionLaunch, d1ConnectionRunnerComposition } from "../../../worker/src/d1_connection_runner.ts";
 import { proposeD1CustomerRunner } from "../../../worker/src/d1_connection_runner.ts";
 import { withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
-import { revisionSourceEvidence } from "../../../core/domains/install-plans/revision-evidence.ts";
+import { revisionCompatibilityEvidence, revisionSourceEvidence } from "../../../core/domains/install-plans/revision-evidence.ts";
+import { D1GitInstallPlanStore } from "../../../core/domains/install-plans/d1_store.ts";
+import { GIT_INSTALL_PLAN_RECONCILE_LEASE_MS } from "../../../core/domains/install-plans/store.ts";
+import type { D1Database, D1PreparedStatement } from "../../../worker/src/bindings.ts";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
 import { createHash } from "node:crypto";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
@@ -1388,6 +1391,416 @@ test("revision SourceSync selects the coordinator plan, never the Source creator
   expect(approval.spendingApproved).toBe(true);
   expect((await readD1CustomerRunnerApprovedTask(f.options,host)(await stableJsonDigest(invocation)))?.approval.approvalId)
     .toBe(approval.approvalId);
+});
+
+type LaunchPhase = "source_sync" | "compatibility_check" | "plan" | "apply";
+
+/** One stored coordinator plan and the Run that starts from it. `during` lands
+ * between the plan read and the approval INSERT, where the person's next
+ * progress poll lands. */
+async function launchDuringPoll(operation: "install" | "revision", phase: LaunchPhase) {
+  const revision = operation === "revision";
+  const planId = revision ? "grp_1234abcd5678ef90" : "gip_1234abcd5678ef90";
+  const capsuleId = deterministicInitialCapsuleId(planId), sourceId = deterministicInstallSourceId(planId);
+  const planRunId = deterministicPlanRunId(planId);
+  const f = await fixture({ capsuleId, sourceId, snapshotId: "snap_during_poll" });
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_during_poll", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const { source, snapshot, capsule } = f.seeded;
+  await f.db.prepare("update sources set record_json=? where id=?").bind(JSON.stringify({ ...source,
+    ownerCapsuleId: capsuleId, createdByInstallPlanId: revision ? "gip_original000000" : planId }), sourceId).run();
+  await new D1AppOwnershipStore(f.db, f.store).initializeOwnershipIfMissing({
+    capsuleId, ownerAccountId: owner, ownershipEpoch: 0, managementState: "active",
+    managementEpoch: 0, storageRoot: "apps/" + capsuleId });
+  const host = { registrationScope: "account" as const, hostOptionId: f.profileId,
+    destinationLabel: "My Cloudflare", target, profileId: f.profileId,
+    imagePolicy: f.options.imagePolicy, canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
+  const option = (await port.list(owner)).options[0]!;
+  const registration = (await port.register({ subject: owner,
+    hostOptionId: host.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const consent = { scope: "account", actorAccountId: owner, workspaceId, runnerProfileId: f.profileId,
+    registrationId: registration.id, registrationRevision: registration.revision,
+    connectionId: connection.id, connectionRevision: option.expectedConnectionRevision };
+  const workspaceManagementAuthority = await f.store.getWorkspaceManagement(workspaceId);
+  const createdAt = new Date(Date.now() - 2_000).toISOString();
+  const common = { id: planId, workspaceId, workspaceManagementAuthority, actorSubject: owner,
+    createdBy: owner, operation, idempotencyKeyHash: "hash", requestDigest: `sha256:${"8".repeat(64)}`,
+    source: { name: source.name, url: source.url, ref: "main", path: source.defaultPath },
+    capsule: { name: capsule.name, environment: capsule.environment },
+    options: { runnerProfileId: f.profileId }, runnerComputeProvider: "customer",
+    customerApprovalRequired: true, sourceId, capsuleId, installConfigId: f.seeded.installConfig.id,
+    installModulePath: ".", generation: 1, createdAt, updatedAt: createdAt };
+  const identity = revision ? { ...common,
+    customerPreparationConsent: { phase: "revision", ...consent },
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    revision: { targetRef: "main", base: { capsuleStateGeneration: 0,
+      installConfigId: common.installConfigId, installConfigDigest: `sha256:${"9".repeat(64)}` } },
+  } : { ...common, mode: "attempt", creationAttempted: true,
+    customerPlanApplyConsent: { phase: "plan_apply", ...consent, capsuleId, planRunId, confirmedGeneration: 0 } };
+  const sync = revision ? await revisionSourceEvidence(identity as never) : undefined;
+  const check = revision ? await revisionCompatibilityEvidence(identity as never, snapshot) : undefined;
+  const runId = phase === "source_sync" ? sync!.runId : phase === "compatibility_check" ? check!.runId :
+    phase === "plan" ? planRunId : "apply_during_poll";
+  const plan = { ...identity,
+    ...(phase === "source_sync" ? { phase: "syncing_source" } : {
+      ...(sync ? { sourceSyncRunId: sync.runId } : {}), sourceSnapshotId: snapshot.id,
+      ...(check ? { compatibilityRequestDigest: check.requestDigest,
+        compatibilityCheckRunId: check.runId, compatibilityReportId: check.reportId } : {}),
+      ...(phase === "compatibility_check" ? { phase: "analyzing_compatibility" } :
+        phase === "plan" ? { phase: "planning" } : { planRunId, phase: "reviewable", completedAt: createdAt }),
+    }) };
+  const plans = new D1GitInstallPlanStore(f.db);
+  expect((await plans.create(plan as never)).status).toBe("created");
+
+  const runAuthority = { workspaceId, workspaceManagementAuthority, runnerProfileId: f.profileId };
+  const sourceRun = { sourceId, actorAccountId: owner, ownerCapsuleId: capsuleId,
+    ownershipEpoch: 0, appManagementEpoch: 0 };
+  const planRun = { ...runAuthority, id: planRunId, type: "plan", status: phase === "plan" ? "running" : "succeeded",
+    capsuleId, createdBy: owner, sourceSnapshotId: snapshot.id,
+    ...(check ? { compatibilityReportId: check.reportId } : {}),
+    source: { kind: "git", url: snapshot.url, commit: snapshot.resolvedCommit, modulePath: "." },
+    sourceDigest: `sha256:${"1".repeat(64)}`, variablesDigest: `sha256:${"2".repeat(64)}`,
+    policyDecisionDigest: `sha256:${"3".repeat(64)}`, operation: revision ? "update" : "create",
+    ...(revision ? { origin: { kind: "revision", ref: "main", coordinatorPlanId: planId } } : {}),
+    policy: { status: "passed" }, planDigest: `sha256:${"4".repeat(64)}`,
+    planArtifact: { kind: "runner-local", ref: "artifact", digest: `sha256:${"4".repeat(64)}` },
+    ownershipEpoch: 0, appManagementEpoch: 0, capsuleCurrentStateVersionId: null,
+    baseStateGeneration: 0, capsuleExecutionAuthorityEpoch: 1,
+    runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
+      selfManaged: true, connectionBacked: true } };
+  const run = phase === "source_sync" ? { ...runAuthority, ...sourceRun, id: runId, kind: "source_sync",
+    status: "running", coordinatorPlanId: planId, url: source.url, ref: "main",
+    path: source.defaultPath, archiveRef: "apps/during-poll.tar.zst" }
+    : phase === "compatibility_check" ? { ...runAuthority, ...sourceRun, id: runId, type: phase,
+      status: "running", capsuleId, sourceSnapshotId: snapshot.id, sourceArchiveRef: snapshot.archiveRef,
+      modulePath: ".", requireProviderMirror: false, createdBy: check!.createdBy }
+    : phase === "plan" ? planRun
+    : { ...runAuthority, id: runId, type: "apply", status: "running", capsuleId, createdBy: owner,
+      operation: planRun.operation, planRunId, expected: { planRunId, capsuleId,
+        runnerProfileId: f.profileId, sourceDigest: planRun.sourceDigest,
+        variablesDigest: planRun.variablesDigest, policyDecisionDigest: planRun.policyDecisionDigest,
+        planDigest: planRun.planDigest, planArtifactDigest: planRun.planArtifact.digest,
+        currentStateVersionId: null, capsuleExecutionAuthorityEpoch: 1 } };
+  const insertRun = async (record: { id: string; status: string }, type: string, leaseToken: string | null) => {
+    await f.db.prepare(`insert into runs(id,space_id,source_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+      values (?,?,?,?,?,?,?,?,?)`).bind(record.id, workspaceId,
+      type === "source_sync" || type === "compatibility_check" ? sourceId : null,
+      type === "source_sync" ? null : capsuleId, type, record.status, leaseToken, Date.now(), JSON.stringify(record)).run();
+  };
+  if (phase === "apply") await insertRun(planRun, "plan", null);
+  await insertRun(run, phase, "lease_during_poll");
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId, runId,
+    planRunId: phase === "apply" ? planRunId : runId, requestedBy: owner, phase,
+    ...(phase === "source_sync" ? { sourceId, sourceUrl: source.url, sourceRef: "main",
+      sourcePath: source.defaultPath, sourceArchiveRef: "apps/during-poll.tar.zst",
+      ownershipEpoch: 0, appManagementEpoch: 0 } : {}),
+    ...(phase === "compatibility_check" ? { sourceId, sourceSnapshotId: snapshot.id,
+      sourceArchiveRef: snapshot.archiveRef, sourceArchiveDigest: snapshot.archiveDigest,
+      modulePath: ".", requireProviderMirror: false, ownershipEpoch: 0, appManagementEpoch: 0 } : {}) };
+  const control = { runLease: { runId, leaseToken: "lease_during_poll" } };
+
+  const receipt = phase === "source_sync" ? { sourceSyncRunId: runId } : phase === "plan" ? { planRunId: runId } : {};
+  const claim = async () => {
+    const observed = (await plans.get(planId))!;
+    const claimedAt = new Date();
+    return await plans.claimReconcile({ id: planId, expectedGeneration: observed.generation,
+      leaseToken: "grpl_poll", claimedAt: claimedAt.toISOString(),
+      leaseExpiresAt: new Date(claimedAt.getTime() + GIT_INSTALL_PLAN_RECONCILE_LEASE_MS).toISOString(),
+      expectedWorkspaceManagementAuthority: workspaceManagementAuthority! });
+  };
+  /** What the coordinator stores when this Run is still running. */
+  const complete = async (stored: object = { ...receipt, diagnostic: undefined }) => {
+    const claimed = (await plans.get(planId))!;
+    expect((await plans.completeReconcile({ id: planId, expectedGeneration: claimed.generation,
+      leaseToken: "grpl_poll", plan: { ...claimed, ...stored, updatedAt: new Date().toISOString() } })).status)
+      .toBe("completed");
+  };
+  const poll = async (stored?: object) => {
+    expect((await claim()).status).toBe("claimed");
+    await complete(stored);
+  };
+  /** A poll that could not confirm its step keeps the phase and stores only a note. */
+  const diagnostic = { code: "revision_plan_reconcile_retryable", message: "Reconcile again.",
+    planCreationStage: "source" };
+  const unconfirmedPoll = () => poll({ diagnostic });
+  const store = async (record: Record<string, unknown>, columns: Record<string, string | number | null> = {}) => {
+    const set = { phase: record.phase as string, actor_subject: record.actorSubject as string,
+      generation: record.generation as number, updated_at: record.updatedAt as string, ...columns };
+    await f.db.prepare(`update git_install_plans set record_json=?,${Object.keys(set).map((name) => name + "=?").join(",")}
+      where id=?`).bind(JSON.stringify(record), ...Object.values(set), planId).run();
+  };
+  const reset = async () => {
+    await f.db.prepare("delete from customer_runner_task_approvals where run_id=?").bind(runId).run();
+    await store(plan, { reconcile_lease_token: null, reconcile_lease_expires_at: null });
+  };
+  /** The Plan succeeded, but no poll has settled the coordinator yet. */
+  const unsettle = async (change: object = {}) => {
+    await reset();
+    await store({ ...plan, phase: "planning", completedAt: undefined, ...change });
+  };
+  const launch = async (during: () => Promise<unknown>) => {
+    let landed = 0;
+    const db: D1Database = { prepare(sql) {
+      const approve = /^insert into customer_runner_task_approvals/u.test(sql);
+      const wrap = (statement: D1PreparedStatement): D1PreparedStatement => approve ? {
+        bind: (...values) => wrap(statement.bind(...values)),
+        first: () => statement.first(), all: () => statement.all(),
+        run: async () => { landed += 1; await during(); return await statement.run(); },
+      } : statement;
+      return wrap(f.db.prepare(sql));
+    } };
+    const result = await writeD1CustomerRunnerApproval({ ...f.options, db }, host, invocation, control)
+      .catch((error: unknown) => error);
+    expect(landed).toBe(1);
+    return result;
+  };
+  const stored = async () => (await f.db.prepare("select record_json from git_install_plans where id=?")
+    .bind(planId).first<{ record_json: string }>())!.record_json;
+  const approvals = async () => (await f.db.prepare("select approval_id from customer_runner_task_approvals where run_id=?")
+    .bind(runId).all()).results?.length;
+  return { f, host, plan, plans, planId, runId, receipt, invocation, control,
+    claim, complete, poll, diagnostic, unconfirmedPoll, store, reset, unsettle, launch, stored, approvals };
+}
+
+const approvedLaunch = { executionApproved: true, spendingApproved: true };
+const refusedLaunch = { code: "failed_precondition", details: { reason: "runner_launch_not_admitted" } };
+
+for (const [operation, phase] of [["revision", "source_sync"], ["revision", "compatibility_check"],
+  ["revision", "plan"], ["install", "plan"]] as const) {
+  test(`a progress poll during the launch does not refuse the ${phase} Run of ${operation === "revision" ? "an update" : "an install"}`, async () => {
+    const f = await launchDuringPoll(operation, phase);
+    for (const [poll, during] of Object.entries({
+      none: async () => {}, claimed: f.claim, completed: () => f.poll(),
+      unconfirmed: f.unconfirmedPoll,
+      "unconfirmed, then completed": async () => { await f.unconfirmedPoll(); await f.poll(); },
+      "completed twice": async () => { await f.poll(); await f.poll(); },
+      "completed, then claimed": async () => { await f.poll(); await f.claim(); },
+    })) {
+      await f.reset();
+      expect({ poll, result: await f.launch(during) }).toMatchObject({ poll, result: approvedLaunch });
+    }
+    // The launch read the plan while a poll still held it.
+    await f.reset();
+    await f.claim();
+    expect(await f.launch(() => f.complete())).toMatchObject(approvedLaunch);
+    expect(JSON.parse(await f.stored())).toMatchObject({ ...f.plan, ...f.receipt,
+      generation: f.plan.generation + 1, updatedAt: expect.any(String) });
+    // The launch read the note of an earlier poll, and the next poll clears it.
+    await f.reset();
+    await f.store({ ...f.plan, diagnostic: f.diagnostic });
+    expect(await f.launch(() => f.poll())).toMatchObject(approvedLaunch);
+    expect(JSON.parse(await f.stored())).not.toHaveProperty("diagnostic");
+    // Later polls do not stop the same task before the host takes it.
+    const approval = await f.launch(async () => {}) as Awaited<ReturnType<typeof writeD1CustomerRunnerApproval>>;
+    const checkClaim = await claimD1ConnectionLaunch(f.f.db, f.invocation, f.control, approval, f.host.hostOptionId);
+    await f.poll();
+    await checkClaim();
+    expect((await readD1CustomerRunnerApprovedTask(f.f.options, f.host)(
+      await stableJsonDigest(f.invocation)))?.approval.approvalId).toBe(approval.approvalId);
+  });
+
+  test(`a changed plan during the launch still refuses the ${phase} Run of ${operation === "revision" ? "an update" : "an install"}`, async () => {
+    const f = await launchDuringPoll(operation, phase);
+    type Plan = Record<string, unknown> & { generation: number; expiresAt?: string };
+    const consent = operation === "revision" ? "customerPreparationConsent" : "customerPlanApplyConsent";
+    const nested = (plan: Plan, key: string, change: object) => ({ [key]: { ...plan[key] as object, ...change } });
+    const changes: Record<string, (plan: Plan) => object> = {
+      "consent registration": (plan) => nested(plan, consent, { registrationRevision: 2 }),
+      "consent connection": (plan) => nested(plan, consent, { connectionRevision: `sha256:${"0".repeat(64)}` }),
+      "consent removed": () => ({ [consent]: undefined }),
+      "source ref": (plan) => nested(plan, "source", { ref: "other" }),
+      "source credential": (plan) => nested(plan, "source", { authConnectionId: "conn_other" }),
+      "source id": () => ({ sourceId: "src_other" }),
+      snapshot: () => ({ sourceSnapshotId: "snap_other" }),
+      "compatibility check": () => ({ compatibilityCheckRunId: "ccr_other" }),
+      "runner profile": () => ({ options: { runnerProfileId: "other" } }),
+      app: () => ({ capsuleId: "cap_other" }),
+      "workspace authority": (plan) => nested(plan, "workspaceManagementAuthority", { managementEpoch: 2 }),
+      actor: () => ({ actorSubject: "owner_2" }),
+      creator: () => ({ createdBy: "owner_2" }),
+      "failed phase": () => ({ phase: "failed" }),
+      // What a poll stores when it ends the plan: the note does not excuse the phase.
+      "failed plan": (plan) => ({ phase: "failed", completedAt: plan.updatedAt, diagnostic: f.diagnostic }),
+      "note with another snapshot": () => ({ sourceSnapshotId: "snap_other", diagnostic: f.diagnostic }),
+      "settled phase": () => ({ phase: "reviewable" }),
+      "foreign source sync": () => ({ sourceSyncRunId: "ssr_other" }),
+      "foreign Plan": () => ({ planRunId: "plan_other" }),
+      "empty source sync": () => ({ sourceSyncRunId: null }),
+      "empty Plan": () => ({ planRunId: null }),
+      "longer expiry": (plan) => ({ expiresAt: new Date(Date.parse(plan.expiresAt ?? plan.updatedAt as string) + 1).toISOString() }),
+      "idle expiry": (plan) => ({ expiresAt: new Date(Date.parse(plan.updatedAt as string) + 86_400_000).toISOString() }),
+      "earlier generation": () => ({ generation: 0 }),
+      "fractional generation": (plan) => ({ generation: plan.generation + 0.5 }),
+      "earlier update": () => ({ updatedAt: time }),
+      ...(operation === "revision" ? {
+        "target ref": (plan: Plan) => nested(plan, "revision", { targetRef: "other" }),
+        "revision base": (plan: Plan) => nested(plan, "revision", { base: { capsuleStateGeneration: 1 } }),
+        "no expiry": () => ({ expiresAt: undefined }),
+      } : {}),
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      await f.reset();
+      const result = await f.launch(async () => {
+        await f.poll();
+        const polled = JSON.parse(await f.stored()) as Plan;
+        await f.store({ ...polled, ...change(polled) });
+      });
+      expect({ name, result }).toMatchObject({ name, result: refusedLaunch });
+      expect(await f.approvals()).toBe(0);
+    }
+    // The row and the record must agree, also when the record itself is unchanged.
+    for (const columns of [{ phase: "failed" }, { actor_subject: "owner_2" }, { generation: 9 }, { updated_at: time }]) {
+      await f.reset();
+      expect({ columns, result: await f.launch(async () => {
+        await f.poll();
+        await f.store(JSON.parse(await f.stored()), columns);
+      }) }).toMatchObject({ columns, result: refusedLaunch });
+    }
+    await f.reset();
+    expect(await f.launch(async () => {
+      await f.poll();
+      await f.f.db.prepare("update workspaces set management_epoch=management_epoch+1 where id=?").bind(workspaceId).run();
+    })).toMatchObject(refusedLaunch);
+    expect(await f.approvals()).toBe(0);
+  });
+}
+
+for (const operation of ["revision", "install"] as const) {
+  test(`no poll can claim the settled plan that an Apply of ${operation === "revision" ? "an update" : "an install"} starts from`, async () => {
+    const f = await launchDuringPoll(operation, "apply");
+    const settled = await f.stored();
+    expect(await f.launch(async () => {
+      expect((await f.claim()).status).toBe("conflict");
+      expect(await f.stored()).toBe(settled);
+    })).toMatchObject(approvedLaunch);
+    // So the whole record is compared, including what a poll changes earlier.
+    for (const change of [{ generation: f.plan.generation + 1 }, { updatedAt: new Date().toISOString() },
+      { diagnostic: f.diagnostic }]) {
+      await f.reset();
+      expect(await f.launch(() => f.store({ ...f.plan, ...change }))).toMatchObject(refusedLaunch);
+      expect(await f.approvals()).toBe(0);
+    }
+  });
+}
+
+test("one real poll claim during each launch of an update refuses none of its four Runs", async () => {
+  for (const phase of ["source_sync", "compatibility_check", "plan", "apply"] as const) {
+    const f = await launchDuringPoll("revision", phase);
+    if (phase === "apply") await f.unsettle();
+    const before = JSON.parse(await f.stored());
+    let claimed: Awaited<ReturnType<typeof f.claim>> | undefined;
+    const result = await f.launch(async () => { claimed = await f.claim(); });
+    expect({ phase, claimed: claimed?.status, result })
+      .toMatchObject({ phase, claimed: "claimed", result: approvedLaunch });
+    expect(JSON.parse(await f.stored()).generation).toBe(before.generation + 1);
+    expect(await f.approvals()).toBe(1);
+  }
+});
+
+test("a poll that holds or settles an update's plan does not refuse its Apply", async () => {
+  const f = await launchDuringPoll("revision", "apply");
+  const { planRunId } = f.invocation;
+  const settle = () => ({ planRunId, phase: "reviewable", completedAt: new Date().toISOString(), diagnostic: undefined });
+  for (const recorded of [planRunId, undefined]) {
+    for (const note of [undefined, f.diagnostic]) {
+      for (const [poll, during] of Object.entries({
+        none: async () => {}, claimed: f.claim, settled: () => f.poll(settle()),
+        unconfirmed: f.unconfirmedPoll,
+        "recorded the Plan": () => f.poll({ planRunId, diagnostic: undefined }),
+        "unconfirmed, then settled": async () => { await f.unconfirmedPoll(); await f.poll(settle()); },
+      })) {
+        await f.unsettle({ planRunId: recorded, diagnostic: note });
+        const result = await f.launch(during);
+        expect({ recorded, note, poll, result }).toMatchObject({ poll, result: approvedLaunch });
+      }
+      // The Apply read the plan while a poll still held it.
+      await f.unsettle({ planRunId: recorded, diagnostic: note });
+      await f.claim();
+      expect(await f.launch(() => f.complete(settle()))).toMatchObject(approvedLaunch);
+    }
+  }
+});
+
+test("a changed plan still refuses an update's Apply that read it while planning", async () => {
+  const f = await launchDuringPoll("revision", "apply");
+  const { planRunId } = f.invocation;
+  const settle = () => ({ planRunId, phase: "reviewable", completedAt: new Date().toISOString(), diagnostic: undefined });
+  const refused = async (name: string, during: () => Promise<unknown>) => {
+    expect({ name, result: await f.launch(during) }).toMatchObject({ name, result: refusedLaunch });
+    expect(await f.approvals()).toBe(0);
+  };
+  type Plan = typeof f.plan & Record<string, unknown>;
+  const nested = (plan: Plan, key: string, change: object) => ({ [key]: { ...plan[key] as object, ...change } });
+  const changes: Record<string, (plan: Plan) => object> = {
+    "another Plan": () => ({ planRunId: "plan_other" }),
+    "empty Plan": () => ({ planRunId: null }),
+    "consent registration": (plan) => nested(plan, "customerPreparationConsent", { registrationRevision: 2 }),
+    "consent removed": () => ({ customerPreparationConsent: undefined }),
+    "target ref": (plan) => nested(plan, "revision", { targetRef: "other" }),
+    "revision base": (plan) => nested(plan, "revision", { base: { capsuleStateGeneration: 1 } }),
+    "source ref": (plan) => nested(plan, "source", { ref: "other" }),
+    snapshot: () => ({ sourceSnapshotId: "snap_other" }),
+    "compatibility check": () => ({ compatibilityCheckRunId: "ccr_other" }),
+    "runner profile": () => ({ options: { runnerProfileId: "other" } }),
+    app: () => ({ capsuleId: "cap_other" }),
+    "workspace authority": (plan) => nested(plan, "workspaceManagementAuthority", { managementEpoch: 2 }),
+    actor: () => ({ actorSubject: "owner_2" }),
+    creator: () => ({ createdBy: "owner_2" }),
+    "longer expiry": (plan) => ({ expiresAt: new Date(Date.parse(plan.expiresAt as string) + 1).toISOString() }),
+    "no expiry": () => ({ expiresAt: undefined }),
+    "a failed plan": (plan) => ({ phase: "failed", completedAt: plan.updatedAt, diagnostic: f.diagnostic }),
+    "a discarded plan": (plan) => ({ phase: "discarded", completedAt: plan.updatedAt }),
+    "an earlier phase": () => ({ phase: "analyzing_compatibility", completedAt: undefined }),
+    "an earlier generation": () => ({ generation: 0 }),
+    "an earlier update": () => ({ updatedAt: time }),
+    "a note with another snapshot": () => ({ diagnostic: f.diagnostic, sourceSnapshotId: "snap_other" }),
+  };
+  // The same change is refused whether the poll holds the plan or settled it.
+  for (const [poll, advance, more] of [
+    ["claimed", f.claim, { "a completed plan that is still planning": (plan: Plan) => ({ completedAt: plan.updatedAt }) }],
+    ["settled", () => f.poll(settle()), {
+      "no Plan": () => ({ planRunId: undefined }), "no completion": () => ({ completedAt: undefined }),
+      "a completion before the read": () => ({ completedAt: new Date(Date.parse(f.plan.updatedAt) - 1).toISOString() }),
+      "a completion after the update": (plan: Plan) =>
+        ({ completedAt: new Date(Date.parse(plan.updatedAt) + 1).toISOString() }),
+    }],
+  ] as const) {
+    for (const [name, change] of Object.entries({ ...changes, ...more }) as [string, (plan: Plan) => object][]) {
+      await f.unsettle({ planRunId: undefined });
+      await refused(`${poll}: ${name}`, async () => {
+        await advance();
+        const plan = JSON.parse(await f.stored()) as Plan;
+        await f.store({ ...plan, ...change(plan) });
+      });
+    }
+    await f.unsettle({ planRunId: "plan_other" });
+    await refused(`${poll}: read with another Plan`, advance);
+    await f.unsettle();
+    await refused(`${poll}: the recorded Plan is gone`, async () => {
+      await advance();
+      await f.store({ ...JSON.parse(await f.stored()), planRunId: undefined });
+    });
+  }
+  // Only forward: a settled plan never returns to planning.
+  await f.reset();
+  await refused("backwards", () => f.store({ ...f.plan, phase: "planning", completedAt: undefined,
+    generation: f.plan.generation + 1, updatedAt: new Date().toISOString() }));
+  await f.unsettle();
+  await refused("a new Workspace epoch", async () => {
+    await f.claim();
+    await f.f.db.prepare("update workspaces set management_epoch=management_epoch+1 where id=?").bind(workspaceId).run();
+  });
 });
 
 test("private customer owner pins compatibility snapshot, mirror policy and installer", async () => {
