@@ -1544,6 +1544,11 @@ async function launchDuringPoll(operation: "install" | "revision", phase: Launch
     await f.db.prepare("delete from customer_runner_task_approvals where run_id=?").bind(runId).run();
     await store(plan, { reconcile_lease_token: null, reconcile_lease_expires_at: null });
   };
+  /** The Plan succeeded, but no poll has settled the coordinator yet. */
+  const unsettle = async (change: object = {}) => {
+    await reset();
+    await store({ ...plan, phase: "planning", completedAt: undefined, ...change });
+  };
   const launch = async (during: () => Promise<unknown>) => {
     let landed = 0;
     const db: D1Database = { prepare(sql) {
@@ -1565,7 +1570,7 @@ async function launchDuringPoll(operation: "install" | "revision", phase: Launch
   const approvals = async () => (await f.db.prepare("select approval_id from customer_runner_task_approvals where run_id=?")
     .bind(runId).all()).results?.length;
   return { f, host, plan, plans, planId, runId, receipt, invocation, control,
-    claim, complete, poll, diagnostic, unconfirmedPoll, store, reset, launch, stored, approvals };
+    claim, complete, poll, diagnostic, unconfirmedPoll, store, reset, unsettle, launch, stored, approvals };
 }
 
 const approvedLaunch = { executionApproved: true, spendingApproved: true };
@@ -1688,6 +1693,115 @@ for (const operation of ["revision", "install"] as const) {
     }
   });
 }
+
+test("one real poll claim during each launch of an update refuses none of its four Runs", async () => {
+  for (const phase of ["source_sync", "compatibility_check", "plan", "apply"] as const) {
+    const f = await launchDuringPoll("revision", phase);
+    if (phase === "apply") await f.unsettle();
+    const before = JSON.parse(await f.stored());
+    let claimed: Awaited<ReturnType<typeof f.claim>> | undefined;
+    const result = await f.launch(async () => { claimed = await f.claim(); });
+    expect({ phase, claimed: claimed?.status, result })
+      .toMatchObject({ phase, claimed: "claimed", result: approvedLaunch });
+    expect(JSON.parse(await f.stored()).generation).toBe(before.generation + 1);
+    expect(await f.approvals()).toBe(1);
+  }
+});
+
+test("a poll that holds or settles an update's plan does not refuse its Apply", async () => {
+  const f = await launchDuringPoll("revision", "apply");
+  const { planRunId } = f.invocation;
+  const settle = () => ({ planRunId, phase: "reviewable", completedAt: new Date().toISOString(), diagnostic: undefined });
+  for (const recorded of [planRunId, undefined]) {
+    for (const note of [undefined, f.diagnostic]) {
+      for (const [poll, during] of Object.entries({
+        none: async () => {}, claimed: f.claim, settled: () => f.poll(settle()),
+        unconfirmed: f.unconfirmedPoll,
+        "recorded the Plan": () => f.poll({ planRunId, diagnostic: undefined }),
+        "unconfirmed, then settled": async () => { await f.unconfirmedPoll(); await f.poll(settle()); },
+      })) {
+        await f.unsettle({ planRunId: recorded, diagnostic: note });
+        const result = await f.launch(during);
+        expect({ recorded, note, poll, result }).toMatchObject({ poll, result: approvedLaunch });
+      }
+      // The Apply read the plan while a poll still held it.
+      await f.unsettle({ planRunId: recorded, diagnostic: note });
+      await f.claim();
+      expect(await f.launch(() => f.complete(settle()))).toMatchObject(approvedLaunch);
+    }
+  }
+});
+
+test("a changed plan still refuses an update's Apply that read it while planning", async () => {
+  const f = await launchDuringPoll("revision", "apply");
+  const { planRunId } = f.invocation;
+  const settle = () => ({ planRunId, phase: "reviewable", completedAt: new Date().toISOString(), diagnostic: undefined });
+  const refused = async (name: string, during: () => Promise<unknown>) => {
+    expect({ name, result: await f.launch(during) }).toMatchObject({ name, result: refusedLaunch });
+    expect(await f.approvals()).toBe(0);
+  };
+  type Plan = typeof f.plan & Record<string, unknown>;
+  const nested = (plan: Plan, key: string, change: object) => ({ [key]: { ...plan[key] as object, ...change } });
+  const changes: Record<string, (plan: Plan) => object> = {
+    "another Plan": () => ({ planRunId: "plan_other" }),
+    "empty Plan": () => ({ planRunId: null }),
+    "consent registration": (plan) => nested(plan, "customerPreparationConsent", { registrationRevision: 2 }),
+    "consent removed": () => ({ customerPreparationConsent: undefined }),
+    "target ref": (plan) => nested(plan, "revision", { targetRef: "other" }),
+    "revision base": (plan) => nested(plan, "revision", { base: { capsuleStateGeneration: 1 } }),
+    "source ref": (plan) => nested(plan, "source", { ref: "other" }),
+    snapshot: () => ({ sourceSnapshotId: "snap_other" }),
+    "compatibility check": () => ({ compatibilityCheckRunId: "ccr_other" }),
+    "runner profile": () => ({ options: { runnerProfileId: "other" } }),
+    app: () => ({ capsuleId: "cap_other" }),
+    "workspace authority": (plan) => nested(plan, "workspaceManagementAuthority", { managementEpoch: 2 }),
+    actor: () => ({ actorSubject: "owner_2" }),
+    creator: () => ({ createdBy: "owner_2" }),
+    "longer expiry": (plan) => ({ expiresAt: new Date(Date.parse(plan.expiresAt as string) + 1).toISOString() }),
+    "no expiry": () => ({ expiresAt: undefined }),
+    "a failed plan": (plan) => ({ phase: "failed", completedAt: plan.updatedAt, diagnostic: f.diagnostic }),
+    "a discarded plan": (plan) => ({ phase: "discarded", completedAt: plan.updatedAt }),
+    "an earlier phase": () => ({ phase: "analyzing_compatibility", completedAt: undefined }),
+    "an earlier generation": () => ({ generation: 0 }),
+    "an earlier update": () => ({ updatedAt: time }),
+    "a note with another snapshot": () => ({ diagnostic: f.diagnostic, sourceSnapshotId: "snap_other" }),
+  };
+  // The same change is refused whether the poll holds the plan or settled it.
+  for (const [poll, advance, more] of [
+    ["claimed", f.claim, { "a completed plan that is still planning": (plan: Plan) => ({ completedAt: plan.updatedAt }) }],
+    ["settled", () => f.poll(settle()), {
+      "no Plan": () => ({ planRunId: undefined }), "no completion": () => ({ completedAt: undefined }),
+      "a completion before the read": () => ({ completedAt: new Date(Date.parse(f.plan.updatedAt) - 1).toISOString() }),
+      "a completion after the update": (plan: Plan) =>
+        ({ completedAt: new Date(Date.parse(plan.updatedAt) + 1).toISOString() }),
+    }],
+  ] as const) {
+    for (const [name, change] of Object.entries({ ...changes, ...more }) as [string, (plan: Plan) => object][]) {
+      await f.unsettle({ planRunId: undefined });
+      await refused(`${poll}: ${name}`, async () => {
+        await advance();
+        const plan = JSON.parse(await f.stored()) as Plan;
+        await f.store({ ...plan, ...change(plan) });
+      });
+    }
+    await f.unsettle({ planRunId: "plan_other" });
+    await refused(`${poll}: read with another Plan`, advance);
+    await f.unsettle();
+    await refused(`${poll}: the recorded Plan is gone`, async () => {
+      await advance();
+      await f.store({ ...JSON.parse(await f.stored()), planRunId: undefined });
+    });
+  }
+  // Only forward: a settled plan never returns to planning.
+  await f.reset();
+  await refused("backwards", () => f.store({ ...f.plan, phase: "planning", completedAt: undefined,
+    generation: f.plan.generation + 1, updatedAt: new Date().toISOString() }));
+  await f.unsettle();
+  await refused("a new Workspace epoch", async () => {
+    await f.claim();
+    await f.f.db.prepare("update workspaces set management_epoch=management_epoch+1 where id=?").bind(workspaceId).run();
+  });
+});
 
 test("private customer owner pins compatibility snapshot, mirror policy and installer", async () => {
   const f = await fixture();

@@ -14,19 +14,26 @@ import {
  * The diagnostic is a note for display: a poll that could not confirm its step
  * stores one and the next poll clears it. Ending the plan changes the phase.
  *
+ * "apply" is only for an update's Apply that read the plan while it was still
+ * planning. A poll may hold that plan, or settle it once: it then names the
+ * applied Plan, moves the phase to reviewable and stamps completedAt.
+ *
  * Both the one-use INSERT and later checks use this predicate in the same
  * statement as the lease, registration, Workspace and Run predicates.
  * The caller joins git_install_plans g and runs r.
  */
 export function installPreparationMatches(
   parameter: "?18" | "?24" | "?",
-  phase: "source_sync" | "compatibility_check" | "plan",
+  phase: "source_sync" | "compatibility_check" | "plan" | "apply",
   operation: "install" | "revision" = "install",
 ): string {
-  const receipt = { source_sync: "$.sourceSyncRunId", compatibility_check: undefined, plan: "$.planRunId" }[phase];
-  const refreshesExpiry = operation === "install" && phase !== "plan";
+  const unsettled = phase === "apply";
+  const receipt = { source_sync: "$.sourceSyncRunId", compatibility_check: undefined,
+    plan: "$.planRunId", apply: "$.planRunId" }[phase];
+  const runId = unsettled ? "json_extract(r.run_json,'$.planRunId')" : "r.id";
+  const refreshesExpiry = operation === "install" && phase !== "plan" && !unsettled;
   const fields = "'$.generation','$.updatedAt','$.diagnostic'" + (refreshesExpiry ? ",'$.expiresAt'" : "") +
-    (receipt ? `,'${receipt}'` : "");
+    (unsettled ? ",'$.phase','$.completedAt'" : "") + (receipt ? `,'${receipt}'` : "");
   // A completed poll refreshes idle expiry. Its successor moves updated_at
   // first and carries the preceding expiry until completion. Only a live,
   // correctly bounded reconcile lease may explain that intermediate pair.
@@ -35,11 +42,16 @@ export function installPreparationMatches(
   return `exists (select 1 from (select ${parameter} as prior)
     where json_extract(g.record_json,'$.phase')=g.phase
       ${receipt ? `and (json_type(g.record_json,'${receipt}') is null
-        or json_extract(g.record_json,'${receipt}')=r.id)
+        or json_extract(g.record_json,'${receipt}')=${runId})
       and (json_type(prior,'${receipt}') is null
-        or (json_extract(prior,'${receipt}')=r.id
-          and json_extract(g.record_json,'${receipt}')=r.id))` : ""}
+        or (json_extract(prior,'${receipt}')=${runId}
+          and json_extract(g.record_json,'${receipt}')=${runId}))` : ""}
       and (g.record_json=prior or (
+        ${unsettled ? `json_extract(prior,'$.phase')='planning' and json_type(prior,'$.completedAt') is null
+        and ((g.phase='planning' and json_type(g.record_json,'$.completedAt') is null)
+          or (g.phase='reviewable' and json_extract(g.record_json,'$.planRunId')=${runId}
+            and json_extract(g.record_json,'$.completedAt')>=json_extract(prior,'$.updatedAt')
+            and json_extract(g.record_json,'$.completedAt')<=g.updated_at)) and` : ""}
         json_type(prior,'$.generation') in ('integer','real')
         and json_extract(prior,'$.generation')=cast(json_extract(prior,'$.generation') as integer)
         and json_extract(prior,'$.generation')>0
@@ -48,7 +60,7 @@ export function installPreparationMatches(
         and g.generation>=json_extract(prior,'$.generation')
         and json_extract(g.record_json,'$.updatedAt')=g.updated_at
         and g.updated_at>=json_extract(prior,'$.updatedAt')
-        and (${phase === "plan" ? "json_type(prior,'$.expiresAt') is null or " : ""}json_extract(prior,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        and (${phase === "plan" || unsettled ? "json_type(prior,'$.expiresAt') is null or " : ""}json_extract(prior,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         and (json_extract(g.record_json,'$.expiresAt') is json_extract(prior,'$.expiresAt')
           or (json_extract(g.record_json,'$.expiresAt')>=json_extract(prior,'$.expiresAt')
             and (json_extract(g.record_json,'$.expiresAt')=${idleCeiling}
