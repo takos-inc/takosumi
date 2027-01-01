@@ -259,7 +259,7 @@ export class FakeWebCloudflare {
           const names = origins.map((entry) => entry.hostname);
           const moving = this.domains.filter((entry) => names.includes(entry.hostname));
           if (domain[2] === "changeset") {
-            return { added: [], conflicting: [],
+            return { added: [], conflicting: [], affected_zones: ["0".repeat(32)],
               removed: this.domains.filter((entry) => entry.service === domain[1] && !names.includes(entry.hostname)),
               updated: moving.map((entry) => entry.service !== domain[1] ? { hostname: entry.hostname, modified: true }
                 : { hostname: entry.hostname, ...this.unchangedRow }) };

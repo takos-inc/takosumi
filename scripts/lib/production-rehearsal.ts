@@ -170,7 +170,8 @@ export function rehearsalProvider(provider: ProductionProvider, names: Rehearsal
     return { ...value, resources: { ...value.resources, bindings } };
   };
   const readChanges = (value: unknown): unknown => !record(value) ? value : Object.fromEntries(
-    Object.entries(value).map(([key, entries]) => [key, !Array.isArray(entries) ? entries : rows(entries).map((entry) => ({
+    // `affected_zones` lists plain zone IDs.
+    Object.entries(value).map(([key, entries]) => [key, !Array.isArray(entries) || key === "affected_zones" ? entries : rows(entries).map((entry) => ({
       ...entry,
       hostname: hostBack.get(String(entry.hostname)) ?? entry.hostname,
       ...(entry.service === undefined ? {} : { service: workerRead(entry.service) }),
