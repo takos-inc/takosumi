@@ -715,10 +715,31 @@ test.describe("Takosumi dashboard browser surface", () => {
     const choice = page.getByTestId("install-connections").getByRole("combobox", { name: "Host / account" });
     await expect(choice.locator("option[value=host-old]")).toHaveText("Takoserver Rehearsal · https://rehearsal.example.test");
     await expect(choice.locator("option[value=host-current]")).toHaveText("Takoserver · https://api-staging.example.test");
+    // Choosing advances the plan, which reads the connections again. The
+    // address must stay on screen during that read.
+    let rereads = 0;
+    await page.route("**/connections**", async (route) => {
+      if (route.request().method() === "GET") {
+        rereads++;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      await route.fallback();
+    });
+    await page.evaluate(() => {
+      const seen = new Set<string>();
+      const read = () => document.querySelectorAll("option[value=host-current]")
+        .forEach((option) => seen.add(option.textContent!.trim()));
+      new MutationObserver(read).observe(document.body, { subtree: true, childList: true, characterData: true });
+      read();
+      Object.assign(window, { hostLabels: seen });
+    });
     await choice.selectOption("host-current");
+    await expect.poll(() => rereads).toBeGreaterThan(0);
     await expect(page.getByTestId("install-required-connection").first()).toContainText("https://api-staging.example.test");
     await expect(page.getByTestId("install-plan-target")).toContainText("Takoserver · https://api-staging.example.test");
     await expect(page.getByTestId("install-plan-target")).not.toContainText("rehearsal.example.test");
+    expect(await page.evaluate(() => [...(window as unknown as { hostLabels: Set<string> }).hostLabels]))
+      .toEqual(["Takoserver · https://api-staging.example.test"]);
     await assertNoPageErrors(errors);
   });
 
