@@ -180,6 +180,7 @@ export async function requiredProviderSourcesFromTerraformTree(
     versionConstraints: graph.versionConstraints,
     requiredVersions: graph.requiredVersions,
     remoteModulesLocked: remoteModules !== null,
+    ...(remoteModules ? { moduleLockDigest: remoteModules.lockDigest } : {}),
     files: graph.files,
     diagnostics: graph.diagnostics,
     complete: graph.complete,

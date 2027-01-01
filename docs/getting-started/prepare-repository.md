@@ -123,6 +123,8 @@ screen. Commit the actual files instead.
 - `.terraform.lock.hcl` is optional. Without one, it is created during the check and pinned by
   the review (plan). If you commit one, commit a file that OpenTofu (`tofu init`) created and
   that matches the module's providers.
+- `.terraform/` is not used. Takosumi leaves it out of the stored source and prepares modules
+  and providers itself.
 
 ## Size limits
 

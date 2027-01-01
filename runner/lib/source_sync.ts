@@ -97,7 +97,11 @@ import {
 import { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
 import { expandPinnedSubmodules } from "./pinned_submodules.ts";
 import { materializeSourceSnapshotTree } from "./snapshot_materialize.ts";
-import { materializeRemoteModules, verifyMaterializedRemoteModules } from "./remote_modules.ts";
+import {
+  materializeRemoteModules,
+  removeSourceDataDirectories,
+  verifyMaterializedRemoteModules,
+} from "./remote_modules.ts";
 export { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
 
 const REPOSITORY_INSTALL_METADATA_PATH = ".well-known/tcs.json";
@@ -467,8 +471,10 @@ async function runSourceSyncInPhase(
     // location or tag again could select different package bytes.
     const { repositoryModules, reuseArchive } = await timer.measure(
       "source_repository_modules",
-      () =>
-        observeSourceModules({
+      async () => {
+        // Only the Runner writes OpenTofu module state into a snapshot.
+        await removeSourceDataDirectories(selected.subtree, signal);
+        return await observeSourceModules({
           repositoryRoot: workspace.sourceRoot,
           subtree: selected.subtree,
           scopePath: source.path,
@@ -478,7 +484,8 @@ async function runSourceSyncInPhase(
           resolvedCommit,
           cloneGit: cloneNestedGitAtRef,
           ...(signal ? { signal } : {}),
-        }),
+        });
+      },
     );
     if (reuseArchive && reuseSnapshot) {
       await timer.measure("source_snapshot_reuse", () =>
@@ -882,6 +889,8 @@ async function trackedOpenTofuSourceFiles(input: {
     ) {
       continue;
     }
+    // OpenTofu data directories never become part of the snapshot.
+    if (subtreeRelative.split("/").includes(".terraform")) continue;
     if (subtreeRelative.split("/").length > REPOSITORY_MODULE_SCAN_MAX_DEPTH) {
       throw new RepositoryModuleScanError("file_limit_exceeded");
     }

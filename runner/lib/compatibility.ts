@@ -9,6 +9,7 @@ import {
 import {
   assertDirectory,
   assertPathInsideRoot,
+  assertRealPathInsideSourceRoot,
   isRecord,
   pathExists,
   providerMatches,
@@ -30,6 +31,7 @@ import {
   withProviderPluginCacheInitLock,
 } from "./providers.ts";
 import { enterCommandPhaseHome } from "./phase_home.ts";
+import { retainSealedModules } from "./remote_modules.ts";
 
 export async function runCompatibilityCheck(
   runId: string,
@@ -57,6 +59,8 @@ async function runCompatibilityCheckInPhase(
   const modulePath = compatibilityModulePath(request);
   const moduleRoot = resolveModulePath(workspace.sourceRoot, modulePath);
   await assertDirectory(moduleRoot, "compatibility module root");
+  await assertRealPathInsideSourceRoot(moduleRoot, workspace.sourceRoot, "compatibility module root");
+  await retainSealedModules(moduleRoot);
   const context: CommandContext = {
     env: { ...buildPhaseEnv(), ...phaseEnv },
     ...(signal ? { signal } : {}),
@@ -107,6 +111,7 @@ async function runCompatibilityCheckInPhase(
     withProviderPluginCacheInitLock(providerInit, () =>
       runOpenTofuCommand([
         "tofu", "init", "-input=false", "-no-color",
+        ...(preInitProviderScan.remoteModulesLocked ? ["-get=false"] : []),
         ...(sourceLock ? ["-lockfile=readonly"] : []),
       ], {
         cwd: moduleRoot,

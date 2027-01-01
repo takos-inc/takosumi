@@ -9,8 +9,10 @@ import { lstat, mkdir, open, readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { readDependencyLockIfPresent } from "./artifacts.ts";
 import { requiredProviderSourcesFromTerraformTree } from "./providers.ts";
+import { retainSealedModules } from "./remote_modules.ts";
 import { runSourceBuild } from "./source_build.ts";
 import type { RunWorkspace, SourceBuildConfig } from "./types.ts";
+import { assertRealPathInsideSourceRoot } from "./util.ts";
 
 export async function runGuardedSourceBuild(
   sourceBuild: SourceBuildConfig | undefined,
@@ -20,22 +22,26 @@ export async function runGuardedSourceBuild(
   options: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
 ): Promise<string | undefined> {
   if (!sourceBuild) return undefined;
-  const reviewed = moduleDir && await configuration(moduleDir);
+  const reviewed = moduleDir && await configuration(moduleDir, workspace.sourceRoot);
   const held = await holdPrivateFiles(workspace);
   // A failed or undrained build ends the Run, so nothing is written back.
   const log = await runSourceBuild(sourceBuild, workspace.sourceRoot, options);
   await held.restore();
-  if (moduleDir && await configuration(moduleDir) !== reviewed) {
+  // Configuration that can no longer be read or verified is changed, too.
+  if (moduleDir &&
+    await configuration(moduleDir, workspace.sourceRoot).catch(() => undefined) !== reviewed) {
     throw new Error("sourceBuild must not change the OpenTofu configuration");
   }
   return log;
 }
 
-/** Every reachable configuration file and the lock, by content. */
-async function configuration(moduleDir: string): Promise<string> {
-  const { files, complete } = await requiredProviderSourcesFromTerraformTree(moduleDir);
+/** Every reachable configuration file, the provider lock and the sealed modules, by content. */
+async function configuration(moduleDir: string, sourceRoot: string): Promise<string> {
+  await assertRealPathInsideSourceRoot(moduleDir, sourceRoot, "source module directory");
+  await retainSealedModules(moduleDir);
+  const { files, complete, moduleLockDigest } = await requiredProviderSourcesFromTerraformTree(moduleDir);
   const lock = await readDependencyLockIfPresent(moduleDir);
-  return JSON.stringify([files, complete, lock?.digest]);
+  return JSON.stringify([files, complete, lock?.digest, moduleLockDigest]);
 }
 
 /** Keep the Run's own files in memory while repository commands can run. */

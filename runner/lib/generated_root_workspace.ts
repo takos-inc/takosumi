@@ -52,13 +52,13 @@ export async function materializeGeneratedRootFromModule(
   await cp(moduleDir, workspace.childModuleDir, {
     recursive: true,
   });
+  for (const [name, content] of Object.entries(generatedRoot.files)) {
+    await writeFile(join(workspace.generatedRootDir, name), content);
+  }
   // A generated root changes the native module call path from the selected
   // source root to ./module. Project only the source's verified, sealed remote
   // packages so init -get=false never resolves a different child revision.
   await projectMaterializedRemoteModules(moduleDir, workspace.generatedRootDir);
-  for (const [name, content] of Object.entries(generatedRoot.files)) {
-    await writeFile(join(workspace.generatedRootDir, name), content);
-  }
   // Re-assert the state moduleDir after a restore-only path created the dir.
   await writeModuleInfo(workspace, workspace.generatedRootDir);
 }
