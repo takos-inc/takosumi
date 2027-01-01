@@ -738,6 +738,24 @@ export class D1IdentityRecordRepository implements IdentityRecordRepository {
           [claimKey, attemptId],
         ),
       );
+    // Personal access tokens are long-lived and their owners cannot get them
+    // back, so a merge ends them only when it takes effect, or when one that
+    // did is undone. Until then, and after an abort, the lock alone holds them.
+    if (input.activate || input.restore)
+      statements.push(
+        this.db
+          .prepare(
+            `UPDATE ${table} SET document=json_set(document,'$.revokedAt',MAX(?,json_extract(document,'$.createdAt'))),updated_at=? WHERE bucket='personal_access_tokens' AND json_extract(document,'$.subject') IN (?,?) AND json_type(document,'$.revokedAt') IS NULL AND ${guard}`,
+          )
+          .bind(
+            input.now,
+            input.now,
+            next.sourceSubject,
+            next.targetSubject,
+            claimKey,
+            attemptId,
+          ),
+      );
     if (
       input.reserve ||
       input.activate ||

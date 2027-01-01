@@ -27,6 +27,8 @@ import {
   type D1Database,
 } from "../../../../accounts/service/src/d1-store.ts";
 import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres-store.ts";
+import { createAccountsHandler } from "../../../../accounts/service/src/mod.ts";
+import { validateUninstallRequester } from "../../../../accounts/service/src/uninstall-requester.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
 import {
   createIdentityMerge,
@@ -137,6 +139,7 @@ CREATE TABLE accounts_v1.account_sessions(session_id text PRIMARY KEY,subject te
 CREATE TABLE accounts_v1.authorization_codes(code_hash text PRIMARY KEY,client_id text,redirect_uri text,scope text,subject text,takosumi_subject text REFERENCES accounts_v1.accounts(subject),capsule_id text,workspace_id text,role text,nonce text,code_challenge text,code_challenge_method text,created_at timestamptz,expires_at timestamptz);
 CREATE TABLE accounts_v1.oauth_access_tokens(token_hash text PRIMARY KEY,client_id text,audience text,scope text,subject text,takosumi_subject text REFERENCES accounts_v1.accounts(subject),capsule_id text,workspace_id text,role text,interface_id text,interface_binding_id text,interface_resolved_revision bigint,created_at timestamptz,expires_at timestamptz);
 CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_tokens INCLUDING ALL);
+CREATE TABLE accounts_v1.personal_access_tokens(token_id text PRIMARY KEY,token_hash text UNIQUE,token_prefix text,subject text REFERENCES accounts_v1.accounts(subject) ON DELETE CASCADE,name text,scopes text[],workspace_id text,created_at timestamptz NOT NULL,expires_at timestamptz,revoked_at timestamptz CHECK(revoked_at>=created_at),last_used_at timestamptz);
 CREATE TABLE accounts_v1.protected_references(id text PRIMARY KEY,subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,micro_usd bigint);`;
 
 async function nativeMergeRuntime(directory: string, handle: ActiveNativeHandle) {
@@ -231,6 +234,8 @@ async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1") {
           ),
         ).text(),
       );
+      for (const migration of ["046_personal_access_tokens_app_ids", "047_notification_pushers"])
+        await pg.exec(await Bun.file(new URL(`../../../../accounts/service/migrations/${migration}.sql`, import.meta.url)).text());
       store = new PostgresAccountsStore({
         queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({
           rows: (await pg!.query(sql, [...args])).rows as T[],
@@ -1561,6 +1566,170 @@ test("HTTP operation browser cookie remains stable independently of issuer sessi
     await f.close();
   }
 });
+
+const tokenIssuer = "https://accounts.example.test";
+const accountC = "tsub_identity_C";
+
+/** Whether each route that accepts a personal access token accepts this one. */
+async function tokenAcceptance(store: AccountsStore, token: string, tokenId: string, subject: string) {
+  const handler = createAccountsHandler({
+    issuer: tokenIssuer,
+    store,
+    clients: [{
+      clientId: "resource-server",
+      redirectUris: ["https://resource.example.test/callback"],
+      clientSecret: "resource-secret",
+      tokenEndpointAuthMethod: "client_secret_post",
+    }],
+  });
+  const get = (path: string) => handler(new Request(`${tokenIssuer}${path}`, { headers: { authorization: `Bearer ${token}` } }));
+  const introspection = await handler(new Request(`${tokenIssuer}/oauth/introspect`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token, client_id: "resource-server", client_secret: "resource-secret" }),
+  }));
+  expect(introspection.status).toBe(200);
+  return {
+    control: (await get("/api/v1/apps")).status !== 401,
+    pushers: (await get("/api/v1/account/notification-pushers")).status === 200,
+    authority: (await get("/api/v1/account/tokens/current")).status === 200,
+    userinfo: (await get("/oauth/userinfo")).status === 200,
+    introspection: (await introspection.json() as { active: boolean }).active,
+    scheduledUninstall: await validateUninstallRequester(store, {
+      subject, grant: { kind: "personal-access-token", tokenId },
+    }, "workspace_A"),
+  };
+}
+const everywhere = (accepted: boolean) => ({
+  control: accepted, pushers: accepted, authority: accepted,
+  userinfo: accepted, introspection: accepted, scheduledUninstall: accepted,
+});
+
+async function savedToken(store: AccountsStore, name: string, subject: `tsub_${string}`, patch: { createdAt?: number; revokedAt?: number } = {}) {
+  await store.savePersonalAccessToken(`takpat_${name}`, {
+    tokenId: `pat_${name}`, tokenPrefix: "takpat_merge", subject, name,
+    scopes: ["read", "write"], createdAt: 1, ...patch,
+  });
+  return {
+    accepted: () => tokenAcceptance(store, `takpat_${name}`, `pat_${name}`, subject),
+    revokedAt: async () => (await store.findPersonalAccessToken(`takpat_${name}`))?.revokedAt,
+  };
+}
+
+async function tokensOfThreeAccounts(store: AccountsStore) {
+  await store.saveAccount({ subject: accountC, email: "someone-else@example.test", emailVerified: true, createdAt: 1, updatedAt: 1 });
+  return {
+    target: await savedToken(store, "target", accountA),
+    source: await savedToken(store, "source", accountB),
+    revokedBefore: await savedToken(store, "revoked_before", accountA, { revokedAt: 5 }),
+    other: await savedToken(store, "other", accountC),
+  };
+}
+
+for (const kind of ["memory", "d1", "postgres", "native-d1"] as const) {
+  test(`${kind}: a merge holds the tokens of both accounts and ends them when it takes effect`, async () => {
+    const f = await fixture(kind);
+    try {
+      const tokens = await tokensOfThreeAccounts(f.store);
+      // Issued by a clock slightly ahead of the merge; its revocation must
+      // still be a valid record and must not stop the merge.
+      const ahead = await savedToken(f.store, "ahead", accountA, { createdAt: now + 5_000 });
+      expect(await tokens.target.accepted()).toEqual(everywhere(true));
+      expect(await tokens.source.accepted()).toEqual(everywhere(true));
+      expect(await tokens.revokedBefore.accepted()).toEqual(everywhere(false));
+
+      const pending = await consented(f.store);
+      expect(await tokens.target.accepted()).toEqual(everywhere(false));
+      expect(await tokens.source.accepted()).toEqual(everywhere(false));
+      expect(await tokens.other.accepted()).toEqual(everywhere(true));
+      // Nothing is final yet: the merge may still be aborted.
+      expect(await tokens.target.revokedAt()).toBeUndefined();
+      expect(await tokens.source.revokedAt()).toBeUndefined();
+
+      const write = f.store.compareAndSetIdentityMerge!.bind(f.store);
+      let activation: Parameters<typeof write>[0] | undefined;
+      f.store.compareAndSetIdentityMerge = (mutation) => write(activation = mutation);
+      await activateIdentityMerge({ store: f.store, operation: pending, now, reconciler: { reconcile: async () => ack(pending) } });
+      expect(activation?.activate).toBe(true);
+      expect(await f.store.isAccountAuthenticationFenced!(accountA)).toBe(false);
+      expect(await tokens.target.accepted()).toEqual(everywhere(false));
+      expect(await tokens.source.accepted()).toEqual(everywhere(false));
+      expect(await tokens.target.revokedAt()).toBe(now);
+      expect(await tokens.source.revokedAt()).toBe(now);
+      expect(await ahead.revokedAt()).toBe(now + 5_000);
+      expect(await tokens.revokedBefore.revokedAt()).toBe(5);
+      expect(await tokens.other.revokedAt()).toBeUndefined();
+      expect(await tokens.other.accepted()).toEqual(everywhere(true));
+
+      // The kept account issues new tokens; the retired one cannot, even when
+      // a request that began before the merge writes its token afterwards.
+      const targetNew = await savedToken(f.store, "target_new", accountA);
+      expect(await targetNew.accepted()).toEqual(everywhere(true));
+      expect(await (await savedToken(f.store, "source_late", accountB)).accepted()).toEqual(everywhere(false));
+      // A merge write that loses its claim changes no token either.
+      expect(await write(activation!)).toBe(false);
+      expect(await targetNew.accepted()).toEqual(everywhere(true));
+    } finally {
+      await f.close();
+    }
+  }, 60_000);
+
+  test(`${kind}: an aborted merge returns the tokens of both accounts`, async () => {
+    const f = await fixture(kind);
+    try {
+      const tokens = await tokensOfThreeAccounts(f.store);
+      const pending = await consented(f.store);
+      const quarantined = await quarantineIdentityMerge({ store: f.store, operation: pending, now, reason: "owner-review" });
+      expect(await tokens.target.accepted()).toEqual(everywhere(false));
+      await abortPendingIdentityMerge({
+        store: f.store, operation: quarantined, now,
+        reconciler: {
+          reconcile: async () => undefined,
+          reconcileRecovery: async () => ({
+            ...ack(quarantined), undoOperationId: "undo-tokens", reviewedRecoveryRef: "review",
+            preActivationRollback: { externalBindings: "x", workspaceMembership: "x", billingLedger: "x", rpSessions: "x", consumerIntentCustody: "x" },
+          }),
+        },
+      });
+      expect(await tokens.target.accepted()).toEqual(everywhere(true));
+      expect(await tokens.source.accepted()).toEqual(everywhere(true));
+      expect(await tokens.revokedBefore.revokedAt()).toBe(5);
+      expect(await tokens.other.accepted()).toEqual(everywhere(true));
+    } finally {
+      await f.close();
+    }
+  }, 60_000);
+
+  test(`${kind}: undoing a merge ends the tokens made while it was in effect and revives none`, async () => {
+    const f = await fixture(kind);
+    try {
+      const tokens = await tokensOfThreeAccounts(f.store);
+      const pending = await consented(f.store);
+      const active = await activateIdentityMerge({ store: f.store, operation: pending, now, reconciler: { reconcile: async () => ack(pending) } });
+      const during = await savedToken(f.store, "during", accountA);
+      const undoneAt = now + 1_000;
+      const quarantined = await quarantineIdentityMerge({ store: f.store, operation: active, now: undoneAt, reason: "suspected-link" });
+      expect(await during.accepted()).toEqual(everywhere(false));
+      await restoreIdentityMerge({
+        store: f.store, operation: quarantined, now: undoneAt,
+        reconciler: {
+          reconcile: async () => undefined,
+          reconcileRecovery: async () => ({ ...ack(quarantined), reconciledAt: undoneAt, undoOperationId: "undo", reviewedRecoveryRef: "review" }),
+        },
+      });
+      expect(await during.accepted()).toEqual(everywhere(false));
+      expect(await during.revokedAt()).toBe(undoneAt);
+      expect(await tokens.target.accepted()).toEqual(everywhere(false));
+      expect(await tokens.source.accepted()).toEqual(everywhere(false));
+      expect(await tokens.target.revokedAt()).toBe(now);
+      expect(await tokens.other.accepted()).toEqual(everywhere(true));
+      // Both accounts are separate again and issue their own tokens.
+      expect(await (await savedToken(f.store, "source_new", accountB)).accepted()).toEqual(everywhere(true));
+    } finally {
+      await f.close();
+    }
+  }, 60_000);
+}
 
 for (const kind of ["memory", "d1", "postgres", "native-d1"] as const) {
   test(`${kind}: third candidate inserted between preflight and reserve CAS fails without authority mutation`, async () => {

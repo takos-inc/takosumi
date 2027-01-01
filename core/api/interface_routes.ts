@@ -18,6 +18,7 @@ import { isRecord } from "../shared/guards.ts";
 import {
   InterfaceService,
   InterfaceServiceError,
+  type InterfaceLinkProviderViewer,
   type InterfaceLinkWriteFence,
   type InterfaceRuntimeConsumer,
 } from "../domains/interfaces/mod.ts";
@@ -168,7 +169,7 @@ export function registerInterfaceRoutes(
       const scoped = await scopeInterfaceLinkApp(c, options, auth.actor, { capsuleId: consumerCapsule.id, workspaceId: consumerCapsule.workspaceId }, "view");
       if (!scoped.ok) return scoped.response;
       const { capsule, requirement } = await options.service.getInterfaceLinkRequirement(c.req.param("id"), c.req.param("requirementKey"));
-      return c.json(await options.service.listInterfaceLinkCandidateView({ workspaceId: capsule.workspaceId, capsuleId: capsule.id, requirement }), 200);
+      return c.json(await options.service.listInterfaceLinkCandidateView({ workspaceId: capsule.workspaceId, capsuleId: capsule.id, requirement, viewer: interfaceLinkProviderViewer(c, options, auth.actor) }), 200);
     });
   });
   app.put(linkPath, async (c) => {
@@ -1103,6 +1104,7 @@ async function interfaceLinkWriteFence(
   const workspaceId = controlling.workspaceId;
   const initial = await options.service.captureInterfaceLinkWriteAuthority(workspaceId);
   return {
+    providerViewer: interfaceLinkProviderViewer(c, options, actor),
     assertCurrent: async () => {
       const auth = await authorize(c, options);
       if (!auth.ok || auth.actor?.roles.includes("runtime-principal") === true || auth.actor?.actorAccountId !== actor?.actorAccountId) throw new InterfaceServiceError("permission_denied", "Interface link caller authority changed");
@@ -1126,6 +1128,18 @@ async function interfaceLinkWriteFence(
             (await scopeInterfaceLinkApp(c, options, actor, provider, "change_interface_link")).ok),
       }
       : {}),
+  };
+}
+
+/** Providers are viewed under the same per-app decision as every Interface link request. */
+function interfaceLinkProviderViewer(
+  c: Context,
+  options: RegisterInterfaceRoutesOptions,
+  actor: ActorContext | undefined,
+): InterfaceLinkProviderViewer {
+  return {
+    limitedToApps: actor?.appIds !== undefined,
+    mayViewProvider: async (provider) => (await scopeInterfaceLinkApp(c, options, actor, provider, "view")).ok,
   };
 }
 

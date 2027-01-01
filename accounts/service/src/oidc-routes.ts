@@ -26,8 +26,8 @@ import {
 } from "./http-helpers.ts";
 import {
   personalAccessTokenIntrospectionBody,
-  personalAccessTokenIsActive,
 } from "./pat-routes.ts";
+import { admitPersonalAccessToken } from "./pat-admission.ts";
 import type {
   OidcAuthorizationCodeFlow,
   OidcClientRegistration,
@@ -1803,14 +1803,11 @@ async function handleUserInfoUncached(input: {
     });
   }
 
-  const patRecord = await input.store.findPersonalAccessToken(accessToken);
-  if (!patRecord || !personalAccessTokenIsActive(patRecord, Date.now())) {
-    return bearerChallenge("invalid_token");
-  }
-  const patAccount = await input.store.findAccount(patRecord.subject);
-  if (patAccount?.disabledAt !== undefined) {
-    return bearerChallenge("invalid_token");
-  }
+  const patRecord = await admitPersonalAccessToken({
+    store: input.store,
+    record: await input.store.findPersonalAccessToken(accessToken),
+  });
+  if (!patRecord) return bearerChallenge("invalid_token");
   await input.store.recordPersonalAccessTokenUsed(
     patRecord.tokenId,
     Date.now(),
@@ -2093,18 +2090,16 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
     );
   }
   if (auth.client.profile === "shared-account") return json({active:false});
-  const patRecord = await input.store.findPersonalAccessToken(token);
+  const patRecord = await admitPersonalAccessToken({
+    store: input.store,
+    record: await input.store.findPersonalAccessToken(token),
+  });
   if (patRecord) {
-    if (!personalAccessTokenIsActive(patRecord, Date.now())) {
-      return json({ active: false });
-    }
-    const patAccount = await input.store.findAccount(patRecord.subject);
-    if (input.loginEmailAllowlist?.emails.length &&
-        (!patAccount || !accountMatchesLoginAllowlist(patAccount, input.loginEmailAllowlist))) {
-      return json({ active: false });
-    }
-    if (patAccount?.disabledAt !== undefined) {
-      return json({ active: false });
+    if (input.loginEmailAllowlist?.emails.length) {
+      const patAccount = await input.store.findAccount(patRecord.subject);
+      if (!patAccount || !accountMatchesLoginAllowlist(patAccount, input.loginEmailAllowlist)) {
+        return json({ active: false });
+      }
     }
     await input.store.recordPersonalAccessTokenUsed(
       patRecord.tokenId,

@@ -4,6 +4,7 @@ import type { Run } from "takosumi-contract/runs";
 import type { StateVersion } from "takosumi-contract/state-versions";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
 import { handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
+import { PUBLIC_SESSION_CONTROL_ENDPOINTS } from "../../../../accounts/service/src/control-route-inventory.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import type { AppOwnershipOperations } from "../../../../accounts/service/src/control/app-ownership.ts";
 import type {
@@ -744,6 +745,69 @@ describe("Interface links are approved only by someone who may change the provid
     };
     expect(await candidates(h.headers.session(DUAL))).toEqual([PROVIDER]);
     expect(await candidates(h.headers.oauth(DUAL))).toEqual([]);
+  }, 180_000);
+
+  async function candidateIds(h: Harness, credential: Record<string, string>) {
+    const url = new URL(`https://app.takosumi.test/api/v1/capsules/${CAPSULE}/interface-links/tools/candidates`);
+    const response = await handleControlRoute({ request: new Request(url, { headers: credential }), url, store: h.accounts, operations: h.operations });
+    expect(response!.status).toBe(200);
+    return ((await response!.json()) as { candidates: { interfaceId: string }[] }).candidates.map((row) => row.interfaceId).sort();
+  }
+
+  async function withPrivateInterface() {
+    const both = await managesBoth();
+    const hidden = await both.h.core.interfaces.create({
+      workspaceId: WORKSPACE, name: "provider-private-tools", ownerRef: { kind: "Capsule", id: PROVIDER },
+      spec: { type: "mcp.server", version: "1", document: {}, inputs: { endpoint: { source: "literal", value: "https://provider.example.test/private" } }, access: { visibility: "private", resourceUriInput: "endpoint" } },
+    });
+    return { ...both, privateId: hidden.metadata.id };
+  }
+
+  test("a token limited to apps is offered and may select only providers among those apps", async () => {
+    const { h, interfaceId, privateId } = await withPrivateInterface();
+    const limited = h.headers.pat(PROVIDER_OWNER, [CAPSULE]);
+    expect(await candidateIds(h, limited)).toEqual([]);
+    expect((await put(h, limited, interfaceId, 0)).status).toBe(412);
+    expect(await h.core.interfaces.getLatestCapsuleInterfaceLink(CAPSULE, "tools")).toBeUndefined();
+    // The same person's other credentials keep every provider they manage.
+    const every = [interfaceId, privateId].sort();
+    expect(await candidateIds(h, h.headers.pat(PROVIDER_OWNER, [CAPSULE, PROVIDER]))).toEqual(every);
+    expect(await candidateIds(h, h.headers.pat(PROVIDER_OWNER))).toEqual(every);
+    expect((await put(h, h.headers.pat(PROVIDER_OWNER, [CAPSULE, PROVIDER]), interfaceId, 0)).body.link).toMatchObject({ state: "active" });
+  }, 180_000);
+
+  test("a private Interface is offered to and selected by only people who can view its app", async () => {
+    const { h, interfaceId, privateId } = await withPrivateInterface();
+    expect(await candidateIds(h, h.headers.session(APP_OWNER))).toEqual([interfaceId]);
+    expect((await put(h, h.headers.session(APP_OWNER), privateId, 0)).status).toBe(412);
+    expect(await h.core.interfaces.getLatestCapsuleInterfaceLink(CAPSULE, "tools")).toBeUndefined();
+    expect(await candidateIds(h, h.headers.session(PROVIDER_OWNER))).toEqual([interfaceId, privateId].sort());
+    expect((await put(h, h.headers.session(PROVIDER_OWNER), privateId, 0)).body.link).toMatchObject({ state: "active" });
+  }, 180_000);
+});
+
+describe("a token limited to apps", () => {
+  // Every control route that names a resource, with a resource of CAPSULE.
+  const RESOURCE_IDS: Readonly<Record<string, string>> = {
+    capsuleId: CAPSULE, sourceId: "src_owned", stateVersionId: "sv_authz", runId: "run_plan", accountId: RECIPIENT,
+    workspaceId: WORKSPACE, runGroupId: "rg_app", requirementKey: "tools", capsuleConfigId: "cfg_authz",
+  };
+  // The credential provider's redirect carries no token and names no app.
+  const routes = PUBLIC_SESSION_CONTROL_ENDPOINTS.flatMap(({ method, path }) =>
+    path.includes("{") && !path.endsWith("/callback") ? [{ method, path, actual: path.replace("/api/v1", "").replace(/\{([^}]+)\}/gu, (_, name: string) => RESOURCE_IDS[name] ?? `missing_${name}`) }] : []);
+
+  test("reaches no route of another app", async () => {
+    const h = await fixture();
+    const limited = h.headers.pat(APP_OWNER, [OTHER_CAPSULE]);
+    const reached: string[] = [];
+    for (const { method, path, actual } of routes) {
+      const outcome = await h.call(method, actual, limited, method === "GET" ? undefined : {});
+      // Only an id this fixture does not have may answer 404 instead.
+      if (outcome.status !== 403 && !(outcome.status === 404 && actual.includes("/missing_"))) reached.push(`${method} ${path}: ${outcome.status} ${outcome.code} ${outcome.message}`);
+    }
+    expect(routes.length).toBeGreaterThan(80);
+    expect(reached).toEqual([]);
+    expect(h.mutations).toEqual([]);
   }, 180_000);
 });
 

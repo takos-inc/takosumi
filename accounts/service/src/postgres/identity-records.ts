@@ -535,6 +535,13 @@ export class PostgresIdentityRecordRepository
         input.now,
         bind,
       );
+    // Personal access tokens are long-lived and their owners cannot get them
+    // back, so a merge ends them only when it takes effect, or when one that
+    // did is undone. Until then, and after an abort, the lock alone holds them.
+    if (input.activate || input.restore)
+      ctes.push(
+        `tokens AS(UPDATE accounts_v1.personal_access_tokens SET revoked_at=GREATEST(created_at,${bind(new Date(input.now))}::timestamptz) WHERE subject IN($4,$5) AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM changed WHERE ${generationGuard}) RETURNING token_id)`,
+      );
     if (input.activate)
       insert(
         "canonical",

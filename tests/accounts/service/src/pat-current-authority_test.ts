@@ -46,6 +46,7 @@ function activeMember(
 test("a generic PAT reads its closed current authority without mutating usage", async () => {
   const store = new InMemoryAccountsStore();
   const token = "opaque.current.generic";
+  store.saveAccount({ subject: "tsub_current_generic", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_current_generic",
     tokenPrefix: "display-only",
@@ -179,6 +180,7 @@ test("a cross-store opaque credential collision is rejected before PAT selection
     takosumiSubject: "tsub_collision_oauth",
     expiresAt: Date.now() - 1,
   });
+  store.saveAccount({ subject: "tsub_collision_pat", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_current_collision",
     tokenPrefix: "display-only",
@@ -205,6 +207,7 @@ test("a cross-store opaque credential collision is rejected before PAT selection
 test("revoked, expired, and malformed-scope PATs are invalid", async () => {
   const store = new InMemoryAccountsStore();
   const now = Date.now();
+  store.saveAccount({ subject: "tsub_current_invalid", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken("opaque.current.revoked", {
     tokenId: "pat_current_revoked",
     tokenPrefix: "display-only",
@@ -296,6 +299,7 @@ test("a workspace PAT returns the one live canonical membership role", async () 
   const store = new InMemoryAccountsStore();
   const token = "opaque.current.workspace";
   const expiresAt = Date.now() + 60_000;
+  store.saveAccount({ subject: "tsub_current_workspace", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_current_workspace",
     tokenPrefix: "display-only",
@@ -354,6 +358,7 @@ test("a workspace PAT returns the one live canonical membership role", async () 
 test("generic PAT authority never calls Workspace or generic Control readers", async () => {
   const store = new InMemoryAccountsStore();
   const token = "opaque.current.generic-no-control";
+  store.saveAccount({ subject: "tsub_current_generic_no_control", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_current_generic_no_control",
     tokenPrefix: "display-only",
@@ -395,6 +400,7 @@ test("generic PAT authority never calls Workspace or generic Control readers", a
 test("workspace verification distinguishes unavailable from inactive authority", async () => {
   const store = new InMemoryAccountsStore();
   const token = "opaque.current.workspace-denied";
+  store.saveAccount({ subject: "tsub_current_workspace", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_current_workspace_denied",
     tokenPrefix: "display-only",

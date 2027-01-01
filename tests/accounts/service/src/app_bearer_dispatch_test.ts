@@ -5,6 +5,7 @@ import { handleControlRoute } from "../../../../accounts/service/src/control-rou
 test("app PAT and installed-app OAuth cannot initialize account-wide Control resources", async () => {
   const store = new InMemoryAccountsStore();
   const now = Date.now();
+  store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken("fixture-app-pat", { tokenId: "pat_app", tokenPrefix: "fixture", subject: "tsub_owner", name: "App", scopes: ["read", "write"], appIds: ["cap1"], createdAt: now });
   store.saveAccessToken("fixture-app-oauth", { clientId: "client1", scope: "openid capsules:read capsules:write", subject: "pairwise", takosumiSubject: "tsub_owner", capsuleId: "cap1", expiresAt: now + 60_000 });
   for (const token of ["fixture-app-pat", "fixture-app-oauth"]) {

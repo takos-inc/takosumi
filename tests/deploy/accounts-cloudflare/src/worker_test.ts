@@ -676,6 +676,7 @@ test("Cloudflare PAT self authority uses only the dedicated membership reader", 
   const store = new D1AccountsStore(db, { schemaMode: "predeployed" });
   const now = Date.now();
   const rawToken = "takpat_cloudflare_workspace_authority";
+  await store.saveAccount({ subject: "tsub_cloudflare_workspace_authority", createdAt: 1, updatedAt: 1 });
   await store.savePersonalAccessToken(rawToken, {
     tokenId: "pat_cloudflare_workspace_authority",
     tokenPrefix: "takpat_cloudflar",

@@ -23,6 +23,7 @@ import {
   personalAccessTokenAuthorityRecordIsWellFormed,
   personalAccessTokenIsActive,
 } from "./pat-record-policy.ts";
+import { admitPersonalAccessToken } from "./pat-admission.ts";
 import { sha256Text } from "./encoding.ts";
 import { reportLegacyWorkspaceClaim } from "./legacy-workspace-telemetry.ts";
 import {
@@ -656,15 +657,6 @@ async function requireSharedAccountsPat(input: AccountsBearerInput): Promise<Acc
       !personalAccessTokenIsActive(record, now)) {
       return { ok: false, response: bearerChallenge("invalid_token") };
     }
-    const [account, fenced] = await Promise.all([
-      store.findCanonicalAccount(record.subject),
-      store.isAccountAuthenticationFenced(record.subject),
-    ]);
-    assertActive?.();
-    if (account?.subject !== record.subject || account.disabledAt !== undefined || fenced !== false ||
-      !personalAccessTokenIsActive(record, Date.now())) {
-      return { ok: false, response: bearerChallenge("invalid_token") };
-    }
     return await authorizePersonalAccessToken(input, record, now);
   } catch {
     assertActive?.();
@@ -682,9 +674,9 @@ async function authorizePersonalAccessToken(
   now: number,
 ): Promise<AccountsBearerDecision> {
   const assertActive = input.assertActive;
-  const account = await input.store.findAccount(record.subject);
-  assertActive?.();
-  if (account?.disabledAt !== undefined) {
+  if (!await admitPersonalAccessToken({
+    store: input.store, record, ...(assertActive ? { assertActive } : {}),
+  })) {
     return { ok: false, response: bearerChallenge("invalid_token") };
   }
   if (!personalAccessTokenHasScope(record.scopes, input.scope)) {

@@ -257,6 +257,7 @@ test("a refused Workspace-scoped credential is still counted, with its binding a
 
 test("a personal access token never reports a client id", async () => {
   const store = new InMemoryAccountsStore();
+  store.saveAccount({ subject: SUBJECT, createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken("pat_legacy_workspace", {
     tokenId: "pat_legacy_workspace",
     tokenPrefix: "legacy",
@@ -591,6 +592,7 @@ function introspect(token: string): Request {
 test("introspecting a Workspace-bound PAT reports the claim to the introspecting client", async () => {
   const store = new InMemoryAccountsStore();
   const patToken = "takpat_workspace_bound_secret";
+  await store.saveAccount({ subject: SUBJECT, createdAt: 1, updatedAt: 1 });
   await store.savePersonalAccessToken(patToken, {
     tokenId: "pat_workspace_bound",
     tokenPrefix: "takpat_works",
@@ -630,6 +632,7 @@ test("introspecting a Workspace-bound PAT reports the claim to the introspecting
 
 test("introspecting an account PAT without a Workspace reports nothing", async () => {
   const store = new InMemoryAccountsStore();
+  await store.saveAccount({ subject: SUBJECT, createdAt: 1, updatedAt: 1 });
   await store.savePersonalAccessToken("takpat_account_only", {
     tokenId: "pat_account_only",
     tokenPrefix: "takpat_accou",
@@ -654,6 +657,7 @@ test("introspecting an account PAT without a Workspace reports nothing", async (
 test("a Workspace-bound PAT reading its own authority is reported as a claim use", async () => {
   const store = new InMemoryAccountsStore();
   const patToken = "takpat_authority_secret";
+  await store.saveAccount({ subject: SUBJECT, createdAt: 1, updatedAt: 1 });
   await store.savePersonalAccessToken(patToken, {
     tokenId: "pat_authority",
     tokenPrefix: "takpat_autho",

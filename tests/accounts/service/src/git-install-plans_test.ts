@@ -4737,6 +4737,45 @@ test("install Interface candidates require exact type/version and another live C
   fixture.interfaceCandidates.splice(own);
 });
 
+test("an install offers a private Interface only to someone who can view its app", async () => {
+  const { InterfaceService } = await import("../../../../core/domains/interfaces/service.ts");
+  const { createInMemoryInterfaceStores } = await import("../../../../core/domains/interfaces/mod.ts");
+  for (const viewable of [false, true]) {
+    const fixture = interfaceAttemptFixture();
+    const spec = { type: "example.storage", version: "1", document: {}, access: { visibility: "private" } } as const;
+    const provider = addInterfaceProvider(fixture, "private", { spec });
+    const providerCapsuleId = provider.metadata.ownerRef.id;
+    const stores = createInMemoryInterfaceStores();
+    await stores.interfaces.create(provider);
+    const service = new InterfaceService({ stores });
+    const ownerAccountId = viewable ? WORKSPACE.ownerUserId : "tsub_someone_else";
+    const ownership = {
+      capsuleId: providerCapsuleId, ownerAccountId, ownershipEpoch: 0,
+      managementState: "active", managementEpoch: 0, storageRoot: `apps/${providerCapsuleId}`,
+    } as const;
+    Object.assign(fixture.operations.interfaces!, {
+      listInterfaceLinkCandidates: service.listInterfaceLinkCandidates.bind(service),
+    });
+    Object.assign(fixture.operations, {
+      appOwnership: {
+        getOwnership: async (id: string) => id === providerCapsuleId ? ownership : undefined,
+        readOwnershipFence: async (id: string) => ({ schemaAvailable: true, ...(id === providerCapsuleId ? { ownership } : {}) }),
+        listMembers: async () => [],
+      },
+      appAccess: {
+        resolveAppAccess: async (accountId: string, capsuleId: string) =>
+          capsuleId === providerCapsuleId && accountId === ownerAccountId
+            ? { capsuleId, role: "owner", ownerAccountId, ownershipEpoch: 0 }
+            : undefined,
+        listAccessibleApps: async () => ({ apps: [] }),
+      },
+    });
+    const paused = await reconcileUntilIdle(fixture, await startAttempt(fixture));
+    expect(paused.userAction.interfaces[0].candidates.map((candidate: { id: string }) => candidate.id))
+      .toEqual(viewable ? [provider.metadata.id] : []);
+  }
+});
+
 test("private and uninstall-scheduled providers require an explicit live choice", async () => {
   const fixture = interfaceAttemptFixture();
   const privateProvider = addInterfaceProvider(fixture, "private", {
