@@ -47,19 +47,17 @@ export async function handleCapsuleInterfaceLinks(ctx: ControlDispatchContext, c
   }
   if (!decision.ok) return decision.response;
   const controllingWorkspaceId = controlling.workspaceId;
+  // A personal access token's app list limits both sides of a link.
+  const limitedToApps = ctx.session.appIds !== undefined && ctx.session.credential !== "oauth-access-token";
+  const mayViewProvider = async ({ capsuleId }: { readonly capsuleId: string }) =>
+    (await decide(await ctx.operations.capsules.getCapsule(capsuleId), "view")).ok;
   try {
     if (candidates) {
       const { requirement } = await service.getInterfaceLinkRequirement(capsule.id, key);
-      const view = await service.listInterfaceLinkCandidateView({ workspaceId: capsule.workspaceId, capsuleId: capsule.id, requirement });
-      if (ctx.session.credential !== "oauth-access-token") return json(view, 200, { "cache-control": "no-store" });
       // An app's own token sees only providers its own grant could already
       // view; it never enumerates other apps' Interfaces.
-      const visible = [];
-      for (const candidate of view.candidates) {
-        const provider = await ctx.operations.capsules.getCapsule(candidate.providerCapsuleId);
-        if ((await decide(provider, "view")).ok) visible.push(candidate);
-      }
-      return json({ ...view, candidates: visible }, 200, { "cache-control": "no-store" });
+      const viewer = { limitedToApps: limitedToApps || ctx.session.credential === "oauth-access-token", mayViewProvider };
+      return json(await service.listInterfaceLinkCandidateView({ workspaceId: capsule.workspaceId, capsuleId: capsule.id, requirement, viewer }), 200, { "cache-control": "no-store" });
     }
     const initialAuthority = await ctx.operations.workspaces.captureManagementAuthority(controllingWorkspaceId);
     const writeFence: InterfaceLinkWriteFence = { assertCurrent: async () => {
@@ -76,7 +74,7 @@ export async function handleCapsuleInterfaceLinks(ctx: ControlDispatchContext, c
       operations: ctx.operations, store: ctx.store, session: ctx.session, consumerCapsuleId: capsule.id, provider,
       ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {}),
       ...(ctx.diagnostics ? { diagnostics: ctx.diagnostics } : {}),
-    }) };
+    }), providerViewer: { limitedToApps, mayViewProvider } };
     const body = await readJsonObject(ctx.request);
     if (!body) return errorJson("invalid_request", "JSON object is required", 400);
     if (typeof body.expectedGeneration !== "number" || !Number.isSafeInteger(body.expectedGeneration) || body.expectedGeneration < 0) return errorJson("invalid_request", "expectedGeneration must be a non-negative integer", 400);

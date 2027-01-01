@@ -54,6 +54,7 @@ import type {
   GitInstallAttemptRequirement,
   StoredGitInstallPlan,
 } from "../../../../core/domains/install-plans/store.ts";
+import { decideInterfaceAppAccess } from "../../../../core/domains/app-ownership/interface-app-decision.ts";
 import { defaultProjectId } from "../../../../core/domains/projects/mod.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
 import type { ControlPlaneOperations } from "../control-operations.ts";
@@ -605,7 +606,7 @@ export async function interfaceRequirements(
   operations: ControlPlaneOperations,
   plan: Pick<
     StoredGitInstallPlan,
-    "id" | "workspaceId" | "options" | "attemptFacts" | "autoSelectedInterfaceKeys"
+    "id" | "workspaceId" | "createdBy" | "options" | "attemptFacts" | "autoSelectedInterfaceKeys"
   >,
   requirements: readonly CapsuleRequiredInterface[] =
     plan.attemptFacts?.inputs?.requiredInterfaces ?? [],
@@ -615,6 +616,16 @@ export async function interfaceRequirements(
     ? !await operations.interfaces.interfaceLinksAvailable()
     : false;
   const capsuleId = deterministicInitialCapsuleId(plan.id);
+  const { appOwnership, appAccess } = operations;
+  // The person who started the install chooses. An app without an ownership
+  // row keeps the Workspace decision that admitted the install.
+  const viewer = {
+    limitedToApps: false,
+    mayViewProvider: async (provider: { readonly capsuleId: string }) => !appOwnership || !appAccess ||
+      await decideInterfaceAppAccess({ appOwnership, appAccess }, {
+        accountId: plan.createdBy, capsuleId: provider.capsuleId, action: "view",
+      }) !== false,
+  };
   const capsules = new Map(
     (await operations.capsules.listCapsules(plan.workspaceId))
       .filter((capsule) => capsule.workspaceId === plan.workspaceId &&
@@ -627,6 +638,7 @@ export async function interfaceRequirements(
       workspaceId: plan.workspaceId,
       capsuleId,
       requirement,
+      viewer,
     }) ?? [];
     const candidates = offered.filter((candidate) =>
       candidate.metadata.workspaceId === plan.workspaceId &&

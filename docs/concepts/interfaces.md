@@ -110,7 +110,8 @@ stored InstallConfig. The manifest contains no provider ID or credentials. See t
 
 When installing, choose a matching `Resolved` provider from another app in the same
 Workspace. Only Capsule-owned Interfaces can provide app-to-app links; Workspace-owned
-and operator-owned Interfaces are not link providers. With no candidates, the choice is
+and operator-owned Interfaces are not link providers. A `private` Interface is a candidate
+only for someone who can view its app. With no candidates, the choice is
 set to later. Each requirement with exactly one non-private candidate is initially
 auto-selected. Among requirements auto-selecting the same sole candidate, the first
 keeps it and later requirements return to provider-or-later choice. Explicitly selected

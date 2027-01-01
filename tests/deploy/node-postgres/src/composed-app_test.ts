@@ -2074,8 +2074,29 @@ test("composed Interface links and late app ownership are decided per app (revie
   assert.deepEqual((await noGrant.json()).bindings, []);
   // The app's owner (no Workspace membership) manages its own links. A link
   // to another person's provider waits for that provider's approval.
-  const ownerCandidates = await send("GET", `${linkPath}/candidates`, `sess_${appOwner}`);
-  assert.equal(ownerCandidates.status, 200);
+  // Its candidates leave out an Interface the provider app keeps private, and
+  // a token limited to the consumer app is offered no other app at all.
+  const privateProvider = await send("POST", "/api/v1/interfaces", "takpat_links_workspace_owner", {
+    workspaceId: seeded.workspace.id, name: "private-provider", ownerRef: { kind: "Capsule", id: "cap_links_provider" },
+    spec: { type: "mcp.server", version: "2025-11-25", document: {}, inputs: { endpoint: { source: "literal", value: "https://cotenant.example.test/private" } }, access: { visibility: "private" } },
+  });
+  assert.equal(privateProvider.status, 201);
+  const privateProviderId = (await privateProvider.json()).metadata.id as string;
+  store.savePersonalAccessToken("takpat_links_consumer_only", {
+    tokenId: "pat_links_consumer_only", tokenPrefix: "takpat_l", subject: appOwner as `tsub_${string}`, name: "consumer-only",
+    scopes: ["read", "write"], appIds: ["cap_links_consumer"], createdAt: now, expiresAt: now + 60_000,
+  });
+  for (const [token, offered, refused] of [
+    [`sess_${appOwner}`, [providerId], [privateProviderId]],
+    ["takpat_links_consumer_only", [], [providerId, privateProviderId]],
+  ] as const) {
+    const listed = await send("GET", `${linkPath}/candidates`, token);
+    assert.equal(listed.status, 200, token);
+    assert.deepEqual((await listed.json()).candidates.map((row: { interfaceId: string }) => row.interfaceId), offered, token);
+    for (const interfaceId of refused) {
+      assert.equal((await send("PUT", linkPath, token, { interfaceId, expectedGeneration: 0 })).status, 412, token);
+    }
+  }
   const ownerPut = await send("PUT", linkPath, `sess_${appOwner}`, { interfaceId: providerId, expectedGeneration: 0 });
   assert.equal(ownerPut.status, 200);
   const pending = (await ownerPut.json()).link as { state: string; generation: number; approvedPermissions: string[] };

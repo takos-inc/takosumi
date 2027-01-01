@@ -232,6 +232,15 @@ export interface InterfaceLinkWriteFence {
    * otherwise it is created `pending_approval`.
    */
   mayApproveProvider?(provider: { readonly capsuleId: string; readonly workspaceId: string }): Promise<boolean>;
+  /** The caller selecting a provider; it selects only what it is offered. */
+  readonly providerViewer?: InterfaceLinkProviderViewer;
+}
+
+/** What one caller may learn about the apps that offer an Interface. */
+export interface InterfaceLinkProviderViewer {
+  /** The credential is limited to some apps, so it is offered no other app. */
+  readonly limitedToApps: boolean;
+  mayViewProvider(provider: { readonly capsuleId: string; readonly workspaceId: string }): Promise<boolean>;
 }
 
 export interface InterfaceLinkApprovalPolicy {
@@ -769,10 +778,17 @@ export class InterfaceService {
     return { capsule, requirement };
   }
 
+  /**
+   * The Interfaces that can satisfy a requirement, as `viewer` may see them:
+   * a `private` Interface only for someone who can view its app, and for a
+   * credential limited to apps only the apps it can view. `undefined` is this
+   * service acting on a choice that was already authorized.
+   */
   async listInterfaceLinkCandidates(input: {
     readonly workspaceId: string;
     readonly capsuleId: string;
     readonly requirement: CapsuleRequiredInterface;
+    readonly viewer: InterfaceLinkProviderViewer | undefined;
   }): Promise<readonly Interface[]> {
     validateCapsuleRequiredInterfaces([input.requirement]);
     if (this.#stores.links.available && !await this.#stores.links.available()) return [];
@@ -787,12 +803,14 @@ export class InterfaceService {
         catch (error) { if (isMissingInterfaceOwner(error)) continue; throw error; }
         if (provider.workspaceId !== input.workspaceId || !["active", "stale"].includes(provider.status) || (provider.uninstall && provider.uninstall.phase !== "cancelled")) continue;
       }
+      if (input.viewer && (input.viewer.limitedToApps || iface.spec.access.visibility === "private") &&
+        !(await input.viewer.mayViewProvider({ capsuleId: iface.metadata.ownerRef.id, workspaceId: iface.metadata.workspaceId }))) continue;
       accepted.push(iface);
     }
     return accepted;
   }
 
-  async listInterfaceLinkCandidateView(input: { readonly workspaceId: string; readonly capsuleId: string; readonly requirement: CapsuleRequiredInterface }): Promise<{ readonly candidates: readonly { readonly interfaceId: string; readonly providerCapsuleId: string; readonly providerCapsuleName: string; readonly interfaceName: string }[]; readonly generation: number; readonly requirementFingerprint: string }> {
+  async listInterfaceLinkCandidateView(input: { readonly workspaceId: string; readonly capsuleId: string; readonly requirement: CapsuleRequiredInterface; readonly viewer: InterfaceLinkProviderViewer }): Promise<{ readonly candidates: readonly { readonly interfaceId: string; readonly providerCapsuleId: string; readonly providerCapsuleName: string; readonly interfaceName: string }[]; readonly generation: number; readonly requirementFingerprint: string }> {
     const interfaces = await this.listInterfaceLinkCandidates(input);
     const candidates = await Promise.all(interfaces.map(async (iface) => ({ interfaceId: iface.metadata.id, providerCapsuleId: iface.metadata.ownerRef.id, providerCapsuleName: this.#capsules ? (await this.#capsules.getCapsule(iface.metadata.ownerRef.id)).name : iface.metadata.ownerRef.id, interfaceName: iface.metadata.name })));
     const latest = await this.getLatestCapsuleInterfaceLink(input.capsuleId, input.requirement.key);
@@ -854,7 +872,7 @@ export class InterfaceService {
       if (capsule.workspaceId !== input.workspaceId || JSON.stringify(requirement) !== JSON.stringify(input.requirement)) throw new InterfaceServiceError("failed_precondition", "consumer Interface requirement changed");
     }
     if (input.expectedRequirementFingerprint !== undefined && input.expectedRequirementFingerprint !== await stableJsonDigest({ permissions: input.requirement.permissions, delivery: input.requirement.delivery })) throw new InterfaceServiceError("conflict", "Interface requirement changed since review");
-    const candidates = await this.listInterfaceLinkCandidates({ workspaceId: input.workspaceId, capsuleId: input.capsuleId, requirement: input.requirement });
+    const candidates = await this.listInterfaceLinkCandidates({ workspaceId: input.workspaceId, capsuleId: input.capsuleId, requirement: input.requirement, viewer: suppliedFence?.providerViewer });
     const iface = candidates.find((item) => item.metadata.id === input.interfaceId);
     if (!iface || iface.metadata.ownerRef.kind !== "Capsule") throw new InterfaceServiceError("failed_precondition", "selected Interface provider is unavailable");
     if (input.selection === "auto_single" && iface.spec.access.visibility === "private") throw new InterfaceServiceError("failed_precondition", "private Interface requires explicit selection");
