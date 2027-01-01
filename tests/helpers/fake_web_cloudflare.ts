@@ -22,6 +22,7 @@ export type Json = Record<string, any>;
 export const CONFIG = `name = "takosumi"
 compatibility_date = "2026-04-01"
 compatibility_flags = ["nodejs_compat", "enable_request_signal"]
+minify = true
 workers_dev = false
 preview_urls = false
 

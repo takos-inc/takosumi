@@ -292,7 +292,7 @@ __rehearsalDefault.fetch = (request, ...rest) => ${main}.fetch(__rehearsalMove(r
   return `${head}${source.slice(0, at)}${tail}${exports}${source.slice(at + blocks[0]![0].length)}`;
 }
 
-const CONFIG_KEYS = ["name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "routes", "assets",
+const CONFIG_KEYS = ["name", "main", "minify", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "routes", "assets",
   "version_metadata", "observability", "ratelimits", "d1_databases", "r2_buckets", "services", "durable_objects", "triggers", "vars", "logpush", "placement", "limits"];
 
 /** The Web upload config, renamed and then checked as Wrangler will read it. */
