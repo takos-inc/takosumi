@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, spyOn } from "bun:test";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { ensureD1OpenTofuLedgerSchema, createCloudflareD1OpenTofuControlStore } from "../../../worker/src/d1_opentofu_store.ts";
 import { createCustomerRunnerOwnerHandler, type CustomerRunnerApprovedTask } from "../../../worker/src/customer_runner_owner.ts";
@@ -28,6 +28,14 @@ import { proposeD1CustomerRunner } from "../../../worker/src/d1_connection_runne
 import { withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { revisionSourceEvidence } from "../../../core/domains/install-plans/revision-evidence.ts";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
+import { createHash } from "node:crypto";
+import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
+import { OpenTofuController } from "../../../core/domains/deploy-control/mod.ts";
+import { SourcesService } from "../../../core/domains/sources/mod.ts";
+import { createCustomerRunnerHost, type CustomerRunnerHostContext,
+  type CustomerRunnerHostEnv } from "../../../deploy/cloudflare/customer-runner-host.ts";
+import type { ContainerHostContext } from "../../../worker/src/connection_run_relay.ts";
+import { remoteConnectionLauncher } from "../../../worker/src/remote_connection_runner.ts";
 
 test("registered customer app review admits one exact retry Plan without a Git coordinator", async () => {
   const f = await fixture();
@@ -1456,4 +1464,187 @@ test("private customer owner pins compatibility snapshot, mirror policy and inst
   expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(200);
   await f.db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
   expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+});
+
+/** Everything between Core and the guest is real: the SourceSync consumer, D1
+ * approval and launch claim, the relay, the private Host and its authority. */
+async function updateSourceSync(guest: (request: Request, body: unknown) => Response | Promise<Response>,
+  installedArchives?: string, guestRequests: Request[] = []) {
+  const f = await fixture();
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_account_runner", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const imageName = "runner";
+  const options = { ...f.options, launchAuthority: "private-container-host-v1" as const, imageName };
+  const enrollment = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+    profileId: f.profileId, imagePolicy: f.options.imagePolicy,
+    canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [enrollment]);
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
+    hostOptionId: enrollment.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const capsule = f.seeded.capsule;
+  await new D1AppOwnershipStore(f.db, f.store).initializeOwnershipIfMissing({
+    capsuleId: capsule.id, ownerAccountId: owner, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: "apps/" + capsule.id });
+  const source = { ...f.seeded.source, ownerCapsuleId: capsule.id };
+  await f.db.prepare("update sources set record_json=? where id=?").bind(JSON.stringify(source), source.id).run();
+
+  // The installed version, exactly as its first SourceSync stored it.
+  const archive = new TextEncoder().encode("installed source archive");
+  const archives = `apps/${capsule.id}/sources/${source.id}/snapshots`;
+  const installed = { ...f.seeded.snapshot, id: "snap_installed", resolvedCommit: "a".repeat(40),
+    archiveRef: `${installedArchives ?? archives}/snap_installed/source.tar.zst`,
+    archiveDigest: "sha256:" + createHash("sha256").update(archive).digest("hex"),
+    archiveSizeBytes: archive.byteLength, fetchedAt: "2099-01-01T00:00:00.000Z",
+    repositoryInstallMetadata: { status: "absent" as const }, repositoryManifest: { status: "absent" as const },
+    repositoryModules: { status: "ready" as const, scopePath: ".",
+      modules: [{ path: ".", providerPackages: [], rootProviderRequirements: [] }] } };
+  await f.store.putSourceSnapshot(installed);
+
+  const management = (await f.store.getWorkspaceManagement(workspaceId))!;
+  const planId = "grp_0123456789abcdef";
+  const plan = { id: planId, workspaceId, workspaceManagementAuthority: management,
+    capsuleId: capsule.id, sourceId: source.id, actorSubject: owner, createdBy: owner,
+    operation: "revision", phase: "syncing_source", requestDigest: "sha256:" + "8".repeat(64),
+    source: { url: source.url, ref: source.defaultRef, path: source.defaultPath },
+    revision: { targetRef: source.defaultRef, base: { capsuleStateGeneration: 1,
+      installConfigId: capsule.installConfigId, installConfigDigest: "sha256:" + "9".repeat(64) } },
+    installConfigId: capsule.installConfigId, installModulePath: ".",
+    options: { runnerProfileId: f.profileId },
+    customerPreparationConsent: { phase: "revision", scope: "workspace", actorAccountId: owner,
+      workspaceId, runnerProfileId: f.profileId, registrationId: registration.id,
+      registrationRevision: registration.revision, connectionId: connection.id,
+      connectionRevision: option.expectedConnectionRevision },
+    expiresAt: new Date(Date.now() + 600_000).toISOString() };
+  await f.db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, owner, "hash", plan.requestDigest, plan.phase, 1,
+      JSON.stringify(plan), time, time).run();
+  const evidence = await revisionSourceEvidence(plan as never);
+
+  const authorityHandler = createCustomerRunnerOwnerHandler({ ...options,
+    readApprovedTask: readD1CustomerRunnerApprovedTask(f.options, enrollment) });
+  class Base { constructor(_ctx: CustomerRunnerHostContext, _env: CustomerRunnerHostEnv) {} }
+  const Host = createCustomerRunnerHost(Base);
+  const hosts = new Map<string, { fetch(request: Request): Promise<Response> }>();
+  const client = { async fetch(request: Request) {
+    const name = new URL(request.url).pathname.split("/")[3]!;
+    if (!hosts.has(name)) hosts.set(name, new Host({ storage: new MemoryTaskStorage(), container: {
+      images: { [imageName]: `registry.cloudflare.com/${accountId}/runner@${target.imageDigest}` }, running: false,
+      start() { (this as { running: boolean }).running = true; },
+      async destroy() { (this as { running: boolean }).running = false; },
+      getTcpPort: () => ({ async fetch(inner: Request) {
+        guestRequests.push(inner);
+        if (new URL(inner.url).pathname === "/healthz") return Response.json({ ok: true });
+        return guest(inner, inner.method === "POST" ? await inner.json() : undefined);
+      } }),
+    } } as unknown as CustomerRunnerHostContext, {
+      CUSTOMER_RUNNER_OWNER: { fetch: authorityHandler }, CUSTOMER_RUNNER_IMAGE_NAME: imageName,
+      CUSTOMER_RUNNER_IMAGE_DIGEST: target.imageDigest, CUSTOMER_RUNNER_INSTANCE: "lite",
+      CUSTOMER_RUNNER_ENABLE_INTERNET: "true", CUSTOMER_RUNNER_ACCOUNT_ID: accountId,
+      CUSTOMER_RUNNER_LAUNCH_AUTHORITY: "private-container-host-v1",
+    }));
+    return hosts.get(name)!.fetch(request);
+  } };
+  const object = { key: installed.archiveRef, size: archive.byteLength, etag: "test", customMetadata: {},
+    get body() { return new Blob([archive]).stream(); }, arrayBuffer: async () => archive.slice().buffer };
+  const bucket = { get: async (key: string) => key === installed.archiveRef ? object : null };
+  const runContext = new MemoryTaskStorage();
+  const composed = await d1ConnectionRunnerComposition(f.db, [{
+    target, profile: { ...createDefaultRunnerProfiles(1)[0]!, executionEvidenceAuthority: authority },
+    host: { ...enrollment, enrollmentOptionId: enrollment.hostOptionId,
+      authorize: (invocation, control) => writeD1CustomerRunnerApproval(f.options, enrollment, invocation, control),
+      withIsolatedRunner: remoteConnectionLauncher({ R2_SOURCE: bucket, R2_STATE: bucket, R2_ARTIFACTS: bucket } as unknown as CloudflareWorkerEnv, {
+        origin: "https://customer-runner.internal", client, profileId: f.profileId,
+        imageDigest: target.imageDigest, launchAuthority: "private-container-host-v1", accountId, imageName,
+        contextForRun: async () => ({ storage: runContext } as unknown as ContainerHostContext) }) },
+  }]);
+  const artifactReferenceAllocator = new ObjectKeyArtifactReferenceAllocator();
+  const controller = new OpenTofuController({ store: f.store,
+    appOwnership: new D1AppOwnershipStore(f.db, f.store), artifactReferenceAllocator,
+    sourcesService: new SourcesService({ store: f.store, artifactReferenceAllocator }),
+    runnerProfiles: [...createDefaultRunnerProfiles(1), ...composed.profiles],
+    runnerExecutors: composed.executors!,
+  });
+  await controller.listRunnerProfiles();
+  const begun = await f.store.beginSourceSyncRun({ id: evidence.runId, kind: "source_sync", workspaceId,
+    sourceId: source.id, coordinatorPlanId: planId, runnerProfileId: f.profileId, actorAccountId: owner,
+    ownershipEpoch: 0, appManagementEpoch: 0, url: source.url, ref: source.defaultRef, path: source.defaultPath,
+    archiveRef: `${archives}/${evidence.snapshotId}/source.tar.zst`, snapshotId: evidence.snapshotId,
+    intent: "manual_plan", status: "queued", createdAt: time, updatedAt: time }, management);
+  expect(begun.status).toBe("created");
+  await controller.runQueuedSourceSync(evidence.runId);
+  return { run: (await f.store.getSourceSyncRun(evidence.runId))!, installed };
+}
+
+class MemoryTaskStorage {
+  readonly #rows = new Map<string, unknown>();
+  async get<T>(key: string) { return this.#rows.get(key) as T | undefined; }
+  async put<T>(key: string, value: T) { this.#rows.set(key, value); }
+  async delete(key: string) { return this.#rows.delete(key); }
+  async list<T>() { return new Map(this.#rows) as Map<string, T>; }
+  async transaction<T>(operation: (storage: MemoryTaskStorage) => Promise<T>) { return operation(this); }
+  async sync() {}
+  async getAlarm() { return null; }
+  async setAlarm() {}
+}
+
+const reuseInstalled = (seen: { offered?: Record<string, unknown> }) => (_request: Request, body: unknown) => {
+  const offered = seen.offered = (body as { request: { reuseSnapshot: Record<string, unknown> } }).request.reuseSnapshot;
+  return Response.json({ action: "source_sync", status: "succeeded", exitCode: 0,
+    resolvedCommit: offered.resolvedCommit, archiveRef: offered.archiveRef, archiveDigest: offered.archiveDigest,
+    archiveSizeBytes: offered.archiveSizeBytes, repositoryInstallMetadata: { status: "absent" },
+    repositoryManifest: { status: "absent" }, repositoryModules: offered.repositoryModules,
+    sourceArchive: { kind: "object-storage", ref: offered.archiveRef, digest: offered.archiveDigest,
+      sizeBytes: offered.archiveSizeBytes, reusedFromSnapshotId: offered.id } });
+};
+
+for (const [name, installedArchives] of [
+  ["its app root", undefined],
+  ["the Workspace root, before the app owned its Source", `workspaces/${workspaceId}/sources/src_fixture/snapshots`],
+] as const) {
+  test(`an update's SourceSync reuses a snapshot stored under ${name} through the private customer Host`, async () => {
+    const seen: { offered?: Record<string, unknown> } = {};
+    const { run, installed } = await updateSourceSync(reuseInstalled(seen), installedArchives);
+    expect(run).toMatchObject({ status: "succeeded", ownershipEpoch: 0, appManagementEpoch: 0 });
+    expect(seen.offered).toMatchObject({ id: installed.id, archiveRef: installed.archiveRef,
+      repositoryModules: installed.repositoryModules });
+  });
+}
+
+test("the Host's own refusal reaches the failed SourceSync and its log as a stable code", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const guestRequests: Request[] = [];
+    const { run } = await updateSourceSync(() => { throw new Error("the guest must not run"); },
+      "apps/cap_other/sources/src_fixture/snapshots", guestRequests);
+    expect(run).toMatchObject({ status: "failed", errorCode: "runner_rejected",
+      error: "The Runner could not complete Source sync. (runner_task_job_mismatch)" });
+    expect(guestRequests.every(request => request.method === "GET")).toBe(true);
+    expect(warn.mock.calls).toContainEqual(["Customer Runner Host refused a request",
+      { action: "relay", status: 400, reason: "runner_task_job_mismatch" }]);
+    expect(warn.mock.calls).toContainEqual(["SourceSync failed",
+      { runId: run.id, errorCode: "runner_rejected", reason: "runner_task_job_mismatch" }]);
+  } finally { warn.mockRestore(); }
+});
+
+test("a guest cannot pose as the Host's refusal", async () => {
+  const guestRequests: Request[] = [];
+  const { run } = await updateSourceSync(() => new Response(JSON.stringify({ error: "runner_task_job_mismatch",
+    errorCode: "runner_task_job_mismatch", reason: "runner_task_job_mismatch" }), { status: 400, headers: {
+    "content-type": "application/json",
+    "x-takosumi-runner-refusal": `${crypto.randomUUID()} runner_task_job_mismatch` } }), undefined, guestRequests);
+  // Nor does the refused second try, which only says the one launch was used.
+  expect(run).toMatchObject({ status: "failed", errorCode: "runner_rejected",
+    error: "The Runner could not complete Source sync." });
+  expect(guestRequests.some(request => request.headers.has("x-takosumi-runner-refusal-nonce"))).toBe(false);
 });

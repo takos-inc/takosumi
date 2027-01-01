@@ -63,12 +63,21 @@ export function sourceSyncPublicErrorCode(error: unknown): string {
   return "source_sync_failed";
 }
 
+/** Which platform check refused the Run. A guest reply never carries a detail
+ * with `runner_rejected`; only the Runner Host adapter and the controller do. */
+export function sourceSyncRejectionReason(error: unknown): string | undefined {
+  if (error instanceof OpenTofuControllerError &&
+    structuredErrorReason(error) === "runner_launch_not_admitted") return "runner_launch_not_admitted";
+  return error instanceof OpenTofuRunnerExecutionError && error.reason === "runner_rejected" &&
+    /^runner_task_[a-z_]{1,48}$/u.test(error.detail ?? "") ? error.detail : undefined;
+}
+
 /** Never persist provider/Host exception text in a public SourceSyncRun. */
-export function sourceSyncPublicErrorMessage(code: string): string {
+export function sourceSyncPublicErrorMessage(code: string, rejection?: string): string {
   if (isSourceSyncGuidanceReason(code)) return "The selected execution destination needs attention before Source sync can continue.";
   if (code === "source_ref_not_found" || code === "source_revision_mismatch") {
     return "The requested Git revision could not be resolved.";
   }
-  if (TECHNICAL.has(code)) return "The Runner could not complete Source sync.";
+  if (TECHNICAL.has(code)) return `The Runner could not complete Source sync.${rejection ? ` (${rejection})` : ""}`;
   return "Source sync failed before producing a snapshot.";
 }

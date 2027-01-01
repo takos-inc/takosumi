@@ -1,5 +1,8 @@
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
-import { RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER } from "../../deploy/shared/runner-task-protocol.ts";
+import {
+  RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER, RUNNER_TASK_REFUSAL_NONCE_HEADER,
+  runnerTaskRefusalReason, type RunnerTaskRefusalReason,
+} from "../../deploy/shared/runner-task-protocol.ts";
 import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
 import {
   OpenTofuControllerError, OpenTofuRunnerExecutionError, OpenTofuRunnerInfrastructureError,
@@ -31,12 +34,22 @@ function unavailable(): never {
 /** This launcher holds the only launch claim for the Run, and only it can send
  * the job. A failure before that one send therefore changed nothing. Typed
  * failures and cancellation already carry their own meaning. */
-function beforeSubmit(input: ConnectionRunnerInvocation, signal: AbortSignal | undefined, error: unknown): unknown {
+function beforeSubmit(input: ConnectionRunnerInvocation, signal: AbortSignal | undefined, error: unknown,
+  refusal: RunnerTaskRefusalReason | undefined): unknown {
   if ((input.phase !== "apply" && input.phase !== "destroy") || signal?.aborted ||
     error instanceof OpenTofuControllerError || error instanceof OpenTofuRunnerExecutionError ||
     error instanceof OpenTofuRunnerInfrastructureError) return error;
   return new OpenTofuRunnerExecutionError(error instanceof Error ? error.message : "Private Runner task unavailable",
-    { reason: RUNNER_MUTATION_NOT_DISPATCHED_CODE, originalError: error });
+    { reason: RUNNER_MUTATION_NOT_DISPATCHED_CODE, ...(refusal ? { detail: refusal } : {}), originalError: error });
+}
+
+/** A Host refusal is final for a read-only Run: its one launch claim is used.
+ * A change that was already sent keeps its own undecided outcome. */
+function refusedReadOnlyTask(input: ConnectionRunnerInvocation, signal: AbortSignal | undefined, error: unknown,
+  refusal: RunnerTaskRefusalReason | undefined): unknown {
+  if (!refusal || input.phase === "apply" || input.phase === "destroy" || signal?.aborted) return error;
+  return new OpenTofuRunnerExecutionError("runner request failed (runner_rejected)",
+    { reason: "runner_rejected", detail: refusal, originalError: error });
 }
 
 /** Carry only the marker produced after the reviewed provider lock was
@@ -125,6 +138,11 @@ export function remoteContainerDriver(host: RemoteHost): ContainerDriver {
     contextForRun: id => host.contextForRun(id),
     async withTask(input, control, approval, use) {
       let submitted = false;
+      // The latest Host reply decides, so a refused readiness probe that later
+      // succeeded is never reported as the cause.
+      let refusal: RunnerTaskRefusalReason | undefined;
+      const refusalNonce = crypto.randomUUID();
+      const observe = (response: Response) => { refusal = runnerTaskRefusalReason(response, refusalNonce); };
       try {
         if (input.profileId !== profileId || input.computeProvider === "operator" ||
             !approval.executionApproved || !approval.spendingApproved) unavailable();
@@ -145,8 +163,9 @@ export function remoteContainerDriver(host: RemoteHost): ContainerDriver {
         const signal = control.signal ? AbortSignal.any([timeout, control.signal]) : timeout;
         const opened = await client.fetch(new Request(root + "/open", {
           method: "POST", redirect: "manual", signal, body: payload,
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", [RUNNER_TASK_REFUSAL_NONCE_HEADER]: refusalNonce },
         }));
+        observe(opened);
         if (opened.status !== 201 || opened.redirected || opened.type === "opaqueredirect" ||
             opened.headers.get("content-type") !== "application/json") {
           await opened.body?.cancel().catch(() => {});
@@ -169,6 +188,7 @@ export function remoteContainerDriver(host: RemoteHost): ContainerDriver {
               const submitting = request.method === "POST" && /^\/runs\/[^/]+$/.test(path);
               if (submitting && submitted) unavailable();
               const headers = remoteRunnerRelayHeaders(request, input.phase, path);
+              headers.set(RUNNER_TASK_REFUSAL_NONCE_HEADER, refusalNonce);
               // Reuse the relay's bounded stream. A second copy of a 50 MiB
               // source archive would compete with the original in one isolate.
               if (request.method !== "GET" && Date.now() >= expiresAt) unavailable();
@@ -187,6 +207,7 @@ export function remoteContainerDriver(host: RemoteHost): ContainerDriver {
               const outgoing = new Request(root + "/relay" + path, init);
               if (submitting) submitted = true;
               const response = await client.fetch(outgoing);
+              observe(response);
               if (response.redirected || response.type === "opaqueredirect" ||
                   (response.status >= 300 && response.status < 400)) {
                 await response.body?.cancel().catch(() => {});
@@ -211,7 +232,11 @@ export function remoteContainerDriver(host: RemoteHost): ContainerDriver {
           }
         }
       } catch (error) {
-        throw submitted ? error : beforeSubmit(input, control.signal, error);
+        if (refusal) {
+          console.warn("Private Runner Host refused the task", { runId: input.runId, phase: input.phase, reason: refusal });
+        }
+        const failure = refusedReadOnlyTask(input, control.signal, error, refusal);
+        throw submitted ? failure : beforeSubmit(input, control.signal, failure, refusal);
       }
     },
   };

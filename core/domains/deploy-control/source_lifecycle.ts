@@ -62,7 +62,9 @@ import {
   structuredErrorReason,
 } from "./errors.ts";
 import { errorMessage } from "./projection.ts";
-import { sourceSyncPublicErrorCode, sourceSyncPublicErrorMessage } from "../sources/source_sync_diagnostics.ts";
+import {
+  sourceSyncPublicErrorCode, sourceSyncPublicErrorMessage, sourceSyncRejectionReason,
+} from "../sources/source_sync_diagnostics.ts";
 
 /**
  * Ports the controller injects into {@link SourceLifecycleService}. `store` /
@@ -631,13 +633,16 @@ export class SourceLifecycleService {
     const finishedAtMs = this.#now();
     const finishedAtIso = new Date(finishedAtMs).toISOString();
     const publicCode = sourceSyncPublicErrorCode(error);
+    const rejection = sourceSyncRejectionReason(error);
+    console.warn("SourceSync failed", { runId: running.id, errorCode: publicCode,
+      ...(rejection ? { reason: rejection } : {}) });
     const failed: SourceSyncRun = {
       ...running,
       status: "failed",
       heartbeatAt: finishedAtMs,
       finishedAt: finishedAtIso,
       updatedAt: finishedAtIso,
-      error: sourceSyncPublicErrorMessage(publicCode),
+      error: sourceSyncPublicErrorMessage(publicCode, rejection),
       errorCode: publicCode,
     };
     await this.#persistTerminalSourceSyncRun(failed, leaseToken);
@@ -750,10 +755,13 @@ export class SourceLifecycleService {
       try {
         return await work();
       } catch (error) {
-        // A Host may refuse to run the same paid task twice. That refusal says
-        // nothing about why the first try failed, so keep the first reason.
+        // A Host may refuse to run the same paid task twice, and a launch claim
+        // admits a Run only once. Such a refusal says nothing about why the
+        // first try failed, so keep the first reason.
         if (lastError !== undefined && error instanceof OpenTofuControllerError &&
-          structuredErrorReason(error) === "runner_host_unavailable") throw lastError;
+          ["runner_host_unavailable", "runner_launch_not_admitted"].includes(structuredErrorReason(error) ?? "")) {
+          throw lastError;
+        }
         lastError = error;
         if (
           attempt >= SOURCE_SYNC_MAX_TRANSIENT_RETRIES ||
