@@ -395,7 +395,7 @@ test("the built Web Worker answers the production readback on the disposable hos
   const names = namesFor(WEB_DATABASES);
   const target = join(directory, "prepared-web");
   await prepareRehearsal(names, validConfig(), CONFIG, target);
-  const build = await Bun.build({ entrypoints: [join(import.meta.dir, "../../deploy/platform/entry-worker.ts")], target: "browser", format: "esm", external: ["cloudflare:workers"] });
+  const build = await Bun.build({ entrypoints: [join(import.meta.dir, "../../deploy/platform/entry-worker.ts")], target: "browser", format: "esm", minify: true, external: ["cloudflare:workers"] });
   const stub = { name: "stub", entrypoint: "Stub" };
   const limit = (namespace_id: string) => ({ namespace_id, simple: { limit: 20, period: 60 } });
   const served = await serve({ compatibilityFlags: ["nodejs_compat", "enable_request_signal"],

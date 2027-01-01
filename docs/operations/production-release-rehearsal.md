@@ -110,6 +110,7 @@ R auth open --version <A1>
 R auth close
 
 # Control database, v79 to v85. Follow control-d1-restore-v79-v85.md for the backup.
+export TAKOSUMI_CONTROL_D1_SOURCE_COMMIT="$(git rev-parse HEAD)"
 R schema preflight
 R schema plan
 R schema apply --confirm-manifest <manifestDigest from plan>

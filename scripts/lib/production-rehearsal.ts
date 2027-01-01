@@ -264,9 +264,10 @@ export function rehearsalProvider(provider: ProductionProvider, names: Rehearsal
  * few lines that turn the disposable hostnames into the production ones for
  * incoming requests, and back for outgoing fetches, so that it neither needs
  * nor contacts the production hostnames. Everything else is the built file.
+ * A minified file has its export in the middle of a line.
  */
 export function rehearsalModule(source: string, names: RehearsalNames): string {
-  const blocks = [...source.matchAll(/^export\s*\{[^}]*\};?/gmu)].filter((block) => /\sas\s+default\b/u.test(block[0]));
+  const blocks = [...source.matchAll(/(?<![\w$.])export\s*\{[^}]*\};?/gu)].filter((block) => /\sas\s+default\b/u.test(block[0]));
   const main = /([A-Za-z_$][\w$]*)\s+as\s+default\b/u.exec(blocks[0]?.[0] ?? "")?.[1];
   if (blocks.length !== 1 || !main) return refuse("module_default_export_not_found");
   const hosts = Object.fromEntries(rehearsalHosts(names));
