@@ -152,3 +152,32 @@ test("only a confirmed failed update can launch the active app with its authoriz
   expect(removal).toBe("removal");
   expect(homeAppOpens({ ...row("Mail", "needs_attention", true), attention: removal })).toBe(false);
 });
+
+test("a change that stopped halfway is named as such, and never opens the app", () => {
+  const view = {
+    state: "needs_attention", status: "error", applied: true, viewerRole: "owner", primaryAction: "retry",
+    uninstall: { mode: "scheduled", impact: { usedBy: [] } },
+    version: { current: { sourceSnapshotId: "snap_1", ref: "v1.0.0", path: ".", commit: "a".repeat(40) },
+      lastChangeFailed: true, updateAvailable: true, stale: false, autoUpdate: false },
+    latestRun: { id: "run1", type: "apply", status: "failed", createdAt: "2026-12-21T00:00:00Z" },
+    problems: [{ code: "run_failed", runType: "apply", runId: "run1", severity: "error", errorCode: "provider_apply_failed" }],
+  } as const;
+  const attention = homeAttention(view);
+  expect(attention).toBe("change");
+  expect(homeAppOpens({ ...row("Mail", "needs_attention", true), attention })).toBe(false);
+  // A new review of the same change can fail too. The change itself is still the unfinished one.
+  expect(homeAttention({ ...view, latestRun: { ...view.latestRun, id: "run2", type: "plan" },
+    problems: [{ ...view.problems[0], runId: "run2", runType: "plan" }] })).toBe("change");
+  // So does a review that was cancelled before the change was repeated.
+  expect(homeAttention({ ...view, latestRun: { ...view.latestRun, id: "run2", type: "plan", status: "cancelled" },
+    problems: [{ code: "capsule_error", severity: "error" }] })).toBe("change");
+  // No version ever worked, a removal failed, or the real state is unknown: these need more than this word.
+  expect(homeAttention({ ...view, version: { ...view.version, current: undefined } })).toBeUndefined();
+  expect(homeAttention({ ...view, version: { ...view.version, lastChangeFailed: undefined } })).toBeUndefined();
+  expect(homeAttention({ ...view, problems: [{ ...view.problems[0], runType: "destroy_apply" }] })).toBeUndefined();
+  expect(homeAttention({ ...view, problems: [...view.problems, { code: "policy_blocked", severity: "error" }] })).toBeUndefined();
+  for (const errorCode of ["runner_mutation_indeterminate", "apply_output_projection_failed"]) {
+    expect(homeAttention({ ...view, latestRun: { ...view.latestRun, errorCode } })).toBeUndefined();
+  }
+  expect(homeAttention({ ...view, primaryAction: "fix_connection" })).toBe("connection");
+});

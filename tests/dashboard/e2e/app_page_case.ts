@@ -1568,6 +1568,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const card = page.locator('[data-problem="run_failed"]');
       await expect(card).toContainText("このバージョンのコードを起動できませんでした。アプリの開発元による修正が必要です。");
       await expect(card).not.toContainText(/op_|invalid_bundle/u);
+      // The same change would fail again: another version leads, the retry stays beside it.
+      await expect(card.getByRole("button", { name: "やり直す", exact: true })).toHaveClass(/tg-btn-secondary/u);
+      const choose = card.getByRole("button", { name: "別のバージョンを選ぶ", exact: true });
+      await expect(choose).toHaveClass(/tg-btn-primary/u);
+      await choose.click();
+      await expect(page).toHaveURL((url) => url.pathname === `/apps/${CAPSULE_ID}` && url.hash === "#version");
+      await expect(shown).toContainText(commitA.slice(0, 7));
 
       applied = 3;
       await open();
@@ -4558,7 +4565,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         capsuleId: CAPSULE_ID, baseStateGeneration: 1, summary: { add: 0, change: 1, destroy: 0 }, policyStatus: "pass",
         planResources: [{ address: "fixture_resource.embedded", type: "fixture_resource", actions: ["update"] }],
       };
-      const apply = { ...lifecycleRun(applyId, "apply", "failed", now), capsuleId: CAPSULE_ID, planRunId: planId };
+      const apply = { ...lifecycleRun(applyId, "apply", "failed", now), errorCode: "apply_failed", capsuleId: CAPSULE_ID, planRunId: planId };
       const freshPlan = { ...plan, id: "plan_embedded_update_fresh", baseStateGeneration: 2 };
       let attempts = 0, effects = 0, historyReads = 0, applyReads = 0;
       let afterRefusalReads = 0;
@@ -4609,7 +4616,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         }
         if (path === `/api/v1/runs/${planId}/cost`) return route.fulfill({ json: { cost: { runId: planId, billingMode: "disabled", estimatedUsdMicros: 0, ratingStatus: "not_applicable", blocked: false, reasons: [] } } });
         if (path.endsWith("/stream") && path.startsWith("/api/v1/runs/")) return route.fulfill({ contentType: "text/event-stream", body: "" });
-        if (path.endsWith("/logs") && path.startsWith("/api/v1/runs/")) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        if (path.endsWith("/logs") && path.startsWith("/api/v1/runs/")) return route.fulfill({ json: {
+          diagnostics: path.includes(applyId) ? [{ severity: "error", code: "apply_failed",
+            message: 'Operation "op_0123456789abcdef" failed (code migration_history_mismatch, effect none): Execution failed' }] : [],
+          auditEvents: [],
+        } });
         return route.fallback();
       });
       await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
@@ -4654,6 +4665,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await held.release?.();
       await expect(review).toContainText("The update couldn't finish");
       await expect(review.locator(`a[href="/runs/${applyId}"]`)).toBeVisible();
+      await expect(review).toContainText("This version of the app does not work at this destination.");
+      const choose = review.getByRole("link", { name: "Choose another version", exact: true });
+      await expect(choose).toHaveClass(/tg-btn-primary/u);
+      await expect(review.locator(".tg-btn-primary")).toHaveCount(1);
+      // The versions are on this pane, behind the failed review.
+      await choose.click();
+      await expect(review).toHaveCount(0);
+      await expect(version.getByRole("button", { name: "Check for updates", exact: true })).toBeVisible();
       expect(effects).toBe(1);
       expect(mutations).toEqual([
         `POST /api/v1/capsules/${CAPSULE_ID}/revision-plans`,

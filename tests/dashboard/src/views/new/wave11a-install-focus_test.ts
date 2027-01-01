@@ -14,14 +14,14 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(runner).toContain('<span class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="install-stage-status">');
     expect(runner).toContain("{stageAnnouncement()}");
 
-    // Both completion paths announce the visible finalizing text once.
+    // Both completion paths announce the one visible waiting text once.
     const completeSlice = runner.slice(
       runner.indexOf('data-testid="install-complete"'),
       runner.indexOf("function AttemptProblem("),
     );
-    expect(completeSlice.match(/<span class="iv-complete-reading" role="status">/gu)).toHaveLength(2);
-    expect(completeSlice.match(/<span class="iv-complete-reading" role="status">\s*<Spinner size=\{18\} decorative \/>/gu)).toHaveLength(2);
-    expect(completeSlice).not.toContain('class="iv-complete-reading-text" aria-hidden="true"');
+    expect(completeSlice.match(/fallback=\{completionWait\(\)\}/gu)).toHaveLength(2);
+    expect(runner.match(/<span class="iv-complete-reading" role="status">\s*<Spinner size=\{18\} decorative \/>/gu)).toHaveLength(1);
+    expect(runner).not.toContain('class="iv-complete-reading-text" aria-hidden="true"');
 
     // copyHostUrl reports copied or failed feedback instead of swallowing errors silently.
     expect(runner).toContain('const [copyHostUrlState, setCopyHostUrlState] = createSignal<"idle" | "copied" | "failed">("idle");');

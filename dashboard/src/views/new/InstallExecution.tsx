@@ -55,7 +55,7 @@ import {
 import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
-import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, hostRefusal, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import { appVersionCannotWork, billingSetupUrlForRunFailure, isBillingOrPaymentFailure, hostRefusal, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
 import { hasPlatformExtensionCapability, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
@@ -1505,7 +1505,14 @@ export default function InstallExecution(props: Props) {
     </Show>
   );
   const refusal = () => hostRefusal(runLatest()?.errorCode, logLatest()?.logs.diagnostics);
-  const retryVariant = () => refusal() && !refusal()!.retryable ? "secondary" : "primary";
+  const versionCannotWork = () => {
+    const run = runLatest();
+    return run?.type === "apply" && appVersionCannotWork(run.errorCode, logLatest()?.logs.diagnostics);
+  };
+  // A first install that saved nothing has no versions to choose from yet.
+  const hasVersions = () => !isInstall() ||
+    runLatest()?.executionEvidence?.outcome === "provider_failed_state_persisted";
+  const retryVariant = () => (refusal() && !refusal()!.retryable) || versionCannotWork() ? "secondary" : "primary";
   const canRetryApply = () => isInstall();
   const canRestart = () => Boolean(props.onRestart) && (!isInstall() || !hasSeenApply());
   const closeButton = () => (
@@ -2032,6 +2039,11 @@ export default function InstallExecution(props: Props) {
                   ? t("installStore.runnerReadOnly") : runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
                   <HostRefusalAction refusal={refusal()} billingReadOnly={billingReadOnly()} />
+                  <Show when={versionCannotWork() && hasVersions()}>
+                    <Button href={appPageHref(props.capsuleId, "version")} variant="primary" onClick={() => props.onClose?.()}>
+                      {t("runError.chooseVersionCta")}
+                    </Button>
+                  </Show>
                   <Show when={billingSetupUrlForRunFailure(current().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.runnerComputeProvider })}>
                     {(setupUrl) => (
                       <Button
@@ -2089,7 +2101,8 @@ export default function InstallExecution(props: Props) {
                     </Button>
                   </Show>
                   <Show when={isInstall() && isApplyRun(current().type)}>
-                    <Button href={appPageHref(props.capsuleId)} variant="secondary">
+                    <Button href={appPageHref(props.capsuleId)}
+                      variant={versionCannotWork() && !hasVersions() ? "primary" : "secondary"}>
                       {t("installStore.manageApp")}
                     </Button>
                   </Show>

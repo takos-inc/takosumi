@@ -74,7 +74,7 @@ test("install, run and app pages read the cause of a failed run and do not lead 
   expect(read("views/runs/RunView.tsx")).toContain("hostRefusal={runHostRefusal}");
   const panel = read("views/runs/RunApprovalPanel.tsx");
   expect(panel).toContain("<HostRefusalAction refusal={props.hostRefusal()}");
-  expect(panel).toContain("secondary={props.hostRefusal()?.retryable === false}");
+  expect(panel).toContain("secondary={props.hostRefusal()?.retryable === false || props.chooseVersionHref() !== undefined}");
 
   const app = read("views/app/AppAttentionSection.tsx");
   expect(app).toContain("<HostRefusalAction refusal={refusalFor(problem())}");

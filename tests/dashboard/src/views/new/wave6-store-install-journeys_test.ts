@@ -160,10 +160,15 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
         installAttemptRunner.indexOf('data-testid="install-complete"'),
         installAttemptRunner.indexOf("function AttemptProblem("),
       );
-      expect(completeBlock.match(/<span class="iv-complete-reading" role="status">/gu)).toHaveLength(2);
-      expect(completeBlock.match(/<span class="iv-complete-reading" role="status">\s*<Spinner size=\{18\} decorative \/>/gu)).toHaveLength(2);
-      expect(completeBlock).toContain('<span class="iv-complete-reading-text">');
-      expect(completeBlock).toContain('t("installStore.progress.finalizingHuman")');
+      // Both the plain and the handoff finish page show the one wait.
+      expect(completeBlock.match(/fallback=\{completionWait\(\)\}/gu)).toHaveLength(2);
+      const wait = installAttemptRunner.slice(
+        installAttemptRunner.indexOf("const completionWait ="),
+        installAttemptRunner.indexOf("const reloadCompletionScreen ="),
+      );
+      expect(wait).toMatch(/<span class="iv-complete-reading" role="status">\s*<Spinner size=\{18\} decorative \/>/u);
+      expect(wait).toContain('<span class="iv-complete-reading-text">');
+      expect(wait).toContain('"installStore.progress.startingApp" : "installStore.progress.finalizingHuman"');
       expect(completeBlock).toContain(
         'variant={done().screen === "empty" || done().screen === "unavailable" ? "primary" : done().url ? "ghost" : "secondary"}',
       );

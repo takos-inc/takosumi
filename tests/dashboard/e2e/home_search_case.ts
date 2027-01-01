@@ -195,6 +195,33 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(home.getByTestId("home-other-group")).toHaveCount(0);
     });
 
+    for (const [language, mark] of [["en", "Update failed · Review"], ["ja", "更新失敗・詳細を確認"]] as const) {
+      test(`an update that stopped halfway is marked as a failed update, not as a broken app (${language})`, async ({ page }) => {
+        await page.addInitScript((value) => localStorage.setItem("tg_lang", value), language);
+        const id = "cap_repository_office";
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+          route.fulfill({ json: { projection: "home", apps: [
+            { ...app(id, "Office"), state: "needs_attention", primaryAction: "retry", screens: [] },
+          ] } }));
+        await page.route(url => url.pathname === `/api/v1/capsules/${id}/app`, route => {
+          const view = portableCapsuleApp(portableCapsule(id)!);
+          return route.fulfill({ json: { app: {
+            ...view, status: "error", state: "needs_attention", primaryAction: "retry", viewerRole: "owner", screens: [],
+            version: { updateAvailable: true, stale: false, autoUpdate: false, lastChangeFailed: true,
+              current: { sourceSnapshotId: "snap_1", ref: "v1.0.0", path: ".", commit: "a".repeat(40) } },
+            latestRun: { id: "run-update", type: "apply", status: "failed", createdAt: "2026-12-21T00:00:00Z" },
+            problems: [{ code: "run_failed", severity: "error", runType: "apply", runId: "run-update", errorCode: "apply_failed" }],
+          } } });
+        });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const tile = page.getByTestId("home-apps").locator(`[data-capsule-id="${id}"]`);
+        await expect(tile.locator(".av-tile-state")).toHaveText(mark);
+        await expect(tile.locator(".av-tile")).toHaveAttribute("href", `/apps/${id}#attention`);
+        await page.getByTestId("home-manage-toggle").click();
+        await expect(tile.locator(".av-tile-state")).toHaveText(mark);
+      });
+    }
+
     test("Home management opens the app overview while status and Uninstall keep their routes", async ({ page }) => {
       const id = "cap_repository_office";
       const row = { ...app(id, "App with failed removal"), role: "owner", state: "needs_attention",

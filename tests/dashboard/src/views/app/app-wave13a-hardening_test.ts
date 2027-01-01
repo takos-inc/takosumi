@@ -242,8 +242,9 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
 
       // InstallAttemptRunner & use-install-attempt.
       expect(runner).toContain("busy={reloadingCompletionScreen()}");
-      expect(runner.match(/<span class="iv-complete-reading" role="status">/gu)).toHaveLength(2);
-      expect(runner.match(/<span class="iv-complete-reading" role="status">\s*<Spinner size=\{18\} decorative \/>/gu)).toHaveLength(2);
+      expect(runner.match(/<span class="iv-complete-reading" role="status">/gu)).toHaveLength(1);
+      expect(runner.match(/<span class="iv-complete-reading" role="status">\s*<Spinner size=\{18\} decorative \/>/gu)).toHaveLength(1);
+      expect(runner.match(/fallback=\{completionWait\(\)\}/gu)).toHaveLength(2);
       expect(runner).not.toContain('class="iv-complete-reading-text" aria-hidden');
       expect(runner).toContain('t("common.details")');
       expect(attempt).toContain('"discard_response_unconfirmed"');

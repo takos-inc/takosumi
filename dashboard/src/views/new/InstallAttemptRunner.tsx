@@ -51,6 +51,7 @@ import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import type { useTabBrowse } from "../../lib/tab-browse.ts";
 import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
+import { waitForAppAnswer } from "../../lib/app-answer.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { currentCustomerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
@@ -120,7 +121,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   const navigate = useNavigate();
 
   const [completed, setCompleted] = createSignal<InstallCompletionTarget & {
-    readonly screen: "reading" | "empty" | "unavailable" | "ready";
+    /** `starting`: the app has an address, but does not answer there yet. */
+    readonly screen: "reading" | "starting" | "empty" | "unavailable" | "ready";
     readonly url?: string;
   }>();
   const [copyHostUrlState, setCopyHostUrlState] = createSignal<"idle" | "copied" | "failed">("idle");
@@ -293,9 +295,15 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
             onIncomplete: () => { incomplete = true; },
           });
           if (!isReading()) return;
-          const url = screens[0]?.url;
-          if (url) {
-            setCompleted({ ...target, url, screen: "ready" });
+          const surface = screens[0];
+          if (surface) {
+            // The lookup is done. The wait for the app has its own limit.
+            clearTimeout(deadline);
+            await waitForAppAnswer(surface, {
+              signal: controller.signal,
+              onStarting: () => { if (isReading()) setCompleted({ ...target, screen: "starting" }); },
+            });
+            if (isReading()) setCompleted({ ...target, url: surface.url, screen: "ready" });
             return;
           }
           if (!incomplete) {
@@ -352,6 +360,17 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     void readCompletionScreen(target, SCREEN_READ_ATTEMPTS);
   };
 
+  const completionWait = () => (
+    <Show when={completed()?.screen === "reading" || completed()?.screen === "starting"}>
+      <span class="iv-complete-reading" role="status">
+        <Spinner size={18} decorative />
+        <span class="iv-complete-reading-text">
+          {t(completed()?.screen === "starting"
+            ? "installStore.progress.startingApp" : "installStore.progress.finalizingHuman")}
+        </span>
+      </span>
+    </Show>
+  );
   const reloadCompletionScreen = () => {
     const done = completed();
     if (done?.screen === "unavailable" && !reloadingCompletionScreen()) {
@@ -546,7 +565,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
             <InstallProgressCard
               stage="complete"
               statusText={t("installStore.completeTitle")}
-              hint={done().screen === "empty" || done().screen === "reading"
+              hint={done().screen === "empty" || done().screen === "reading" || done().screen === "starting"
                 ? undefined
                 : done().screen === "unavailable"
                   ? t("app.incomplete.screens")
@@ -562,16 +581,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                     fallback={
                       <Show
                         when={done().url}
-                        fallback={
-                          <Show when={done().screen === "reading"}>
-                            <span class="iv-complete-reading" role="status">
-                              <Spinner size={18} decorative />
-                              <span class="iv-complete-reading-text">
-                                {t("installStore.progress.finalizingHuman")}
-                              </span>
-                            </span>
-                          </Show>
-                        }
+                        fallback={completionWait()}
                       >
                         {(url) => (
                           <Button
@@ -591,16 +601,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                     <Show when={createAppHandoffConnectHref(props.handoff(), done().url, {
                       ...(done().runId ? { runId: done().runId } : {}),
                       capsuleId: done().capsuleId,
-                    })} fallback={
-                      <Show when={done().screen === "reading"}>
-                        <span class="iv-complete-reading" role="status">
-                          <Spinner size={18} decorative />
-                          <span class="iv-complete-reading-text">
-                            {t("installStore.progress.finalizingHuman")}
-                          </span>
-                        </span>
-                      </Show>
-                    }>
+                    })} fallback={completionWait()}>
                       {(href) => (
                         <Button href={href()} variant="primary" size="lg" data-testid="install-complete-handoff-open">
                           {t("run.appHandoff.open", { app: appHandoffProductLabel(props.handoff()!.product) })}

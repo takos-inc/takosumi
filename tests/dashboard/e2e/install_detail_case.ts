@@ -3482,6 +3482,86 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.filter((entry) => entry.startsWith("PATCH "))).toEqual([`PATCH ${attemptPath}`]);
       expect(f.mutations.filter((entry) => /\/(approve|apply)$/u.test(entry))).toEqual([]);
     });
+    for (const [language, title, starting, open, manage] of [
+      ["en", "Installed!", "Starting the app…", "Open", "Manage app"],
+      ["ja", "インストール完了！", "アプリを起動しています…", "開く", "アプリを管理"],
+    ] as const) {
+      test(`a finished install offers Open once the app itself answers (${language})`, async ({ page }) => {
+        const f = await detailFixture(page, base);
+        await page.route((url) => url.pathname === "/api/v1/ui-surfaces", (route) => {
+          const surface = JSON.parse(JSON.stringify(PORTABLE_UI_SURFACES.ws_alpha[0]));
+          surface.metadata.ownerRef.id = capId; surface.metadata.id = "if_inline";
+          surface.spec.inputs.url.capsuleId = capId; surface.status.resolvedInputs.url = "https://apps.example.test/inline-app";
+          surface.spec.document.display.icon = "/icons/app.svg";
+          return route.fulfill({ json: { interfaces: [surface] } });
+        });
+        let answers = false;
+        const probes: { readonly url: string; readonly referer: string | undefined }[] = [];
+        await page.context().route("https://apps.example.test/icons/app.svg**", (route) => {
+          probes.push({ url: route.request().url(), referer: route.request().headers().referer });
+          return answers
+            ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' })
+            : route.fulfill({ status: probes.length % 2 ? 503 : 404, contentType: "text/html", body: "<h1>Not ready</h1>" });
+        });
+        await page.addInitScript((value) => localStorage.setItem("tg_lang", value), language);
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.goto(sourceUrl);
+        await page.getByRole("button", { name: language === "ja" ? "インストール" : "Install", exact: true }).click();
+        await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+        const mutations = [...f.mutations];
+        f.finish();
+        const complete = page.getByTestId("install-complete");
+        await expect(complete.getByRole("status").filter({ hasText: starting })).toBeVisible({ timeout: 15_000 });
+        await expect(complete.getByRole("heading", { name: title, exact: true })).toBeVisible();
+        await expect(complete.getByRole("link", { name: open, exact: true })).toHaveCount(0);
+        await expect(complete.getByRole("link", { name: manage, exact: true })).toBeVisible();
+        await expect(complete.getByRole("alert")).toHaveCount(0);
+        await expectNoHorizontalOverflow(page, `app that is starting in ${language}`);
+        await page.screenshot({ path: test.info().outputPath(`app-starting-${language}.png`) });
+        await expect.poll(() => probes.length).toBeGreaterThan(1);
+        answers = true;
+        await expect(complete.getByRole("link", { name: open, exact: true }))
+          .toHaveAttribute("href", "https://apps.example.test/inline-app");
+        await expect(complete.getByText(starting)).toHaveCount(0);
+        // Each try is a new address, so a remembered error page cannot hide the start.
+        expect(new Set(probes.map(({ url }) => url)).size).toBe(probes.length);
+        expect(probes.every(({ referer }) => referer === undefined)).toBe(true);
+        expect(f.mutations).toEqual(mutations);
+      });
+    }
+
+    test("an app that never answers is still offered after a bounded wait", async ({ page }) => {
+      await page.clock.install();
+      const f = await detailFixture(page, base);
+      await page.route((url) => url.pathname === "/api/v1/ui-surfaces", (route) => {
+        const surface = JSON.parse(JSON.stringify(PORTABLE_UI_SURFACES.ws_alpha[0]));
+        surface.metadata.ownerRef.id = capId; surface.metadata.id = "if_inline";
+        surface.spec.inputs.url.capsuleId = capId; surface.status.resolvedInputs.url = "https://apps.example.test/inline-app";
+        surface.spec.document.display.icon = "/icons/app.svg";
+        return route.fulfill({ json: { interfaces: [surface] } });
+      });
+      let probes = 0;
+      await page.context().route("https://apps.example.test/icons/app.svg**", (route) => {
+        probes += 1;
+        return route.fulfill({ status: 503, contentType: "text/html", body: "<h1>Not ready</h1>" });
+      });
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      f.finish();
+      const complete = page.getByTestId("install-complete");
+      const starting = complete.getByRole("status").filter({ hasText: "Starting the app…" });
+      await expect(starting).toBeVisible();
+      await expect(complete.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
+      await page.clock.fastForward(30_000);
+      await expect(complete.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", "https://apps.example.test/inline-app");
+      await expect(starting).toHaveCount(0);
+      await expect(complete.getByRole("heading", { name: "Installed!" })).toBeVisible();
+      await expect(complete.getByRole("alert")).toHaveCount(0);
+      const settled = probes;
+      await page.clock.fastForward(30_000);
+      expect(probes).toBe(settled);
+    });
+
     test("a stalled completion screen can reload just the installed app's screens", async ({ page }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);
@@ -7651,6 +7731,78 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).toEqual([...before, "POST " + path]);
     });
     }
+    for (const entry of ["install", "app", "history"] as const) {
+    test(`a first install whose version cannot run leads to another version on ${entry}`, async ({ page }) => {
+      const f = await detailFixture(page, base);
+      const code = entry === "history" ? "worker_missing_queue_handler" : "invalid_bundle";
+      const reason = entry === "history" ? "This version of the app does not work at this destination."
+        : "The code of this version could not start.";
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      await page.route(`**/api/v1/capsules/${capId}`, (route) => route.fulfill({ json: {
+        capsule: f.capsule(), graceDays: 7, operatorApprovalRequired: false, customerApprovalRequired: true,
+        installConfigReAdoption: { authorityGuard: `sha256:${"c".repeat(64)}` },
+      } }));
+      await page.route(`**/api/v1/runs/${applyId}`, (route) => route.fulfill({ json: { run: {
+        id: applyId, planRunId: planId, capsuleId: capId, workspaceId: "ws_alpha", type: "apply",
+        status: "failed", sourceSnapshotId: "snap_inline", compatibilityReportId,
+        createdAt: now, createdBy: "portable-e2e", errorCode: "apply_failed",
+        executionEvidence: {
+          format: "takosumi.run-execution-evidence/v1", action: "apply", outcome: "provider_failed_state_persisted",
+          runId: applyId, planRunId: planId, receipt: { operationId: applyId, version: 1, fence: 1 },
+          commit: { stateVersionId: "sv_inline" },
+        },
+      } } }));
+      await page.route(`**/api/v1/runs/${applyId}/logs*`, route => route.fulfill({ json: { auditEvents: [], diagnostics: [{
+        severity: "error", code: "apply_failed", message: "OpenTofu provider execution failed after dispatch",
+        detail: `Operation "op_0123456789abcdef" failed (code\n${code}, effect none): Execution failed`,
+      }] } }));
+      await page.route("**/api/v1/state-versions/sv_inline/rollback-plan-if-current-review", route =>
+        route.fulfill({ json: { executionReview: {
+          reviewId: `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`, action: "rollback", capsuleId: capId,
+          runnerProfileId: "selected", computeProvider: "customer", destinationLabel: "Connected Cloud",
+        } } }));
+      f.fail(true);
+      if (entry === "app") await page.goto(`/apps/${capId}#attention`);
+      if (entry === "history") await page.goto(`/runs/${applyId}`);
+      const scope = entry === "app" ? page.getByTestId("app-problems").locator('[data-problem="run_failed"]') : page.locator("main");
+      await expect(scope.getByText(reason, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+      // The same attempt stays possible, but it no longer leads.
+      await expect(scope.getByRole("button", { name: "Resume", exact: true })).toHaveClass(/tg-btn-secondary/u);
+      const choose = scope.getByRole(entry === "app" ? "button" : "link", { name: "Choose another version", exact: true });
+      await expect(choose).toHaveClass(/tg-btn-primary/u);
+      await expect(scope.locator(".tg-btn-primary")).toHaveCount(1);
+      await expect(scope).not.toContainText(code);
+      await expectNoHorizontalOverflow(page, `version that cannot run on ${entry}`);
+      // Clipped actions do not widen the page, so check that each one is on the screen.
+      expect(await scope.locator("a.tg-btn, button.tg-btn").evaluateAll((items) =>
+        items.filter((item) => item.getClientRects().length > 0 && item.getBoundingClientRect().right > innerWidth)
+          .map((item) => item.textContent))).toEqual([]);
+      await page.screenshot({ path: test.info().outputPath(`version-cannot-run-${entry}.png`) });
+      const before = [...f.mutations];
+      await choose.click();
+      await expect(page).toHaveURL((url) => url.pathname === `/apps/${capId}` && url.hash === "#version");
+      await expect(page.getByTestId("app-version")).toBeVisible({ timeout: 15_000 });
+      expect(f.mutations).toEqual(before);
+    });
+    }
+    test("a first install that saved nothing leads to the app when its version cannot run", async ({ page }) => {
+      const f = await detailFixture(page, base);
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      await page.route(`**/api/v1/runs/${applyId}/logs*`, route => route.fulfill({ json: { auditEvents: [], diagnostics: [{
+        severity: "error", code: "apply_failed",
+        message: 'Operation "op_0123456789abcdef" failed (code invalid_bundle, effect none): Execution failed',
+      }] } }));
+      f.fail();
+      const main = page.locator("main");
+      await expect(main.getByText("The code of this version could not start.", { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+      // No version of this app is saved yet, so there is none to choose from.
+      await expect(main.getByRole("link", { name: "Choose another version", exact: true })).toHaveCount(0);
+      await expect(main.getByRole("link", { name: "Manage app", exact: true })).toHaveClass(/tg-btn-primary/u);
+      await expect(main.locator(".tg-btn-primary")).toHaveCount(1);
+    });
     for (const refresh of ["succeeds", "fails", "reports the failure"] as const) {
     test(`a resumed first install drops its old failure once applied when the app refresh ${refresh}`, async ({ page }) => {
       const f = await detailFixture(page, base);

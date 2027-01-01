@@ -41,6 +41,7 @@ import {
   appUninstallRecoveryMode,
 } from "../../lib/capsule-uninstall.ts";
 import {
+  appVersionCannotWork,
   hostRefusal,
   runApplyRequiresRecovery,
   runFailureHint,
@@ -68,6 +69,8 @@ export interface AttentionActions {
   readonly detach?: () => void;
   readonly removalAlternative?: { readonly label: MessageKey; readonly run: () => void; readonly busy: boolean } | undefined;
   readonly fixInterfaceLink: () => void;
+  /** Opens the versions of this installed app. */
+  readonly chooseVersion?: () => void;
   readonly continueInstall: () => void;
   readonly cancelUninstall: () => void;
   readonly uninstallNow: () => void;
@@ -255,6 +258,8 @@ export default function AppAttentionSection(props: {
     return run && problem.code === "run_failed" && problem.runId === run.runId ? run.diagnostics : undefined;
   };
   const refusalFor = (problem: CapsuleAppProblem) => hostRefusal(problem.errorCode, diagnosticsFor(problem));
+  const versionCannotWork = (problem: CapsuleAppProblem) => problem.runType === "apply" &&
+    appVersionCannotWork(problem.errorCode, diagnosticsFor(problem));
   const secondaryCards = () => cards().slice(1);
   const secondaryKeys = createMemo(
     () => secondaryCards().map(problemKey),
@@ -496,9 +501,9 @@ export default function AppAttentionSection(props: {
     ) {
       return null;
     }
-    // Read only inside the buttons: the refusal arrives later, and rebuilding
+    // Read only inside the buttons: the cause arrives later, and rebuilding
     // the action here would request its retry terms again.
-    const needsChange = () => refusalFor(problem)?.retryable === false;
+    const needsChange = () => refusalFor(problem)?.retryable === false || versionCannotWork(problem);
     const variant = () =>
       lead && BANNER_OWNED_PRIMARY_ACTIONS.has(action) && !needsChange() ? "primary" : "secondary";
     switch (action) {
@@ -705,7 +710,8 @@ export default function AppAttentionSection(props: {
             </p>
           </Show>
           <Show when={refusalFor(problem())} fallback={
-            <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem()) &&
+            <Show when={!checkingApply(problem()) &&
+              (versionCannotWork(problem()) || !isSavedPartialInstallFailure(problem())) &&
               !(problem().runType === "plan" &&
                 (problem().errorCode === "plan_failed" || problem().errorCode === "opentofu_plan_failed"))}>
               <p>{runFailureHint(problem().errorCode, diagnosticsFor(problem()))}</p>
@@ -733,6 +739,11 @@ export default function AppAttentionSection(props: {
       </Switch>
       <div class="ap-row-actions">
         <HostRefusalAction refusal={refusalFor(problem())} billingReadOnly={billingReadOnly()} />
+        <Show when={versionCannotWork(problem()) ? props.actions.chooseVersion : undefined}>
+          {(choose) => <Button type="button" variant="primary" disabled={props.busy} onClick={() => choose()()}>
+            {t("runError.chooseVersionCta")}
+          </Button>}
+        </Show>
         {actionButton(problem(), lead)}
         <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
           <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>

@@ -83,6 +83,8 @@ export interface RunApprovalPanelProps {
   readonly failedPlanNeedsCapsuleRetry: () => boolean;
   readonly ordinaryRetryAllowed: () => boolean;
   readonly hostRefusal: () => HostRefusal | undefined;
+  /** The app's versions, when the one in this Run can never pass. */
+  readonly chooseVersionHref: () => string | undefined;
   readonly cancellable: () => boolean;
   readonly applied: () => boolean;
   readonly costLoading: () => boolean;
@@ -393,6 +395,9 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
         </Show>
 
         <HostRefusalAction refusal={props.hostRefusal()} billingReadOnly={billingReadOnly()} />
+        <Show when={props.chooseVersionHref()}>
+          {(href) => <Button href={href()} variant="primary">{t("runError.chooseVersionCta")}</Button>}
+        </Show>
         <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly() }) : undefined}>
           {(setupUrl) => (
             <Button
@@ -445,7 +450,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
                 blocked={props.restartFailedInitialPlan.busy() || props.isRouting()}
                 busy={props.retryPlan.busy()}
                 failed={() => Boolean(props.retryPlan.error())}
-                secondary={props.hostRefusal()?.retryable === false}
+                secondary={props.hostRefusal()?.retryable === false || props.chooseVersionHref() !== undefined}
                 trigger={(el) => { props.actionRefs.retryPlan = el; }}
                 preload={props.preloadRetryActions}
                 submit={(offer) => props.retryPlan.run(offer)}
