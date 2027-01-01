@@ -36,17 +36,20 @@ class MemoryStorage {
 
 class MemoryBucket {
   readonly objects = new Map<string, Uint8Array>();
-  async put(key: string, input: ArrayBuffer | ArrayBufferView | ReadableStream | string | null) {
+  readonly metadata = new Map<string, Record<string, string>>();
+  async put(key: string, input: ArrayBuffer | ArrayBufferView | ReadableStream | string | null,
+    options?: { customMetadata?: Record<string, string> }) {
     const bytes = typeof input === "string" ? new TextEncoder().encode(input)
       : input === null ? new Uint8Array() : input instanceof ArrayBuffer ? new Uint8Array(input)
       : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
       : new Uint8Array(await new Response(input).arrayBuffer());
     this.objects.set(key, bytes.slice());
+    this.metadata.set(key, options?.customMetadata ?? {});
     return this.object(key)!;
   }
   object(key: string) {
     const bytes = this.objects.get(key);
-    return bytes ? { key, size: bytes.byteLength, etag: "test", customMetadata: {},
+    return bytes ? { key, size: bytes.byteLength, etag: "test", customMetadata: this.metadata.get(key) ?? {},
       body: new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(bytes.slice()); controller.close(); } }),
       arrayBuffer: async () => bytes.slice().buffer } : null;
   }
@@ -63,6 +66,42 @@ type Task = {
   readonly started: () => number;
   readonly retired: () => number;
 };
+
+class Base { constructor(_ctx: CustomerRunnerHostContext, _env: CustomerRunnerHostEnv) {} }
+const Host = createCustomerRunnerHost(Base);
+
+/** The real private Host for one approved invocation, in front of a fake guest. */
+async function hostedTask(tasks: Map<string, Task>, guest: (request: Request) => Promise<Response>,
+  invocation: Record<string, unknown>, approvalId: string): Promise<Task> {
+  const digest = await stableJsonDigest(invocation);
+  let starts = 0;
+  let retires = 0;
+  const container = {
+    images: { [imageName]: image }, running: false,
+    start() { starts++; this.running = true; },
+    getTcpPort(port: number) { expect(port).toBe(8080); return { fetch: guest }; },
+    async destroy() { retires++; this.running = false; },
+  };
+  const owner = { async fetch(request: Request) {
+    const input = await request.json() as { nonce: string; invocationDigest?: string };
+    const profile = { nonce: input.nonce, enrollmentCurrent: true, profileId,
+      imageDigest, imageName, instance: "lite", launchAuthority: "private-container-host-v1",
+      accountId };
+    return Response.json(new URL(request.url).pathname.endsWith("/profile") ? profile : {
+      ...profile, leaseCurrent: true, invocationDigest: input.invocationDigest, invocation,
+      executionApproved: true, spendingApproved: true, approvalId, expiresAt: Date.now() + 120_000,
+    });
+  } };
+  const host = new Host({ container, storage: new MemoryStorage() } as CustomerRunnerHostContext, {
+    CUSTOMER_RUNNER_OWNER: owner, CUSTOMER_RUNNER_IMAGE_NAME: imageName,
+    CUSTOMER_RUNNER_IMAGE_DIGEST: imageDigest, CUSTOMER_RUNNER_INSTANCE: "lite",
+    CUSTOMER_RUNNER_ENABLE_INTERNET: "true", CUSTOMER_RUNNER_ACCOUNT_ID: accountId,
+    CUSTOMER_RUNNER_LAUNCH_AUTHORITY: "private-container-host-v1",
+  });
+  const task = { invocation, approvalId, digest, host, started: () => starts, retired: () => retires };
+  tasks.set(digest, task);
+  return task;
+}
 
 test("private Cloudflare task relays SourceSync archive and restores it for compatibility", async () => {
   const sourceBucket = new MemoryBucket();
@@ -98,38 +137,8 @@ test("private Cloudflare task relays SourceSync archive and restores it for comp
     }
     return Response.json({ error: "unexpected" }, { status: 500 });
   };
-  class Base { constructor(_ctx: CustomerRunnerHostContext, _env: CustomerRunnerHostEnv) {} }
-  const Host = createCustomerRunnerHost(Base);
-  const newTask = async (invocation: Record<string, unknown>, approvalId: string): Promise<Task> => {
-    const digest = await stableJsonDigest(invocation);
-    let starts = 0;
-    let retires = 0;
-    const container = {
-      images: { [imageName]: image }, running: false,
-      start() { starts++; this.running = true; },
-      getTcpPort(port: number) { expect(port).toBe(8080); return { fetch: guest }; },
-      async destroy() { retires++; this.running = false; },
-    };
-    const owner = { async fetch(request: Request) {
-      const input = await request.json() as { nonce: string; invocationDigest?: string };
-      const profile = { nonce: input.nonce, enrollmentCurrent: true, profileId,
-        imageDigest, imageName, instance: "lite", launchAuthority: "private-container-host-v1",
-        accountId };
-      return Response.json(new URL(request.url).pathname.endsWith("/profile") ? profile : {
-        ...profile, leaseCurrent: true, invocationDigest: input.invocationDigest, invocation,
-        executionApproved: true, spendingApproved: true, approvalId, expiresAt: Date.now() + 120_000,
-      });
-    } };
-    const host = new Host({ container, storage: new MemoryStorage() } as CustomerRunnerHostContext, {
-      CUSTOMER_RUNNER_OWNER: owner, CUSTOMER_RUNNER_IMAGE_NAME: imageName,
-      CUSTOMER_RUNNER_IMAGE_DIGEST: imageDigest, CUSTOMER_RUNNER_INSTANCE: "lite",
-      CUSTOMER_RUNNER_ENABLE_INTERNET: "true", CUSTOMER_RUNNER_ACCOUNT_ID: accountId,
-      CUSTOMER_RUNNER_LAUNCH_AUTHORITY: "private-container-host-v1",
-    });
-    const task = { invocation, approvalId, digest, host, started: () => starts, retired: () => retires };
-    tasks.set(digest, task);
-    return task;
-  };
+  const newTask = (invocation: Record<string, unknown>, approvalId: string) =>
+    hostedTask(tasks, guest, invocation, approvalId);
   const sourceInvocation = { connectionId: "conn_1", ownerAccountId: "owner", workspaceId: "spc_1",
     executorId: "executor_1", imageDigest, capsuleId: "cap_1", planRunId: "sync_1",
     requestedBy: "owner", runId: "sync_1", phase: "source_sync", profileId,
@@ -268,4 +277,104 @@ test("a job is told to stop before the Runner host cuts off its reply", async ()
     expect(budget).toBeLessThanOrEqual(570_000);
   }
   expect(await send("120000")).toBe(120_000);
+});
+
+test("an app's install, update, rollback and uninstall Runs all pass the private customer Host", async () => {
+  const stored = new MemoryBucket();
+  const state = new MemoryBucket();
+  const tasks = new Map<string, Task>();
+  const planBytes = new TextEncoder().encode("saved plan");
+  const planDigest = `sha256:${createHash("sha256").update(planBytes).digest("hex")}`;
+  const serial = (value: number) => new TextEncoder().encode(JSON.stringify({ version: 4, lineage: "app", serial: value }));
+  const submitted: string[] = [];
+  let guestState = serial(0);
+  let restored: string | undefined;
+  let plannedOn = { lineage: "", serial: 0 };
+  const guest = async (request: Request): Promise<Response> => {
+    const path = new URL(request.url).pathname;
+    if (path === "/healthz") return Response.json({ ok: true });
+    if (path.endsWith("/artifacts/tfplan")) return request.method === "GET" ? new Response(planBytes) : Response.json({ ok: true });
+    if (path.endsWith("/artifacts/tfstate")) {
+      if (request.method === "GET") return new Response(guestState.slice());
+      restored = await request.text();
+      return Response.json({ ok: true });
+    }
+    if (path.endsWith("/plan-state-metadata")) return Response.json(plannedOn);
+    if (path.endsWith("/source-archive/restore")) return Response.json({ ok: true });
+    if (request.method !== "POST") return Response.json({ error: "absent" }, { status: 404 });
+    const { action } = await request.json() as { action: string };
+    submitted.push(action);
+    return Response.json(action === "plan" ? { status: "succeeded", planDigest,
+      planArtifact: { kind: "runner-local", ref: "runner-local://tfplan", digest: planDigest } }
+      : { status: "succeeded", exitCode: 0, outputs: {} });
+  };
+  const client = { async fetch(request: Request) {
+    const match = /^\/v1\/tasks\/([a-f0-9]{64})\//u.exec(new URL(request.url).pathname);
+    const task = new URL(request.url).pathname.endsWith("/verify")
+      ? [...tasks.values()][0] : tasks.get(`sha256:${match?.[1]}`);
+    return task ? task.host.fetch(request) : new Response(null, { status: 404 });
+  } };
+  const sourceBucket = new MemoryBucket();
+  // The reused archive of an app installed before it owned its Source.
+  const installedArchive = "workspaces/spc_1/sources/source_1/snapshots/snap_1/source.tar.zst";
+  await sourceBucket.put(installedArchive, archiveBytes);
+  const env = { R2_SOURCE: sourceBucket, R2_STATE: state, R2_ARTIFACTS: stored,
+    TAKOSUMI_SECRET_STORE_PASSPHRASE: "test-passphrase-for-runner-state",
+    TAKOSUMI_TAKOFORM_RUNNER_MODE: "required" } as unknown as CloudflareWorkerEnv;
+  const runnerProfile = { ...createDefaultRunnerProfiles(1)[0]!, id: profileId, executorId: "executor_1",
+    executionEvidenceAuthority: authority };
+  const contexts = new Map<string, MemoryStorage>();
+  const launch = remoteConnectionLauncher(env, { origin: "https://customer-runner.internal", client, profileId,
+    imageDigest, launchAuthority: "private-container-host-v1", accountId, imageName,
+    contextForRun: async id => {
+      if (!contexts.has(id)) contexts.set(id, new MemoryStorage());
+      return { storage: contexts.get(id) } as unknown as ContainerHostContext;
+    } });
+  const base = { connectionId: "conn_1", ownerAccountId: "owner", workspaceId: "spc_1", executorId: "executor_1",
+    imageDigest, capsuleId: "cap_1", requestedBy: "owner", profileId, connectionRevision: "revision_1" };
+  const root = "apps/cap_1";
+  const stateRef = (generation: number) =>
+    `${root}/environments/production/state-versions/${String(generation).padStart(8, "0")}.tfstate.enc`;
+  const scope = (generation: number, prior: number) => ({ subject: { kind: "capsule" as const, id: "cap_1" },
+    workspaceId: "spc_1", capsuleId: "cap_1", environment: "production", generation, stateRef: stateRef(generation),
+    ...(prior ? { priorState: { generation: prior, stateRef: stateRef(prior), createdByRunId: `apply_${prior}`,
+      digest: `sha256:${createHash("sha256").update(serial(prior)).digest("hex")}` } } : {}) });
+  const start = async (invocation: Record<string, unknown> & { runId: string },
+    use: Parameters<typeof launch>[2]) => {
+    const approvalId = `approval_${invocation.runId}`;
+    await hostedTask(tasks, guest, invocation, approvalId);
+    return launch(invocation as never, { runLease: { runId: invocation.runId, leaseToken: "lease" },
+      approvalExpiresAt: Date.now() + 120_000, checkClaim: async () => {} }, use,
+    { executionApproved: true, spendingApproved: true, approvalId, expiresAt: Date.now() + 120_000 });
+  };
+  for (const [index, [operation, origin]] of ([["create"], ["update"], ["update", "rollback"], ["destroy"]] as
+    [string, string?][]).entries()) {
+    const generation = index + 1;
+    const planRunId = `plan_${generation}`;
+    const planRun = { id: planRunId, workspaceId: "spc_1", capsuleId: "cap_1", runnerProfileId: profileId, operation,
+      ownershipEpoch: 0, appManagementEpoch: 0, requiredProviders: [],
+      runnerAssignment: { selfManaged: true, connectionBacked: true },
+      ...(origin ? { origin: { kind: origin, stateVersionId: "state_1" } } : {}) };
+    const sourceArchive = { ref: installedArchive, digest: archiveDigest };
+    restored = undefined;
+    const planned = await start({ ...base, runId: planRunId, planRunId, phase: "plan" },
+      async runner => runner.plan({ planRun, runnerProfile, variables: {}, sourceArchive,
+        stateScope: scope(index, index) } as never)) as { planArtifact: unknown };
+    expect(restored).toBe(index ? new TextDecoder().decode(serial(index)) : undefined);
+    plannedOn = { lineage: index ? "app" : "", serial: index };
+    guestState = serial(generation);
+    const phase = operation === "destroy" ? "destroy" as const : "apply" as const;
+    const applyRunId = `apply_${generation}`;
+    const job = { planRun: { ...planRun, planDigest }, runnerProfile, sourceArchive,
+      applyRun: { id: applyRunId, planRunId, workspaceId: "spc_1", capsuleId: "cap_1", runnerProfileId: profileId,
+        operation, ownershipEpoch: 0, appManagementEpoch: 0 },
+      planArtifact: planned.planArtifact, stateScope: scope(generation, index), executionEvidenceAuthority: authority,
+      executionEvidenceCommit: { stateVersionId: `state_${generation}`,
+        ...(phase === "destroy" ? { destroyed: true } : { outputId: `out_${generation}` }) },
+      ...(phase === "destroy" ? {} : { rawOutputRef: `${root}/runs/${applyRunId}/outputs.raw.json.enc` }) };
+    await start({ ...base, runId: applyRunId, planRunId, phase },
+      async runner => phase === "destroy" ? runner.destroy!(job as never) : runner.apply(job as never));
+    expect(state.objects.has(stateRef(generation))).toBe(true);
+  }
+  expect(submitted).toEqual(["plan", "apply", "plan", "apply", "plan", "apply", "plan", "destroy"]);
 });

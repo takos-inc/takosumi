@@ -6,8 +6,11 @@ import {
   runnerTaskGuestRunId,
   sourceTaskPhase,
   RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER,
+  RUNNER_TASK_REFUSAL_HEADER,
+  RUNNER_TASK_REFUSAL_NONCE_HEADER,
   validRunnerTaskTicket,
   verifiedCompatibilityAttachment,
+  type RunnerTaskRefusalReason,
   type RunnerTaskTicket,
 } from "../shared/runner-task-protocol.ts";
 import {
@@ -73,10 +76,19 @@ const MAX_RELAY_BYTES = 64 * 1024 * 1024;
 const STARTUP_MS = 30_000;
 const PORT = 8080;
 
+const REFUSALS: Readonly<Record<number, RunnerTaskRefusalReason>> = {
+  400: "runner_task_request_invalid", 403: "runner_task_not_authorized", 404: "runner_task_route_unknown",
+  405: "runner_task_route_unknown", 409: "runner_task_conflict", 413: "runner_task_too_large",
+};
+
 class Refusal extends Error {
-  constructor(readonly status: number) { super("customer_runner_refused"); }
+  readonly reason: RunnerTaskRefusalReason;
+  constructor(readonly status: number, reason?: RunnerTaskRefusalReason) {
+    super("customer_runner_refused");
+    this.reason = reason ?? REFUSALS[status] ?? "runner_task_host_unavailable";
+  }
 }
-function refuse(status = 403): never { throw new Refusal(status); }
+function refuse(status = 403, reason?: RunnerTaskRefusalReason): never { throw new Refusal(status, reason); }
 
 function config(env: CustomerRunnerHostEnv) {
   const { CUSTOMER_RUNNER_IMAGE_NAME: imageName, CUSTOMER_RUNNER_IMAGE_DIGEST: imageDigest,
@@ -298,7 +310,7 @@ export function createCustomerRunnerHost(Base: new (ctx: CustomerRunnerHostConte
           let submittedLockDigest: string | undefined;
           if (kind === "submit") {
             const envelope = await readBoundedJson(request.clone(), MAX_JOB_BYTES);
-            if (!runnerTaskJobMatches(ticket, path, envelope, task.invocation)) refuse(400);
+            if (!runnerTaskJobMatches(ticket, path, envelope, task.invocation)) refuse(400, "runner_task_job_mismatch");
             if (!sourceTaskPhase(ticket.phase)) {
               const digestValue = reviewedProviderLockDigest(envelope);
               const marker = request.headers.get(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER);
@@ -359,8 +371,13 @@ export function createCustomerRunnerHost(Base: new (ctx: CustomerRunnerHostConte
         }
         refuse(404);
       } catch (error) {
-        return new Response(null, { status: error instanceof Refusal ? error.status : 503,
-          headers: { "cache-control": "no-store" } });
+        const { status, reason } = error instanceof Refusal ? error : new Refusal(503);
+        const action = TASK_PATH.exec(new URL(request.url).pathname)?.[2]?.split("/")[0];
+        console.warn("Customer Runner Host refused a request", { action, status, reason });
+        const nonce = request.headers.get(RUNNER_TASK_REFUSAL_NONCE_HEADER);
+        return new Response(null, { status, headers: { "cache-control": "no-store",
+          ...(nonce && /^[a-f0-9-]{36}$/u.test(nonce)
+            ? { [RUNNER_TASK_REFUSAL_HEADER]: `${nonce} ${reason}` } : {}) } });
       }
     }
 

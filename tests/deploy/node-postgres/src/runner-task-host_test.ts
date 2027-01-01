@@ -294,9 +294,13 @@ test("private Docker host approves exact source and compatibility task identitie
         expiresAt: approval.expiresAt, approvalDigest: await stableJsonDigest(approval.approvalId) };
       expect((await send("open", ticket)).status).toBe(201);
       expect((await send("relay/runs/other", {})).status).toBe(409);
+      const installed = { id: "snap_installed", resolvedCommit: "a".repeat(40),
+        archiveRef: `workspaces/${invocation.workspaceId}/sources/${invocation.sourceId}/snapshots/snap_installed/source.tar.zst`,
+        archiveDigest: "sha256:"+"3".repeat(64), archiveSizeBytes: 1,
+        repositoryModules: { status: "ready", scopePath: ".", modules: [] } };
       const request = phase === "source_sync"
         ? { action: "source_sync", runId, source: { url: invocation.sourceUrl,
-            ref: invocation.sourceRef, path: invocation.sourcePath }, archiveRef }
+            ref: invocation.sourceRef, path: invocation.sourcePath }, archiveRef, reuseSnapshot: installed }
         : { sourceArchive: { ref: archiveRef, digest: invocation.sourceArchiveDigest },
             source: { modulePath: "." }, allowedProviders: invocation.allowedProviders };
       const envelope = { kind: "takosumi.opentofu-run@v1", runId,
@@ -313,6 +317,8 @@ test("private Docker host approves exact source and compatibility task identitie
           { ...request, reuseSnapshot: { id: "snap_other", resolvedCommit: "a".repeat(40),
             archiveRef: "apps/other/snapshots/snap_other/source.tar.zst",
             archiveDigest: "sha256:"+"3".repeat(64), archiveSizeBytes: 1 } },
+          { ...request, reuseSnapshot: { ...installed, repositoryModules: { status: "ready", scopePath: "../other", modules: [] } } },
+          { ...request, reuseSnapshot: { ...installed, unreviewed: true } },
         ]) expect((await send(`relay/runs/${runId}`, { ...envelope, request: bad })).status).toBe(400);
       } else {
         for (const bad of [
