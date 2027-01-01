@@ -1082,7 +1082,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
     <Show when={capsule() && app() ? { inst: capsule()!, view: app()! } : undefined}>
       {(loaded) => {
         const view = () => loaded().view;
-        const statusPill = () => appStatusPill(view());
+        const attentionResolved = () => workspace()?.attentionResolved(view()) === true;
+        const statusPill = () => attentionResolved() ? undefined : appStatusPill(view());
         const sourceModulePath = () => {
           if (!isOwner() || !installedWithoutScreens(view()) || appViewIncomplete(view(), "version") || updateAvailable(view())) return;
           const path = view().configuredModulePath;
@@ -1180,7 +1181,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                   <Show when={sourceModulePath()}>
                     {(path) => <p class="ap-muted ap-source-path" data-testid="app-source-module">{t("app.source.modulePath", { path: path() })}</p>}
                   </Show>
-                  <Show when={(view().state !== "installed" || view().primaryAction !== "open") &&
+                  <Show when={!attentionResolved() && (view().state !== "installed" || view().primaryAction !== "open") &&
                     statusPill()?.label !== "apps.state.needsAttention" &&
                     !(view().state === "installed" && view().progress.review) &&
                     appStateSentence(view()) !== "app.state.sentence.ready"}>

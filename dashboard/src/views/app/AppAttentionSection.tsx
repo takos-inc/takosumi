@@ -153,6 +153,8 @@ export default function AppAttentionSection(props: {
   readonly initialRetry?: InitialRetryScope;
   /** Exact partial install whose quote/review is currently being resumed. */
   readonly initialRetryInProgress?: InitialRetryScope;
+  /** A change was applied after this app view was read, so its failed runs are out of date. */
+  readonly runFailuresResolved?: boolean;
   readonly checkingRetry?: boolean;
   readonly retryTermsUnavailable?: boolean;
   readonly actions: AttentionActions;
@@ -221,7 +223,8 @@ export default function AppAttentionSection(props: {
     props.startingAction === "retry" && !!props.initialRetryInProgress?.partialStateVersionId;
   const cards = createMemo(() =>
     consolidateAttentionProblems(
-      app().problems.filter(problem => !hideResumedPartialInstallFailure(problem)),
+      app().problems.filter(problem => !hideResumedPartialInstallFailure(problem) &&
+        !(props.runFailuresResolved && problem.code === "run_failed")),
       uninstallFailed(),
       Boolean(uninstallConnectionNotice()),
     ),

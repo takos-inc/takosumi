@@ -196,14 +196,25 @@ export function appRunHistory(input: {
     const snapshotId = snapshotIdOf(run, runsById);
     const label = labelFor(version, snapshotId);
     const plan = run.planRunId ? runsById.get(run.planRunId) : undefined;
+    const earlier = version
+      ? versionsByGeneration.filter((item) => item.generation < version.generation)
+      : [];
+    // A failed Apply can keep a partial State. Resuming it is planned as a
+    // rollback to that State, but returns to no completed version.
+    const partial = (item: PublicStateVersion | undefined) =>
+      item !== undefined && runsById.get(item.createdByRunId)?.status === "failed";
+    const last = earlier.at(-1);
     if (plan?.type === "plan" && plan.capsuleId === run.capsuleId &&
-      plan.workspaceId === run.workspaceId && plan.origin?.kind === "rollback") {
+      plan.workspaceId === run.workspaceId && plan.origin?.kind === "rollback" &&
+      !(plan.origin.stateVersionId === last?.id && partial(last))) {
       return { kind: "rollback", ...(label ? { version: label } : {}) };
     }
-    if (version?.generation === 1) return { kind: "install", ...(label ? { version: label } : {}) };
-    const previous = version
-      ? [...versionsByGeneration].reverse().find((item) => item.generation < version.generation)
-      : undefined;
+    // The first completed Apply is the install, once every earlier State is
+    // known to come from a failed one.
+    if (version && earlier.length === version.generation - 1 && earlier.every(partial)) {
+      return { kind: "install", ...(label ? { version: label } : {}) };
+    }
+    const previous = earlier.filter((item) => !partial(item)).at(-1);
     const previousSnapshot = previous
       ? snapshotIdOf(runsById.get(previous.createdByRunId), runsById)
       : undefined;

@@ -344,6 +344,8 @@ export interface AppWorkspaceHandle {
   readonly primaryLabel: (view: CapsuleAppView) => MessageKey | undefined;
   readonly primaryOpenInPlace: (view: CapsuleAppView) => boolean;
   readonly primaryBusy: (view: CapsuleAppView) => boolean;
+  /** This view needed attention only for a failure that a later change resolved. */
+  readonly attentionResolved: (view: CapsuleAppView) => boolean;
   readonly overviewUninstallBusy: () => boolean;
   readonly overviewUninstallBlocked: (view: CapsuleAppView) => boolean;
   readonly runPrimary: (view: CapsuleAppView) => void;
@@ -1443,8 +1445,16 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     setAutoOpenHeld(true);
     void refreshAll().finally(() => setAutoOpenHeld(false));
   };
+  // The app view held when a change finished applying can still name the
+  // failure that change resolved. Only a newer view may report it again.
+  const [viewBeforeDone, setViewBeforeDone] = createSignal<CapsuleAppView>();
+  const runFailuresResolved = (view: CapsuleAppView) => viewBeforeDone() === view;
+  const attentionResolved = (view: CapsuleAppView) =>
+    runFailuresResolved(view) && view.problems.some((problem) => problem.code === "run_failed") &&
+    view.problems.every((problem) => problem.code === "run_failed" || problem.severity === "info");
   const finishReview = (active: ActiveReview) => {
     const shouldRestore = reviewHasOrLostFocus();
+    setViewBeforeDone(app());
     dismissedRuns.add(active.initialRunId ?? active.planRunId);
     setInitialRetryInProgress(undefined);
     setReview(undefined);
@@ -2977,6 +2987,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     customerRetryRunId={customerRetryRunId()}
                     initialRetry={initialRetry()}
                     initialRetryInProgress={initialRetryInProgress()}
+                    runFailuresResolved={runFailuresResolved(view())}
                     checkingRetry={retryPreview.loading}
                     retryTermsUnavailable={retryTermsUnavailable()}
                     actions={{
@@ -3029,6 +3040,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     primaryLabel,
     primaryOpenInPlace,
     primaryBusy,
+    attentionResolved,
     overviewUninstallBusy,
     overviewUninstallBlocked,
     runPrimary,

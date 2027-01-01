@@ -456,6 +456,61 @@ describe("history", () => {
     expect(forPlan({ ...plan, id: "plan_unrelated" })?.kind).toBe("version");
   });
 
+  // The server plans a resume as a rollback to the State the failed Apply kept.
+  const resume = (id: string, stateVersionId: string, snapshotId: string, day: string) => [
+    run({ id: `apply_${id}`, type: "apply", status: "succeeded", planRunId: `plan_${id}`, sourceSnapshotId: snapshotId, createdAt: `${day}T00:01:00.000Z` }),
+    run({ id: `plan_${id}`, type: "plan", status: "succeeded", sourceSnapshotId: snapshotId, origin: { kind: "rollback", stateVersionId }, createdAt: `${day}T00:00:00.000Z` }),
+  ];
+  const failedApply = (id: string, snapshotId: string, day: string) =>
+    run({ id, type: "apply", status: "failed", errorCode: "runner_apply_failed", sourceSnapshotId: snapshotId, createdAt: `${day}T00:01:00.000Z` });
+  const kindOf = (input: Parameters<typeof appRunHistory>[0], runId: string) =>
+    appRunHistory(input).find((event) => event.runId === runId)?.kind;
+
+  test("a first install resumed after it stopped part-way reads as the install", () => {
+    const input = {
+      runs: [...resume("resumed", "sv_1", "snap_1", "2026-10-02"), failedApply("apply_first", "snap_1", "2026-10-01")],
+      stateVersions: [
+        stateVersion("sv_1", 1, "apply_first", "2026-10-01T00:02:00.000Z"),
+        stateVersion("sv_2", 2, "apply_resumed", "2026-10-02T00:02:00.000Z"),
+      ],
+      snapshots,
+    };
+    expect(appRunHistory(input).map((event) => [event.kind, event.version, event.runId])).toEqual([
+      ["install", "v1.0.0 · aaaaaaa", "apply_resumed"],
+      ["apply_failed", undefined, "apply_first"],
+    ]);
+    // Without the failed Apply there is no evidence that this was the install.
+    expect(kindOf({ ...input, runs: input.runs.slice(0, 2) }, "apply_resumed")).toBe("rollback");
+  });
+
+  test("an update resumed after a failure stays an update, and a real rollback keeps its label", () => {
+    const installed = run({ id: "apply_1", type: "apply", status: "succeeded", sourceSnapshotId: "snap_1", createdAt: "2026-10-01T00:01:00.000Z" });
+    const input = {
+      runs: [
+        ...resume("back", "sv_1", "snap_1", "2026-10-04"),
+        ...resume("resumed", "sv_2", "snap_2", "2026-10-03"),
+        failedApply("apply_update", "snap_2", "2026-10-02"),
+        installed,
+      ],
+      stateVersions: [
+        stateVersion("sv_1", 1, "apply_1", "2026-10-01T00:02:00.000Z"),
+        stateVersion("sv_2", 2, "apply_update", "2026-10-02T00:02:00.000Z"),
+        stateVersion("sv_3", 3, "apply_resumed", "2026-10-03T00:02:00.000Z"),
+        stateVersion("sv_4", 4, "apply_back", "2026-10-04T00:02:00.000Z"),
+      ],
+      snapshots,
+    };
+    expect(kindOf(input, "apply_resumed")).toBe("update");
+    expect(kindOf(input, "apply_back")).toBe("rollback");
+    // Going back right after a failed update is still a rollback.
+    const direct = {
+      ...input,
+      runs: [...resume("back", "sv_1", "snap_1", "2026-10-04"), failedApply("apply_update", "snap_2", "2026-10-02"), installed],
+      stateVersions: [input.stateVersions[0]!, input.stateVersions[1]!, stateVersion("sv_3", 3, "apply_back", "2026-10-04T00:02:00.000Z")],
+    };
+    expect(kindOf(direct, "apply_back")).toBe("rollback");
+  });
+
   test("a removal, a recovery and work under way read as such", () => {
     const events = appRunHistory({
       runs: [
