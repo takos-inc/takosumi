@@ -4802,7 +4802,7 @@ function assertPlatformWorkerCodeInputUnchanged(
   }
 }
 
-function platformWorkerCodeWithoutMigrations(source: string): string {
+export function platformWorkerCodeWithoutMigrations(source: string): string {
   let removed = 0;
   let skipping = false;
   const projected = source
@@ -10684,7 +10684,7 @@ export function runPlatformStartupRead(
   return requiredCommand(argv, undefined, cwd, environment, timeoutMs);
 }
 
-async function requiredCommand(
+export async function requiredCommand(
   argv: readonly string[],
   stdin?: Uint8Array,
   cwd = ROOT,

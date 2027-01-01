@@ -133,6 +133,13 @@ export async function readProductionServingVersion(
   return id;
 }
 
+/** A zone route overrides a custom domain, so a pattern that matches a hostname
+ * matters even when another Worker owns it. */
+export function routePatternCoversHost(pattern: unknown, hostname: string): boolean {
+  const host = String(pattern).replace(/^[a-z*]+:\/\//u, "").split("/")[0]!;
+  return new RegExp(`^${host.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u").test(hostname);
+}
+
 /** The Worker that holds a public hostname: the lane's own or maintenance. */
 export function productionHostOwner(
   domains: readonly ProductionRecord[], hostname: string, worker: string, fail: ProductionFail,

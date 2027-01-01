@@ -20,6 +20,7 @@ import {
   ProductionSecretsChangedError,
   readProductionServingVersion,
   readProductionSource,
+  routePatternCoversHost,
   VERSION_ID,
 } from "./lib/production-worker-provider.ts";
 import { assertPlatformLoginAdmission } from "./platform-login-admission.ts";
@@ -193,19 +194,12 @@ async function readRoute(runtime: WebProductionRuntime) {
   return { state, service, crons, fixed: {
     // Only what can change the Web itself. Another product may attach its own hostname at any time.
     domains: domains.filter((entry) => entry.service === WORKER || entry.hostname === HOST),
-    routes: routes.filter((entry) => entry.script === WORKER || routeCoversHost(entry.pattern)),
+    routes: routes.filter((entry) => entry.script === WORKER || routePatternCoversHost(entry.pattern, HOST)),
     crons, subdomain, settings,
   } };
 }
 
 const hostOwner = (domains: readonly ProductionRecord[]) => productionHostOwner(domains, HOST, WORKER, fail);
-
-/** A zone route overrides a custom domain, so a pattern that matches the Web
- * hostname matters even when another Worker owns it. */
-function routeCoversHost(pattern: unknown): boolean {
-  const host = String(pattern).replace(/^[a-z*]+:\/\//u, "").split("/")[0]!;
-  return new RegExp(`^${host.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u").test(HOST);
-}
 
 async function readCrons(runtime: WebProductionRuntime): Promise<string[]> {
   const value = await runtime.request("GET", `${SCRIPT}/schedules`);
