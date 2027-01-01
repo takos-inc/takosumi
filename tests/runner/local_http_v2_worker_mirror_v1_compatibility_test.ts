@@ -20,6 +20,7 @@ import {
   type RunRootOwnership,
 } from "../../runner/lib/run_root_ownership.ts";
 import { PreparationV2ChildSupervisor } from "../../runner/lib/preparation_v2_child_supervisor.ts";
+import { savedPlanFixture } from "./saved_plan_fixture.ts";
 
 const mode = Bun.argv[2];
 
@@ -158,12 +159,12 @@ if (mode !== "--worker-mirror-v1-supervisor" &&
         "takosumi.local-mutation-preparation@v2",
       );
 
-      const successRequest = await applyRequest(successRunId, "plan-bytes-success", fakeBin);
+      const successRequest = await applyRequest(successRunId, savedPlanFixture("success"), fakeBin);
       const successResult = await runWorkerMirrorV1Apply(
         base,
         successRunId,
         successRequest,
-        "plan-bytes-success",
+        savedPlanFixture("success"),
       );
       expect(successResult.response.status).toBe(200);
       expect(successResult.body.status).toBe("succeeded");
@@ -183,12 +184,12 @@ if (mode !== "--worker-mirror-v1-supervisor" &&
       expect((await postV1Apply(base, successRunId, successRequest, successResult.token)).status)
         .toBe(409);
 
-      const failedRequest = await applyRequest(failedRunId, "plan-bytes-failed", fakeBin);
+      const failedRequest = await applyRequest(failedRunId, savedPlanFixture("failed"), fakeBin);
       const failedResult = await runWorkerMirrorV1Apply(
         base,
         failedRunId,
         failedRequest,
-        "plan-bytes-failed",
+        savedPlanFixture("failed"),
       );
       expect(failedResult.response.status).toBe(500);
       expect(failedResult.body.providerExecutionFailure).toEqual({
@@ -209,12 +210,12 @@ if (mode !== "--worker-mirror-v1-supervisor" &&
 
       // The reservation is consumed before apply preflight. A digest mismatch
       // creates an unknown/indeterminate outcome, not a retryable v2 claim.
-      const unknownRequest = await applyRequest(unknownRunId, "wrong-plan-digest-bytes", fakeBin);
+      const unknownRequest = await applyRequest(unknownRunId, savedPlanFixture("reviewed"), fakeBin);
       const unknownResult = await runWorkerMirrorV1Apply(
         base,
         unknownRunId,
         unknownRequest,
-        "uploaded-plan-bytes",
+        savedPlanFixture("another"),
       );
       expect(unknownResult.response.status).toBe(500);
       const unknownReadback = await completionGet(
@@ -259,9 +260,8 @@ function newRunId(label: string): string {
   return `v1v2_${label}_${crypto.randomUUID().replaceAll("-", "")}`;
 }
 
-async function applyRequest(runId: string, planBytes: string, fakeBin: string) {
+async function applyRequest(runId: string, planBytes: Uint8Array<ArrayBuffer>, fakeBin: string) {
   const selected = await selectOpenTofuToolchain({ requirements: [] });
-  const bytes = new TextEncoder().encode(planBytes);
   return {
     request: {
       applyRun: { id: runId },
@@ -278,7 +278,7 @@ async function applyRequest(runId: string, planBytes: string, fakeBin: string) {
       planArtifact: {
         kind: "runner-local",
         ref: `runner-local://${runId}/tfplan`,
-        digest: await digestBytes(bytes),
+        digest: await digestBytes(planBytes),
         tofuVersion: selected.version,
         tofuSha256: await digestBytes(await readFile(join(fakeBin, "tofu"))),
       },
@@ -293,7 +293,7 @@ async function runWorkerMirrorV1Apply(
   base: string,
   runId: string,
   prepared: Awaited<ReturnType<typeof applyRequest>>,
-  uploadedPlanBytes: string,
+  uploadedPlanBytes: Uint8Array<ArrayBuffer>,
 ) {
   const uploaded = await fetch(`${base}/runs/${runId}/artifacts/tfplan`, {
     method: "PUT",

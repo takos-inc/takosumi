@@ -651,12 +651,85 @@ export async function materializeRemoteModules(options: RemoteModuleMaterializeO
   }
 }
 
-/** Verify every installed byte and native modules.json before any OpenTofu command. */
+/** Remove every OpenTofu data directory from a fresh checkout, before the Runner writes its own. */
+export async function removeSourceDataDirectories(root: string, signal?: AbortSignal): Promise<void> {
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    signal?.throwIfAborted();
+    const path = join(root, entry.name);
+    if (entry.name === ".terraform") await rm(path, { recursive: true, force: true });
+    else if (entry.isDirectory() && entry.name !== ".git") await removeSourceDataDirectories(path, signal);
+  }
+}
+
+/**
+ * Leave only module state that the Runner sealed for exactly this source.
+ * OpenTofu trusts whatever its data directory says about modules, providers and
+ * the backend, so a stored source or a source build must not provide any of it.
+ * Without the directory, OpenTofu loads the modules that the source itself
+ * names, and a remote module without a seal stays unresolved and is refused.
+ *
+ * The same holds for a State file. A Run restores its own State after this, and
+ * a first Plan would delete what the file of a source calls its resources.
+ */
+export async function retainSealedModules(selectedRoot: string): Promise<void> {
+  await rm(join(selectedRoot, "terraform.tfstate"), { recursive: true, force: true });
+  const dataDirectory = join(selectedRoot, ".terraform");
+  const sealed = await verifyMaterializedRemoteModules(selectedRoot).catch(() => null);
+  if (!sealed) return await rm(dataDirectory, { recursive: true, force: true });
+  for (const name of await readdir(dataDirectory)) {
+    if (name !== "modules") await rm(join(dataDirectory, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * The index decides which directory OpenTofu loads for a call, so it may only
+ * repeat the configuration: a local call loads the directory it names, a remote
+ * call loads its own installed package, and there is no other entry. `reviewed`
+ * is the directory that the configuration graph reads for the same call. It can
+ * be another installed copy of the package, which then needs the same bytes.
+ */
+async function assertIndexMatchesConfiguration(root: string, lock: RemoteModuleLock): Promise<void> {
+  const mismatch = () => new Error("OpenTofu module index does not match the source configuration");
+  const packages = ".terraform/modules/";
+  const content = (key: string) => JSON.stringify(lock.files.flatMap((file) =>
+    file.path.startsWith(`${key}/`) ? [[file.path.slice(key.length), file.sha256, file.mode]] : []));
+  const sameModule = (dir: string, reviewed: string) => {
+    if (dir === reviewed) return true;
+    if (!dir.startsWith(packages) || !reviewed.startsWith(packages)) return false;
+    const [key, ...path] = dir.slice(packages.length).split("/");
+    const [otherKey, ...otherPath] = reviewed.slice(packages.length).split("/");
+    return path.join("/") === otherPath.join("/") && content(key!) === content(otherKey!);
+  };
+  const entries = new Map(lock.modules.map((entry) => [entry.key, entry]));
+  const queue = [{ key: "", dir: ".", reviewed: "." }];
+  for (const parent of queue) {
+    const { complete, calls } = readOpenTofuModuleCalls(await moduleConfigFiles(resolve(root, parent.dir), root));
+    if (!complete) throw mismatch();
+    for (const call of calls) {
+      const key = parent.key ? `${parent.key}.${call.name}` : call.name;
+      const entry = entries.get(key);
+      if (!entry || entry.source !== call.source || entry.version !== call.version) throw mismatch();
+      const local = (directory: string) => relativeModuleDirectory(root, resolve(root, directory, call.source));
+      const reviewed = sourceIsLocal(call.source) ? local(parent.reviewed)
+        : lock.remoteModuleDirectories[`${parent.reviewed}\0${call.name}`];
+      const expected = sourceIsLocal(call.source) ? entry.dir === local(parent.dir)
+        : `${entry.dir}/`.startsWith(`${packages}${key}/`);
+      if (!expected || reviewed === undefined || !sameModule(entry.dir, reviewed)) throw mismatch();
+      queue.push({ key, dir: entry.dir, reviewed });
+    }
+  }
+  if (queue.length !== lock.modules.length) throw mismatch();
+}
+
+/** Verify every installed byte and the native module index before any OpenTofu command. */
 export async function verifyMaterializedRemoteModules(
   snapshotRoot: string,
   selectedModuleDirectory = ".",
-): Promise<{ remoteModuleDirectories: Readonly<Record<string, string>> } | null> {
-  const selectedRoot = moduleDirectory(resolve(snapshotRoot), selectedModuleDirectory);
+): Promise<{
+  readonly remoteModuleDirectories: Readonly<Record<string, string>>;
+  readonly lockDigest: string;
+} | null> {
+  const selectedRoot = await realpath(moduleDirectory(resolve(snapshotRoot), selectedModuleDirectory));
   const modulesRoot = join(selectedRoot, ".terraform", "modules");
   let info;
   try { info = await lstat(modulesRoot); }
@@ -664,7 +737,9 @@ export async function verifyMaterializedRemoteModules(
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
     throw error;
   }
-  if (!info.isDirectory()) throw new Error("OpenTofu module cache is not a directory");
+  if (!info.isDirectory() || await realpath(modulesRoot) !== modulesRoot) {
+    throw new Error("OpenTofu module cache is not a directory");
+  }
   const lockPath = join(modulesRoot, LOCK_NAME);
   let lockInfo;
   try { lockInfo = await lstat(lockPath); }
@@ -675,8 +750,9 @@ export async function verifyMaterializedRemoteModules(
   if (!lockInfo.isFile() || lockInfo.size > 4 * 1024 * 1024) {
     throw new Error("OpenTofu module lock is not a bounded regular file");
   }
+  const lockBytes = await readFile(lockPath);
   let lock: RemoteModuleLock;
-  try { lock = JSON.parse(await readFile(lockPath, "utf8")) as RemoteModuleLock; }
+  try { lock = JSON.parse(lockBytes.toString("utf8")) as RemoteModuleLock; }
   catch { throw new Error("OpenTofu module lock is invalid"); }
   if (lock.format !== LOCK_FORMAT || !Array.isArray(lock.modules) ||
     !Array.isArray(lock.files) || !lock.remoteModuleDirectories ||
@@ -707,21 +783,20 @@ export async function verifyMaterializedRemoteModules(
         (typeof entry.archiveSha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.archiveSha256))) ||
       (entry.resolvedCommit !== undefined && entry.archiveSha256 !== undefined) ||
       (entry.key !== "" && !entry.key.split(".").every((part: string) => MODULE_NAME.test(part))) ||
-      (entry.dir !== "." && (!entry.dir.startsWith(".terraform/modules/") &&
-        !inside(selectedRoot, resolve(selectedRoot, entry.dir))))) {
+      !(await isPhysicalModuleDirectory(selectedRoot, entry.dir))) {
       throw new Error("OpenTofu module lock graph entry is invalid");
     }
     moduleKeys.add(entry.key);
   }
   if (!moduleKeys.has("")) throw new Error("OpenTofu module lock lacks root");
-  const native = JSON.parse(await readFile(join(modulesRoot, "modules.json"), "utf8")) as {
-    Modules?: unknown;
-  };
+  // OpenTofu reads JSON keys less strictly, so the index must be exactly the
+  // text that the Runner writes for these entries.
+  const native = await readFile(join(modulesRoot, "modules.json"), "utf8");
   const expectedNative = lock.modules.map(({ resolvedCommit: _commit, archiveSha256: _archive, ...entry }) => ({
     Key: entry.key, Source: entry.source, Dir: entry.dir,
     ...(entry.version ? { Version: entry.version } : {}),
   }));
-  if (JSON.stringify(native.Modules) !== JSON.stringify(expectedNative)) {
+  if (native !== JSON.stringify({ Modules: expectedNative })) {
     throw new Error("OpenTofu native module index differs from sealed lock");
   }
   for (const [call, dir] of Object.entries(lock.remoteModuleDirectories)) {
@@ -731,18 +806,36 @@ export async function verifyMaterializedRemoteModules(
       throw new Error("OpenTofu remote module mapping is invalid");
     }
   }
-  return { remoteModuleDirectories: Object.freeze({ ...lock.remoteModuleDirectories }) };
+  await assertIndexMatchesConfiguration(selectedRoot, lock);
+  return { remoteModuleDirectories: Object.freeze({ ...lock.remoteModuleDirectories }),
+    lockDigest: digest(lockBytes) };
 }
 
-/** Project a sealed selected module's cache into a generated-root wrapper. */
+/** One canonical directory inside the root, with no `..` and no symbolic link on the way. */
+async function isPhysicalModuleDirectory(root: string, dir: string): Promise<boolean> {
+  const path = resolve(root, dir);
+  if (!inside(root, path) || relativeModuleDirectory(root, path) !== dir) return false;
+  try { return await realpath(path) === path && (await lstat(path)).isDirectory(); }
+  catch { return false; }
+}
+
+/**
+ * Project a sealed selected module's cache into a generated-root wrapper, whose
+ * files already exist and call the copied module at `./module`.
+ */
 export async function projectMaterializedRemoteModules(
   sourceModuleRoot: string,
   generatedRootDir: string,
-  childKey = "module",
 ): Promise<boolean> {
-  if (!MODULE_NAME.test(childKey)) throw new Error("Generated module key is invalid");
   const verified = await verifyMaterializedRemoteModules(sourceModuleRoot);
   if (!verified) return false;
+  const childDir = "module";
+  const wrapper = readOpenTofuModuleCalls(await moduleConfigFiles(generatedRootDir, generatedRootDir));
+  const childKey = wrapper.calls[0]?.name;
+  if (!wrapper.complete || wrapper.calls.length !== 1 || !childKey ||
+    wrapper.calls[0]!.source !== `./${childDir}`) {
+    throw new Error("Generated root does not call exactly the selected module");
+  }
   const sourceModulesRoot = join(sourceModuleRoot, ".terraform", "modules");
   const sourceLock = JSON.parse(await readFile(join(sourceModulesRoot, LOCK_NAME), "utf8")) as RemoteModuleLock;
   const destination = join(generatedRootDir, ".terraform", "modules");
@@ -756,11 +849,11 @@ export async function projectMaterializedRemoteModules(
   const stage = `${destination}.stage-${crypto.randomUUID()}`;
   await mkdir(stage, { recursive: true });
   const projectDir = (dir: string): string => {
-    if (dir === ".") return childKey;
+    if (dir === ".") return childDir;
     if (dir.startsWith(".terraform/modules/")) {
       return `.terraform/modules/${childKey}.${dir.slice(".terraform/modules/".length)}`;
     }
-    return `${childKey}/${safeRelative(dir)}`;
+    return `${childDir}/${safeRelative(dir)}`;
   };
   try {
     for (const file of sourceLock.files) {
@@ -775,7 +868,7 @@ export async function projectMaterializedRemoteModules(
     }
     const modules: RemoteModuleLock["modules"] = [
       { key: "", source: "", dir: "." },
-      { key: childKey, source: `./${childKey}`, dir: childKey },
+      { key: childKey, source: `./${childDir}`, dir: childDir },
       ...sourceLock.modules.filter((entry) => entry.key !== "").map((entry) => ({
         ...entry, key: `${childKey}.${entry.key}`, dir: projectDir(entry.dir),
       })),

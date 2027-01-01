@@ -8,8 +8,10 @@ import { expect, test } from "bun:test";
 import { workspaceForRun } from "../../runner/lib/artifacts.ts";
 import { runReviewedPlanApply } from "../../runner/lib/plan_apply.ts";
 import { runGuardedSourceBuild } from "../../runner/lib/source_build_guard.ts";
+import { savedPlanFixture } from "./saved_plan_fixture.ts";
 
 const PLAN = "reviewed-plan";
+const PLAN_ARCHIVE = savedPlanFixture(PLAN);
 const STATE = '{"secret":"state-value"}';
 
 async function withRun(run: (workspace: ReturnType<typeof workspaceForRun>, runId: string) => Promise<void>) {
@@ -88,7 +90,7 @@ test("Apply executes the reviewed Plan after a source build tried to replace it"
       const tofu = `#!/bin/bash
 case "$1" in
   init) exit 0 ;;
-  apply) cat "\${@: -1}" ;;
+  apply) sha256sum < "\${@: -1}" ;;
   version) printf '{"terraform_version":"1.12.0"}' ;;
   *) printf '{}' ;;
 esac
@@ -96,18 +98,19 @@ esac
       await writeFile(join(bin, "tofu"), tofu);
       await chmod(join(bin, "tofu"), 0o755);
       Bun.env.PATH = `${bin}:${oldPath ?? "/usr/bin:/bin"}`;
-      const digest = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
+      await writeFile(workspace.planPath, PLAN_ARCHIVE);
+      const digest = (content: string | Uint8Array) =>
+        `sha256:${createHash("sha256").update(content).digest("hex")}`;
       const result = await runReviewedPlanApply(runId, "apply", {
         planRun: {
           source: { kind: "git", url: "https://git.example.test/repo.git", commit: "1".repeat(40) },
           requiredProviders: [],
         },
-        planArtifact: { digest: digest(PLAN), tofuVersion: "1.12.0", tofuSha256: digest(tofu) },
+        planArtifact: { digest: digest(PLAN_ARCHIVE), tofuVersion: "1.12.0", tofuSha256: digest(tofu) },
         sourceBuild: build(`fs.writeFileSync("../tfplan", "replaced");` + OUTPUT),
       });
       expect(result.status).toBe("succeeded");
-      expect(result.stdout).toContain(PLAN);
-      expect(result.stdout).not.toContain("replaced");
+      expect(result.stdout).toContain(digest(PLAN_ARCHIVE).slice("sha256:".length));
     } finally {
       if (oldPath === undefined) delete Bun.env.PATH;
       else Bun.env.PATH = oldPath;

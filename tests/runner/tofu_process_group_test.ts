@@ -19,6 +19,7 @@ import {
 } from "../../runner/lib/plan_apply.ts";
 import { safeRunId } from "../../runner/lib/util.ts";
 import { registerRunBudget } from "../../runner/lib/run_deadline.ts";
+import { savedPlanFixture } from "./saved_plan_fixture.ts";
 
 const PROVIDER_SECRET = "tofu-descendant-provider-secret-0123456789abcdef";
 
@@ -183,6 +184,8 @@ async function createTofuDescendantFixture(
   );
   const previousPath = Bun.env.PATH;
   const tofuPath = join(fakeBin, "tofu");
+  const planFixture = join(fakeBin, "plan.fixture");
+  await writeFile(planFixture, savedPlanFixture());
   const hangPhase = options.hangPhase ?? "never";
   const descendantDelaySeconds = options.descendantDelaySeconds ?? 0.4;
 
@@ -227,7 +230,7 @@ case "$phase" in
       previous="$arg"
     done
     test -n "$out"
-    printf 'fake-plan' > "$out"
+    cp ${shellQuote(planFixture)} "$out"
     ;;
   show)
     printf '{"format_version":"1.2","resource_changes":[],"output_changes":{}}'

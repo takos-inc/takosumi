@@ -105,6 +105,8 @@ import {
   resourceChangesFromPlanJson,
   summaryFromPlanJson,
 } from "./plan_json_projection.ts";
+import { retainSealedModules } from "./remote_modules.ts";
+import { assertSavedPlanConfiguration } from "./saved_plan_configuration.ts";
 import { runGuardedSourceBuild } from "./source_build_guard.ts";
 import {
   selectOpenTofuToolchain,
@@ -183,29 +185,14 @@ export async function runGeneratedRootPlan(
     if (source.kind === "operator_module") {
       throw new Error("operator_module source requires operatorModule");
     }
-    await ensureSourceAvailable(source, workspace.sourceRoot);
-    buildLog = await runTimedSourceBuild(
-      sourceBuild,
+    const selected = await openSourceModule(
       workspace,
-      source.modulePath,
-      {
-        ...(commandContext.timeoutMs
-          ? { timeoutMs: commandContext.timeoutMs }
-          : {}),
-        ...(commandContext.signal ? { signal: commandContext.signal } : {}),
-      },
+      source,
+      sourceBuild,
+      commandContext,
       timer,
     );
-    const moduleDir = resolveModulePath(
-      workspace.sourceRoot,
-      source.modulePath,
-    );
-    await assertDirectory(moduleDir, "source module directory");
-    await assertRealPathInsideSourceRoot(
-      moduleDir,
-      workspace.sourceRoot,
-      "source module directory",
-    );
+    buildLog = selected.buildLog;
     const pinnedGitCommit =
       source.kind === "git"
         ? (source.commit ??
@@ -214,7 +201,7 @@ export async function runGeneratedRootPlan(
     sourceCommit = sourceCommit ?? pinnedGitCommit;
     await materializeGeneratedRootFromModule(
       workspace,
-      moduleDir,
+      selected.moduleDir,
       generatedRoot,
     );
   }
@@ -309,25 +296,12 @@ export async function runDirectRootPlan(
   const workspace = workspaceForRun(runId);
   const timer = new RunnerPhaseTimer();
   await mkdir(workspace.root, { recursive: true });
-  await ensureSourceAvailable(source, workspace.sourceRoot);
-  const buildLog = await runTimedSourceBuild(
-    sourceBuild,
+  const { moduleDir, buildLog } = await openSourceModule(
     workspace,
-    source.modulePath,
-    {
-      ...(commandContext.timeoutMs
-        ? { timeoutMs: commandContext.timeoutMs }
-        : {}),
-      ...(commandContext.signal ? { signal: commandContext.signal } : {}),
-    },
+    source,
+    sourceBuild,
+    commandContext,
     timer,
-  );
-  const moduleDir = resolveModulePath(workspace.sourceRoot, source.modulePath);
-  await assertDirectory(moduleDir, "source module directory");
-  await assertRealPathInsideSourceRoot(
-    moduleDir,
-    workspace.sourceRoot,
-    "source module directory",
   );
   await restoreUploadedState(workspace, moduleDir, request);
   await writeModuleInfo(workspace, moduleDir);
@@ -878,6 +852,7 @@ export async function runReviewedPlanApply(
     if (reviewedProviderLock.digest && afterInit?.digest !== reviewedProviderLock.digest) {
       throw new Error("OpenTofu dependency lock differs from reviewed Plan");
     }
+    await assertSavedPlanConfiguration(workspace.planPath, moduleDir);
     const providerInstallation = await providerInstallationEvidence(
       moduleDir,
       parseRequiredProviders(request),
@@ -1004,26 +979,12 @@ export async function restoreGeneratedRootApplyWorkspace(
     if (source.kind === "operator_module") {
       throw new Error("operator_module source requires operatorModule");
     }
-    await ensureSourceAvailable(source, workspace.sourceRoot);
-    await runTimedSourceBuild(
-      sourceBuild,
+    const { moduleDir } = await openSourceModule(
       workspace,
-      source.modulePath,
-      {
-        ...(context.timeoutMs ? { timeoutMs: context.timeoutMs } : {}),
-        ...(context.signal ? { signal: context.signal } : {}),
-      },
+      source,
+      sourceBuild,
+      context,
       timer,
-    );
-    const moduleDir = resolveModulePath(
-      workspace.sourceRoot,
-      source.modulePath,
-    );
-    await assertDirectory(moduleDir, "source module directory");
-    await assertRealPathInsideSourceRoot(
-      moduleDir,
-      workspace.sourceRoot,
-      "source module directory",
     );
     await materializeGeneratedRootFromModule(
       workspace,
@@ -1045,38 +1006,49 @@ export async function restoreDirectRootApplyWorkspace(
 ): Promise<string> {
   const workspace = workspaceForRun(runId);
   await mkdir(workspace.root, { recursive: true });
-  await ensureSourceAvailable(source, workspace.sourceRoot);
-  await runTimedSourceBuild(
-    sourceBuild,
+  const { moduleDir } = await openSourceModule(
     workspace,
-    source.modulePath,
-    {
-      ...(context.timeoutMs ? { timeoutMs: context.timeoutMs } : {}),
-      ...(context.signal ? { signal: context.signal } : {}),
-    },
+    source,
+    sourceBuild,
+    context,
     timer,
-  );
-  const moduleDir = resolveModulePath(workspace.sourceRoot, source.modulePath);
-  await assertDirectory(moduleDir, "source module directory");
-  await assertRealPathInsideSourceRoot(
-    moduleDir,
-    workspace.sourceRoot,
-    "source module directory",
   );
   await restoreUploadedState(workspace, moduleDir, request);
   await writeModuleInfo(workspace, moduleDir);
   return moduleDir;
 }
 
-async function runTimedSourceBuild(
-  sourceBuild: SourceBuildConfig | undefined,
+/**
+ * Open the selected module of the restored source, after its build. Every Plan
+ * and Apply obtains it here, so none of them sees module state that the Runner
+ * did not seal.
+ */
+async function openSourceModule(
   workspace: RunWorkspace,
-  modulePath: string | undefined,
-  options: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  source: OpenTofuModuleSource,
+  sourceBuild: SourceBuildConfig | undefined,
+  context: CommandContext,
   timer?: RunnerPhaseTimer,
-): Promise<string | undefined> {
-  if (!sourceBuild) return undefined;
-  const moduleDir = resolveModulePath(workspace.sourceRoot, modulePath);
-  const run = () => runGuardedSourceBuild(sourceBuild, workspace, moduleDir, options);
-  return timer ? await timer.measure("source_build", run) : await run();
+): Promise<{ readonly moduleDir: string; readonly buildLog: string | undefined }> {
+  await ensureSourceAvailable(source, workspace.sourceRoot);
+  const moduleDir = resolveModulePath(workspace.sourceRoot, source.modulePath);
+  const assertModule = async () => {
+    await assertDirectory(moduleDir, "source module directory");
+    await assertRealPathInsideSourceRoot(
+      moduleDir,
+      workspace.sourceRoot,
+      "source module directory",
+    );
+  };
+  await assertModule();
+  await retainSealedModules(moduleDir);
+  if (!sourceBuild) return { moduleDir, buildLog: undefined };
+  const build = () =>
+    runGuardedSourceBuild(sourceBuild, workspace, moduleDir, {
+      ...(context.timeoutMs ? { timeoutMs: context.timeoutMs } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    });
+  const buildLog = timer ? await timer.measure("source_build", build) : await build();
+  await assertModule();
+  return { moduleDir, buildLog };
 }

@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import {
   assertSafeArchiveObjectKey,
@@ -1016,6 +1016,89 @@ test("runSourceSync imports a pinned foreign-origin Gitlink without forwarding t
     expect(nextFetches.filter(line => line.startsWith("https://other.example/team/child.git:")).length)
       .toBe(priorForeignFetches + 1); // Gitlink only; remote OpenTofu module was not resolved again.
     await expect(stat(join(fixtureRoot, "runs", `${runId}_reuse`, "source.tar.zst"))).rejects.toThrow();
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("runSourceSync stores no OpenTofu data directory that the repository tracks", async () => {
+  const runId = `source_data_${crypto.randomUUID().replace(/-/g, "")}`;
+  const fixtureRoot = await mkdtemp(join(tmpdir(), "takosumi-source-data-"));
+  try {
+    const identity = ["-c", "user.email=test@example.com", "-c", "user.name=Fixture"];
+    const parent = join(fixtureRoot, "parent");
+    const child = join(fixtureRoot, "child");
+    git(fixtureRoot, ["init", "-b", "main", "child"]);
+    await writeFile(join(child, "main.tf"), "terraform {}\n");
+    git(child, ["add", "."]);
+    git(child, [...identity, "commit", "-qm", "child"]);
+    const childCommit = git(child, ["rev-parse", "HEAD"]);
+    git(fixtureRoot, ["init", "-b", "main", "parent"]);
+    const files = {
+      "main.tf": 'module "sub" { source = "./sub" }\n',
+      "sub/main.tf": "terraform {}\n",
+      "other/main.tf": "terraform {}\n",
+      ".terraform/modules/modules.json": JSON.stringify({ Modules: [
+        { Key: "", Source: "", Dir: "." }, { Key: "sub", Source: "./sub", Dir: "other" },
+      ] }),
+      ".terraform/modules/takosumi-module-lock.json": "{}",
+      ".terraform/modules/extra/main.tf": "terraform {}\n",
+      "other/.terraform/terraform.tfstate": "{}",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      await mkdir(dirname(join(parent, path)), { recursive: true });
+      await writeFile(join(parent, path), text);
+    }
+    git(parent, ["add", "-f", "."]);
+    git(parent, [...identity, "commit", "-qm", "local"]);
+    const local = git(parent, ["rev-parse", "HEAD"]);
+    await writeFile(join(parent, "remote.tf"),
+      `module "remote" { source = "git::https://other.example/team/child.git?ref=${childCommit}" }\n`);
+    git(parent, ["add", "-f", "."]);
+    git(parent, [...identity, "commit", "-qm", "remote"]);
+    const remote = git(parent, ["rev-parse", "HEAD"]);
+    // A tracked link selects the other way to write the snapshot tree.
+    await symlink("main.tf", join(parent, "alias.txt"));
+    await symlink("../other", join(parent, "sub", ".terraform"));
+    git(parent, ["add", "-f", "."]);
+    git(parent, [...identity, "commit", "-qm", "link"]);
+    const linked = git(parent, ["rev-parse", "HEAD"]);
+    const bin = join(fixtureRoot, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "git"), [
+      "#!/bin/sh", "set -eu",
+      'if [ "$1" = "fetch" ]; then',
+      '  case "$(/usr/bin/git remote get-url origin)" in',
+      `    */parent.git) /usr/bin/git remote set-url origin ${shellQuote(parent)} ;;`,
+      `    */child.git) /usr/bin/git remote set-url origin ${shellQuote(child)} ;;`,
+      '    *) exit 9 ;;', '  esac', 'fi', '/usr/bin/git "$@"', "",
+    ].join("\n"));
+    await chmod(join(bin, "git"), 0o755);
+    const sealed = [".terraform/modules/modules.json", ".terraform/modules/remote/main.tf",
+      ".terraform/modules/takosumi-module-lock.json"];
+    for (const [name, ref, expected] of [
+      ["local", local, []], ["remote", remote, sealed], ["linked", linked, sealed],
+    ] as const) {
+      const result = await runLocalSourceSync(fixtureRoot, `${runId}_${name}`, {
+        action: "source_sync",
+        source: { url: "https://github.com/acme/parent.git", ref, path: "." },
+        archiveRef: "workspaces/space_1/sources/src_data/snapshots/snap_data/source.tar.zst",
+      });
+      expect(result).toMatchObject({ status: "succeeded", repositoryModules: { status: "ready" } });
+      const replay = join(fixtureRoot, `replay-${name}`);
+      await mkdir(replay);
+      const unpack = Bun.spawnSync(["tar", "-x", "-v", "--zstd", "-f",
+        join(fixtureRoot, "runs", `${runId}_${name}`, "source.tar.zst"), "-C", replay],
+      { cwd: fixtureRoot, env: commandEnv(), stdout: "pipe", stderr: "pipe" });
+      expect(unpack.exitCode, decoder.decode(unpack.stderr)).toBe(0);
+      const stored = decoder.decode(unpack.stdout).split("\n")
+        .filter((path) => path.includes(".terraform") && path !== "" && !path.endsWith("/"))
+        .map((path) => path.replace(/^\.\//, "")).sort();
+      expect({ name, stored }).toEqual({ name, stored: [...expected] });
+      const { verifyMaterializedRemoteModules } = await import("../../../runner/lib/remote_modules.ts");
+      expect((await verifyMaterializedRemoteModules(replay))?.remoteModuleDirectories)
+        .toEqual(expected.length ? { ".\0remote": ".terraform/modules/remote" } : undefined);
+    }
   } finally {
     await rm(fixtureRoot, { recursive: true, force: true });
   }
