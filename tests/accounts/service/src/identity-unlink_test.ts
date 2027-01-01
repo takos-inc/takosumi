@@ -164,6 +164,7 @@ CREATE TABLE accounts_v1.account_sessions(session_id text PRIMARY KEY,subject te
 CREATE TABLE accounts_v1.authorization_codes(code_hash text PRIMARY KEY,client_id text,redirect_uri text,scope text,subject text,takosumi_subject text REFERENCES accounts_v1.accounts(subject),capsule_id text,workspace_id text,role text,nonce text,code_challenge text,code_challenge_method text,created_at timestamptz,expires_at timestamptz);
 CREATE TABLE accounts_v1.oauth_access_tokens(token_hash text PRIMARY KEY,client_id text,audience text,scope text,subject text,takosumi_subject text REFERENCES accounts_v1.accounts(subject),capsule_id text,workspace_id text,role text,interface_id text,interface_binding_id text,interface_resolved_revision bigint,created_at timestamptz,expires_at timestamptz);
 CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_tokens INCLUDING ALL);
+CREATE TABLE accounts_v1.personal_access_tokens(token_id text PRIMARY KEY,token_hash text UNIQUE,token_prefix text,subject text REFERENCES accounts_v1.accounts(subject) ON DELETE CASCADE,name text,scopes text[],workspace_id text,created_at timestamptz NOT NULL,expires_at timestamptz,revoked_at timestamptz CHECK(revoked_at>=created_at),last_used_at timestamptz);
 CREATE TABLE accounts_v1.protected_unlink_refs(id text PRIMARY KEY,subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,micro_usd bigint,pending_operation_key text);`;
 
 async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1", retainedAccountSubject = subject, now = Date.now()) {

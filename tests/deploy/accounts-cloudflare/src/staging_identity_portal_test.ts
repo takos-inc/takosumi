@@ -174,6 +174,7 @@ test("same browser rotates A to B and back to A; each current leg explicitly acc
   const targetHtml = await targetPage.text();
   expect(targetHtml).toContain("You have already accepted this exact plan.");
   expect(targetHtml).toContain("Confirm the account merge");
+  expect(targetHtml).toContain("their personal access tokens stop working");
   const complete = forms(targetHtml).find((form) => form.get("action") === "complete")!;
   const final = await f.post(complete);
   expect(final.status).toBe(409);

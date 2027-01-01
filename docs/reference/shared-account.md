@@ -103,7 +103,12 @@ changes invalidate them. This flow proves present control of provider sessions
 and conscious consent, not recent provider password or MFA entry.
 
 After success, either provider signs into the same canonical account and old
-sessions/grants are revoked. Original Workspace/Organization bindings, money,
+sessions/grants are revoked. The personal access tokens of both accounts are
+revoked as well: create new ones from the merged account, replace
+`TAKOSUMI_ACCOUNT_TOKEN` for the CLI, and update other tools that used the old
+ones. From `consent` until the merge completes, the tokens of both accounts are
+refused; if the merge is aborted instead, they work again. Reversing a completed
+merge revokes the tokens created in the meantime and restores none. Original Workspace/Organization bindings, money,
 history and pending billing-operation keys remain protected. Wallets and roles
 are not automatically combined. Conflicting proof or incomplete owner
 acknowledgements stop activation. Credential unlink disables that credential;

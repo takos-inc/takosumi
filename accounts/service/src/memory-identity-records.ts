@@ -129,6 +129,7 @@ export class MemoryIdentityRecordRepository
     readonly sessions: Map<string, AccountSessionRecord>,
     readonly identities: Map<string, UpstreamIdentityRecord>,
     readonly revoke: (subjects: readonly string[], now: number) => void,
+    readonly revokePersonalAccessTokens: (subjects: readonly string[], now: number) => void,
     /** This reads the actual private token map synchronously at final commit. */
     readonly findCurrentAccessToken?: (accessToken: string) => TokenRecord | undefined,
   ) {}
@@ -795,6 +796,11 @@ export class MemoryIdentityRecordRepository
     }
     if (input.activate || input.abort)
       this.revokeSubjects([n.sourceSubject, n.targetSubject], input.now);
+    // Personal access tokens are long-lived and their owners cannot get them
+    // back, so a merge ends them only when it takes effect, or when one that
+    // did is undone. Until then, and after an abort, the lock alone holds them.
+    if (input.activate || input.restore)
+      this.revokePersonalAccessTokens([n.sourceSubject, n.targetSubject], input.now);
     if (
       input.reserve ||
       input.activate ||

@@ -44,6 +44,7 @@ import {
   stringValue,
 } from "./http-helpers.ts";
 import { requireAccountSession } from "./account-session.ts";
+import { admitPersonalAccessToken } from "./pat-admission.ts";
 import {
   accountMatchesLoginAllowlist,
   credentialLoginNotAllowedResponse,
@@ -513,6 +514,19 @@ export async function handleCurrentPersonalAccessTokenAuthority(input: {
     scopes.length === 0
   ) {
     return bearerChallenge("invalid_token");
+  }
+
+  try {
+    if (!await admitPersonalAccessToken({ store: input.store, record })) {
+      return bearerChallenge("invalid_token");
+    }
+  } catch {
+    return errorJson(
+      "verification_unavailable",
+      "Account verification is unavailable.",
+      503,
+      input.request,
+    );
   }
 
   if (input.loginEmailAllowlist?.emails.length) {

@@ -175,6 +175,8 @@ export class InMemoryAccountsStore implements AccountsStore {
     for (const [key, value] of this.#accountSessions) if (subjects.includes(value.subject)) this.#accountSessions.delete(key);
     for (const [key, value] of this.#authorizationCodes) if (subjects.includes(value.subject) || value.takosumiSubject && subjects.includes(value.takosumiSubject)) this.#authorizationCodes.delete(key);
     for (const map of [this.#accessTokens, this.#refreshTokens]) for (const [key, value] of map) if (subjects.includes(value.subject) || value.takosumiSubject && subjects.includes(value.takosumiSubject)) map.delete(key);
+  }, (subjects, now) => {
+    for (const [key, value] of this.#personalAccessTokens) if (subjects.includes(value.subject) && value.revokedAt === undefined) this.#personalAccessTokens.set(key, { ...value, revokedAt: Math.max(now, value.createdAt) });
   }, (accessToken) => this.#accessTokens.get(accessToken));
   readonly #hosted = new HostedIdentityRecords(this.#identityRecords, this);
   readonly passwordAuth: PasswordAuthStore = new MemoryPasswordAuthStore(this.#accounts, (subject, now) => {

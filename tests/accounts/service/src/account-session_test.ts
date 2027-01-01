@@ -504,6 +504,7 @@ test("installed-app OAuth bearer remains app-bound without a Workspace claim", a
 test("requireAccountsBearer resolves an arbitrary-prefix PAT and records use", async () => {
   const store = new InMemoryAccountsStore();
   const token = "opaque.personal-secret.without-a-type-prefix";
+  store.saveAccount({ subject: "tsub_arbitrary_pat", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_arbitrary",
     tokenPrefix: "display-only",
@@ -580,6 +581,7 @@ test("requireAccountsBearer rejects an active cross-store token collision", asyn
     takosumiSubject: "tsub_collision_oauth",
     expiresAt: now + 60_000,
   });
+  store.saveAccount({ subject: "tsub_collision_pat", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_collision",
     tokenPrefix: "display-only",
@@ -616,6 +618,7 @@ test("requireAccountsBearer keeps Authorization precedence over a session cookie
     createdAt: now,
     expiresAt: now + 60_000,
   });
+  store.saveAccount({ subject: "tsub_header", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(headerToken, {
     tokenId: "pat_header",
     tokenPrefix: "display-only",

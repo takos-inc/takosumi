@@ -154,6 +154,7 @@ test("ordinary PAT route closes a stream when the persisted token is revoked", a
   const f = fixture();
   const store = new InMemoryAccountsStore();
   const token = "opaque-run-stream-pat";
+  store.saveAccount({ subject: "tsub_viewer", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_run_stream",
     tokenPrefix: "display",
@@ -189,6 +190,7 @@ test("ordinary PAT route closes after a scope or identity change", async () => {
       workspaceId: workspace.id,
       createdAt: Date.now(),
     };
+    for (const subject of ["tsub_viewer", "tsub_other"] as const) store.saveAccount({ subject, createdAt: 1, updatedAt: 1 });
     store.savePersonalAccessToken(token, record);
     const reader = await routedStream(f, store, { authorization: `Bearer ${token}` });
     store.savePersonalAccessToken(token, change === "scope"
@@ -212,6 +214,7 @@ test("ordinary bearer lookup error closes the stream without an error frame", as
   }
   const store = new FailingStore();
   const token = "opaque-run-stream-lookup";
+  store.saveAccount({ subject: "tsub_viewer", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_run_stream_lookup",
     tokenPrefix: "display",

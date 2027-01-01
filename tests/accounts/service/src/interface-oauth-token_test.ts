@@ -450,6 +450,7 @@ test("introspection identifies ordinary OAuth and PAT credentials with explicit 
     },
     members: { listMembers: async () => [] },
   } as unknown as ControlPlaneOperations;
+  await store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
   await store.savePersonalAccessToken("opaque-personal-token", {
     tokenId: "pat_1",
     tokenPrefix: "opaque-personal",
@@ -493,6 +494,7 @@ test("introspection identifies ordinary OAuth and PAT credentials with explicit 
 
 test("introspection fail-closes a Workspace token after live membership is lost", async () => {
   const store = new InMemoryAccountsStore();
+  await store.saveAccount({ subject: "tsub_former_member", createdAt: 1, updatedAt: 1 });
   await store.savePersonalAccessToken("opaque-revoked-member-pat", {
     tokenId: "pat_revoked_member",
     tokenPrefix: "opaque-revoked",

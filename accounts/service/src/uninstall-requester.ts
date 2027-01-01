@@ -7,7 +7,7 @@ import {
   oauthAccessTokenHasScope,
   personalAccessTokenHasScope,
 } from "./account-session.ts";
-import { personalAccessTokenIsActive } from "./pat-record-policy.ts";
+import { admitPersonalAccessToken } from "./pat-admission.ts";
 
 /**
  * The canonical Workspace role is checked separately in Core. This port only
@@ -36,13 +36,13 @@ export async function validateUninstallRequester(
       if (
         !grant.tokenId || !store.findPersonalAccessTokenById
       ) return false;
-      const record = await store.findPersonalAccessTokenById(
-        subject,
-        grant.tokenId,
-      );
+      const record = await admitPersonalAccessToken({
+        store,
+        record: await store.findPersonalAccessTokenById(subject, grant.tokenId),
+        now,
+      });
       return record?.subject === subject &&
         record.tokenId === grant.tokenId &&
-        personalAccessTokenIsActive(record, now) &&
         personalAccessTokenHasScope(record.scopes, "write") &&
         (!record.workspaceId || record.workspaceId === workspaceId);
     }

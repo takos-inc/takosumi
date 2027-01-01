@@ -247,6 +247,7 @@ test("app-scoped PATs cannot use legacy Workspace authorization even with a Work
 test("source-ref POST needs write scope before starting a runner resolution and rejects GET", async () => {
   const store = new InMemoryAccountsStore();
   for (const [token, scopes] of [["read-source-ref", ["read"]], ["write-source-ref", ["write"]]] as const) {
+    store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
     store.savePersonalAccessToken(token, {
       tokenId: token, tokenPrefix: "source", subject: "tsub_owner", name: "source ref",
       scopes: [...scopes], createdAt: Date.now(),
@@ -279,6 +280,7 @@ test("Workspace-bound appIds reach the three legacy delegated Workspace routes",
   for (const bound of [true, false]) {
     const store = new InMemoryAccountsStore();
     const token = `fixture-delegated-${bound}`;
+    store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
     store.savePersonalAccessToken(token, {
       tokenId: `pat_delegated_${bound}`, tokenPrefix: "fixture", subject: "tsub_owner",
       name: "delegated", scopes: ["read", "write"],
@@ -309,6 +311,7 @@ test("Workspace-scoped PAT and OAuth credentials cannot select another Workspace
     const store = new InMemoryAccountsStore();
     const token = `opaque-${credential}-workspace-scope`;
     if (credential === "pat") {
+      store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
       store.savePersonalAccessToken(token, {
         tokenId: "pat_workspace_scope",
         tokenPrefix: "display",
@@ -367,6 +370,7 @@ test("Workspace-scoped PAT and OAuth credentials cannot select another Workspace
 test("Workspace-scoped PAT lists only its Workspace and cannot create another", async () => {
   const store = new InMemoryAccountsStore();
   const token = "opaque-pat-workspace-list";
+  store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken(token, {
     tokenId: "pat_workspace_list",
     tokenPrefix: "display",
@@ -2286,6 +2290,7 @@ test("unscoped inventory aliases use the normalized public projection route", as
 test("public Workspace-scoped PAT inventory rejects before lazy Control initialization", async () => {
   const pat = "pat_workspace_inventory_scope";
   const store = new InMemoryAccountsStore();
+  store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
   let bearerResolutions = 0;
   store.resolveAccountsBearerCandidates = async (token) => {
     bearerResolutions += 1;
@@ -4493,6 +4498,7 @@ test("browser-bound provider callbacks reject copied authorization URLs before t
 
 test("app-bound PAT reaches only its app Connection labels projection", async () => {
   const store = new InMemoryAccountsStore();
+  store.saveAccount({ subject: "tsub_owner", createdAt: 1, updatedAt: 1 });
   store.savePersonalAccessToken("labels-fixture", { tokenId: "pat_labels", tokenPrefix: "fixture", subject: "tsub_owner", name: "labels", scopes: ["read"], appIds: ["cap1"], createdAt: Date.now() });
   for (const [query, expected] of [["?capsuleId=cap1&projection=labels", 503], ["?capsuleId=cap2&projection=labels", 403], ["?capsuleId=cap1", 403], ["", 403]] as const) {
     let initializations = 0;
