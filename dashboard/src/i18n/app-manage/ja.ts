@@ -162,6 +162,7 @@ export const jaAppManage = {
   "app.problem.uninstallFailed": "アンインストールを完了できませんでした",
   "app.progress.awaitingStarterInput": "このインストールは、始めた人の入力を待っています。",
   "app.progress.awaitingYourInput": "インストールに必要な入力が残っています。インストールの画面から続けてください。",
+  "app.progress.checkingCompatibility": "互換性を確認しています…",
   "app.progress.continueRevision": "準備を続ける",
   "app.progress.preparing": "新しい内容を準備しています。終わるとここで確認できます。",
   "app.progress.reviewWaiting": "確認待ちの変更があります",

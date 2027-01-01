@@ -161,6 +161,8 @@ export default function AppAttentionSection(props: {
   readonly runFailuresResolved?: boolean;
   readonly checkingRetry?: boolean;
   readonly retryTermsUnavailable?: boolean;
+  /** The version change being prepared is at its compatibility check. */
+  readonly checkingCompatibility?: boolean;
   readonly actions: AttentionActions;
 }): JSX.Element {
   const app = () => props.app;
@@ -314,7 +316,8 @@ export default function AppAttentionSection(props: {
     !awaitingInput() &&
     props.reviewRunId === undefined;
   const preparingRevisionPlanId = () =>
-    preparing() && app().state === "updating"
+    preparing() && app().state === "updating" &&
+      !(props.checkingCompatibility && props.startingAction === "continue_revision")
       ? app().progress.revisionPlanId
       : undefined;
   const stalledRevision = () =>
@@ -989,7 +992,7 @@ export default function AppAttentionSection(props: {
 
           <Show when={preparing()}>
             <p class="ap-notice" role="status" data-progress="preparing">
-              {t("app.progress.preparing")}
+              {t(props.checkingCompatibility ? "app.progress.checkingCompatibility" : "app.progress.preparing")}
             </p>
           </Show>
 

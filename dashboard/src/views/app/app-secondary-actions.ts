@@ -5,6 +5,7 @@ import {
   advanceGitRevisionPlan,
   findSourceSnapshotsByIds,
   requireReviewableRevisionPlan,
+  revisionCheckStarted,
 } from "../../lib/control-api-install.ts";
 import { getInstallConfig } from "../../lib/control-api-source-read.ts";
 import { releaseObservedRevisionPlanAttempt } from "../../lib/revision-plan-attempt.ts";
@@ -19,6 +20,7 @@ export {
   previewRetryChange,
   releaseObservedRevisionPlanAttempt,
   requireReviewableRevisionPlan,
+  revisionCheckStarted,
   retryPlanForRun,
 };
 import type { CapsuleRunPage } from "../../lib/control-api-runs.ts";

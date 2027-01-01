@@ -37,6 +37,9 @@ export interface GitPlanPollCadence {
   readonly wait?: (milliseconds: number) => Promise<void>;
 }
 
+/** A started compatibility check ends on its own within ten minutes. */
+export const STARTED_CHECK_FOLLOW_LIMIT_MS = 12 * 60_000;
+
 const DEFAULT_GIT_PLAN_POLL_FLOOR_MS = 250;
 const DEFAULT_GIT_PLAN_POLL_CEILING_MS = 2_000;
 
@@ -113,6 +116,8 @@ export async function driveGitPlanReconcile<T extends GitInstallPlanResponse | G
   readonly cadence: ResolvedGitPlanPollCadence;
   readonly initial: T;
   readonly reconcile: (response: T) => Promise<T>;
+  /** Called while an already started check is followed; see withGitPlanDeadline. */
+  readonly keepWaiting?: () => void;
 }): Promise<T> {
   let response = input.initial;
   let observed = gitPlanProgressSignature(response);
@@ -120,8 +125,10 @@ export async function driveGitPlanReconcile<T extends GitInstallPlanResponse | G
   for (
     let attempt = 0;
     response.nextAction === "reconcile";
-    attempt += 1
+    // Following a started check runs nothing new; the deadline bounds it.
+    attempt += response.compatibilityCheckStarted ? 0 : 1
   ) {
+    if (response.compatibilityCheckStarted) input.keepWaiting?.();
     if (attempt >= input.maxReconciles) {
       throw gitPlanTimeout(input.kind);
     }
@@ -148,23 +155,32 @@ export async function driveGitPlanReconcile<T extends GitInstallPlanResponse | G
 export async function withGitPlanDeadline<T>(
   kind: "install" | "revision",
   timeoutMs: number = 120_000,
-  work: (signal: AbortSignal) => Promise<T>,
+  /** `keepWaiting` restarts the deadline, up to the bound of a started check. */
+  work: (signal: AbortSignal, keepWaiting: () => void) => Promise<T>,
 ): Promise<T> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new TypeError("Git plan timeoutMs must be a positive integer");
   }
   const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  const lastDeadline = Date.now() + STARTED_CHECK_FOLLOW_LIMIT_MS;
+  let expire!: () => void;
   const expired = new Promise<never>((_resolve, reject) => {
-    timeout = setTimeout(() => {
+    expire = () => {
       // Stop waiting, not the durable server operation. The caller must retain
       // its key and resume through the coordinator after an uncertain response.
       reject(gitPlanTimeout(kind));
       controller.abort();
-    }, timeoutMs);
+    };
   });
+  timeout = setTimeout(expire, timeoutMs);
+  const keepWaiting = () => {
+    if (controller.signal.aborted || Date.now() + timeoutMs > lastDeadline) return;
+    clearTimeout(timeout);
+    timeout = setTimeout(expire, timeoutMs);
+  };
   try {
-    return await Promise.race([work(controller.signal), expired]);
+    return await Promise.race([work(controller.signal, keepWaiting), expired]);
   } finally {
     clearTimeout(timeout);
   }

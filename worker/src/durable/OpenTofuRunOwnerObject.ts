@@ -1,4 +1,5 @@
-import { INSPECTION_PATH, inspectOnRunOwner, type InspectionStorage } from "../run_owner_compatibility.ts";
+import { CHECK_START_PATH, INSPECTION_PATH, inspectOnRunOwner, runCheckAlarm, startCheckOnRunOwner,
+  type InspectionStorage } from "../run_owner_compatibility.ts";
 import { runnerBillingWorkspaceAllowed } from "../billing_rpc.ts";
 import type { CloudflareWorkerEnv, OpenTofuRunAction } from "../bindings.ts";
 import { cachedRunOwnerDeployControlService } from "../deploy_control_seam.ts";
@@ -298,6 +299,9 @@ export class OpenTofuRunOwnerObject {
     if (url.pathname === INSPECTION_PATH) {
       return inspectOnRunOwner(request, this.env, this.state, () => cachedRunOwnerDeployControlService(this.env));
     }
+    if (url.pathname === CHECK_START_PATH) {
+      return startCheckOnRunOwner(request, this.env, this.state, this.#now());
+    }
     if (url.pathname === "/healthz") {
       return Response.json({ ok: true, role: "opentofu-run-owner" });
     }
@@ -352,6 +356,7 @@ export class OpenTofuRunOwnerObject {
   }
 
   async alarm(): Promise<void> {
+    if (await runCheckAlarm(this.state.storage, () => cachedRunOwnerDeployControlService(this.env), this.#now)) return;
     // Measured once per invocation, from the alarm start.
     const nowMs = this.#now();
     const deadlineAt = clampRunDeadline(

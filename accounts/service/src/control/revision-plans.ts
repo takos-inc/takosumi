@@ -49,7 +49,11 @@ import {
 import {
   CAPSULE_UPDATE_HELD_MESSAGE, CAPSULE_UPDATE_HELD_REASON,
 } from "../../../../core/domains/deploy-control/capsule_update_hold.ts";
-import type { InstallPlanCompatibilityCheckRequest } from "../../../../core/domains/sources/mod.ts";
+import {
+  COMPATIBILITY_CHECK_RUNNING_REASON,
+  type InstallPlanCompatibilityCheckRequest,
+  type OwnedCompatibilityCheck,
+} from "../../../../core/domains/sources/mod.ts";
 import type { ControlPlaneOperations } from "../control-operations.ts";
 import {
   errorJson,
@@ -549,7 +553,7 @@ export async function handleRevisionPlans(
 
   if (segments.length === 2) {
     if (method !== "GET") return methodNotAllowed("GET");
-    return revisionPlanJson(stored, 200, await revisionPreparationStatus(ctx, stored));
+    return await revisionPlanStatusJson(ctx, stored, 200, await revisionPreparationStatus(ctx, stored));
   }
   if (segments.length === 3 && segments[2] === "reconcile") {
     if (method !== "POST") return methodNotAllowed("POST");
@@ -666,6 +670,18 @@ async function reconcileRevisionPlan(
       { reason: "workspace_management_admission_conflict" },
     );
   }
+  // A progress read writes nothing to the plan: the launch is fenced on the
+  // exact stored record, and its Run owner already holds the check.
+  const check = revisionCompatibilityCheck(observed);
+  if (check && !observed.diagnostic &&
+    await ctx.operations.followOwnedCompatibilityCheck?.(check, { readOnly: true }) === "running") {
+    const current = await ctx.operations.workspaces.captureManagementAuthority(observed.workspaceId);
+    if (current.managementState === "active" &&
+      current.managementEpoch === expectedWorkspaceManagementAuthority.managementEpoch) {
+      await ctx.operations.followOwnedCompatibilityCheck?.(check);
+      return await revisionPlanStatusJson(ctx, observed);
+    }
+  }
   const claimedAt = new Date();
   const claim = await ctx.operations.gitInstallPlans.claimReconcile({
     id: observed.id,
@@ -744,7 +760,28 @@ async function reconcileRevisionPlan(
       ctx.request,
     );
   }
-  return revisionPlanJson(completed.plan, outcome.retryable ? 202 : 200);
+  // Hand over only after the plan is stored: the launch compares it exactly.
+  const admitted = revisionCompatibilityCheck(completed.plan);
+  if (admitted) await ctx.operations.followOwnedCompatibilityCheck?.(admitted);
+  return await revisionPlanStatusJson(ctx, completed.plan, outcome.retryable ? 202 : 200);
+}
+
+/** The stored identity of this revision's check, once one may be running. */
+function revisionCompatibilityCheck(plan: StoredGitRevisionPlan): OwnedCompatibilityCheck | undefined {
+  return plan.phase === "analyzing_compatibility" && plan.compatibilityCheckRunId &&
+      plan.compatibilityReportId && plan.sourceSnapshotId
+    ? { runId: plan.compatibilityCheckRunId, reportId: plan.compatibilityReportId,
+        workspaceId: plan.workspaceId, sourceSnapshotId: plan.sourceSnapshotId }
+    : undefined;
+}
+
+async function revisionPlanStatusJson(
+  ctx: ControlDispatchContext, stored: StoredGitRevisionPlan, status = 200,
+  preparation?: InstallPreparationStatus,
+): Promise<Response> {
+  const check = revisionCompatibilityCheck(stored);
+  return revisionPlanJson(stored, status, preparation, check !== undefined &&
+    await ctx.operations.followOwnedCompatibilityCheck?.(check, { readOnly: true }) !== undefined);
 }
 
 function permanentRevisionControllerDiagnostic(
@@ -1090,7 +1127,7 @@ async function analyzeRevisionCompatibility(
     // The original execution still owns its Run lease. A second call would
     // mint a different lease token and could turn an otherwise healthy check
     // into a permanent identity conflict. Leave the coordinator pending.
-    return plan;
+    return progressed(plan, {});
   }
   if (!existingCheck) await assertRevisionCustomerConsentForNewWork(plan, operations);
   let compatibility: CapsuleCompatibilityReportResponse;
@@ -1101,10 +1138,12 @@ async function analyzeRevisionCompatibility(
       {
         kind: "captured",
         authority: plan.workspaceManagementAuthority ?? null,
+        deferToOwner: true,
       },
     );
   } catch (error) {
     const reason = structuredErrorReason(error);
+    if (reason === COMPATIBILITY_CHECK_RUNNING_REASON) return progressed(plan, {});
     if (reason !== "compatibility_evidence_identity_conflict" &&
       reason !== "compatibility_evidence_incomplete") throw error;
     // The first read may have raced an original admission. Re-read its exact
@@ -1133,6 +1172,13 @@ async function analyzeRevisionCompatibility(
     modulePath: identity.modulePath,
     evidence,
   });
+  // An interrupted check stores a closed report. That is no verdict on the version.
+  if (compatibility.run?.status === "failed") {
+    return failedPlan(plan, {
+      code: "revision_compatibility_check_failed",
+      message: "The compatibility check of this version stopped before it finished.",
+    });
+  }
   if (hasUnadoptedRepositoryModule(identity, snapshot) &&
     await successfulApplyForTarget(plan, identity, snapshot.resolvedCommit, operations)) {
     return failedPlan(
@@ -1844,12 +1890,14 @@ function revisionPlanJson(
   stored: StoredGitRevisionPlan,
   status = 200,
   backgroundPreparation?: InstallPreparationStatus,
+  compatibilityCheckStarted = false,
 ): Response {
   const publicPlan = publicGitInstallPlan(stored);
   if (!isPublicGitRevisionPlan(publicPlan)) {
     throw new TypeError("invalid Git revision plan projection");
   }
   return json({ ...revisionPlanResponse(publicPlan),
+    ...(compatibilityCheckStarted ? { compatibilityCheckStarted: true as const } : {}),
     ...(backgroundPreparation ? { backgroundPreparation } : {}) }, status, {
     "cache-control": "no-store",
   });

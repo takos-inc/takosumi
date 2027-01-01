@@ -109,7 +109,11 @@ import {
   userActionFor,
 } from "./install-attempt-facts.ts";
 import { evaluateSourceUrl } from "../../../../core/domains/sources/url-policy.ts";
-import type { InstallPlanCompatibilityCheckRequest } from "../../../../core/domains/sources/mod.ts";
+import {
+  COMPATIBILITY_CHECK_RUNNING_REASON,
+  type InstallPlanCompatibilityCheckRequest,
+  type OwnedCompatibilityCheck,
+} from "../../../../core/domains/sources/mod.ts";
 import type { ControlPlaneOperations } from "../control-operations.ts";
 import { personalResourceNamespace } from "./personal-resources.ts";
 import { bearerWorkspaceAllows } from "../account-session.ts";
@@ -2897,6 +2901,34 @@ async function observeRunningCustomerSync(
   return await installPlanJson(ctx, plan);
 }
 
+/** The stored identity of this plan's check, once one may be running. */
+function installCompatibilityCheck(plan: StoredGitInstallPlan): OwnedCompatibilityCheck | undefined {
+  if ((plan.phase !== "analyzing_compatibility" && plan.phase !== "compiling_install") ||
+    plan.operation !== "install" || !plan.compatibilityCheckRunId || !plan.compatibilityReportId ||
+    !plan.sourceSnapshotId || !plan.installConfigBaseId) return undefined;
+  return {
+    runId: plan.compatibilityCheckRunId, reportId: plan.compatibilityReportId, workspaceId: plan.workspaceId,
+    sourceSnapshotId: plan.sourceSnapshotId, installConfigId: plan.installConfigBaseId,
+  };
+}
+
+// The check belongs to its Run owner. A progress read writes nothing to the
+// plan, because a write between the owner's read and launch refuses the launch.
+async function observeRunningCompatibilityCheck(
+  ctx: ControlDispatchContext, plan: StoredGitInstallPlan,
+): Promise<Response | undefined> {
+  const check = installCompatibilityCheck(plan);
+  const expected = plan.workspaceManagementAuthority;
+  if (!check || !expected || plan.diagnostic ||
+    await ctx.operations.followOwnedCompatibilityCheck?.(check, { readOnly: true }) !== "running") return;
+  const denied = await recheckRunnerSettingsAccess(ctx, plan.workspaceId);
+  if (denied) return denied;
+  const current = await ctx.operations.workspaces.captureManagementAuthority(plan.workspaceId);
+  if (current.managementState !== "active" || current.managementEpoch !== expected.managementEpoch) return;
+  await ctx.operations.followOwnedCompatibilityCheck?.(check);
+  return await installPlanJson(ctx, plan);
+}
+
 async function reconcileInstallPlan(
   ctx: ControlDispatchContext,
   observed: StoredGitInstallPlan,
@@ -2914,7 +2946,8 @@ async function reconcileInstallPlan(
   // Every transition, including completion, still goes through the
   // ordinary reconcile claim and fresh execution consent.
   if (!backgroundPreparation) {
-    const pending = await observeRunningCustomerSync(ctx, observed);
+    const pending = await observeRunningCustomerSync(ctx, observed) ??
+      await observeRunningCompatibilityCheck(ctx, observed);
     if (pending) return pending;
     await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
   }
@@ -3023,6 +3056,10 @@ async function reconcileInstallPlan(
       ctx.request,
     );
   }
+  // Hand over only after the plan is stored, so this write cannot invalidate
+  // the live plan check that guards the launch.
+  const check = installCompatibilityCheck(completed.plan);
+  if (check) await ctx.operations.followOwnedCompatibilityCheck?.(check);
   return await installPlanJson(ctx, completed.plan, outcome.retryable ? 202 : 200);
 }
 
@@ -3387,6 +3424,21 @@ function requiredManifestVersionFailure(
   return undefined;
 }
 
+/** Undefined while the check's Run owner is still working on it. */
+async function deferredCompatibilityCheck(
+  operations: ControlPlaneOperations, sourceId: string,
+  request: InstallPlanCompatibilityCheckRequest, plan: StoredGitInstallPlan,
+): Promise<CapsuleCompatibilityReportResponse | undefined> {
+  try {
+    return await operations.createSourceCompatibilityCheck(sourceId, request, {
+      kind: "captured", authority: plan.workspaceManagementAuthority ?? null, deferToOwner: true,
+    });
+  } catch (error) {
+    if (structuredErrorReason(error) === COMPATIBILITY_CHECK_RUNNING_REASON) return undefined;
+    throw error;
+  }
+}
+
 async function prepareInstallCompilation(
   plan: StoredGitInstallPlan,
   operations: ControlPlaneOperations,
@@ -3469,14 +3521,14 @@ async function prepareInstallCompilation(
         createdBy: evidence.createdBy,
       },
     };
-    const compatibility = await operations.createSourceCompatibilityCheck(
-      source.id,
-      compatibilityRequest,
-      {
-        kind: "captured",
-        authority: plan.workspaceManagementAuthority ?? null,
-      },
-    );
+    const compatibility = await deferredCompatibilityCheck(operations, source.id, compatibilityRequest, plan);
+    if (!compatibility) {
+      return progressed(plan, {
+        installConfigBaseId: base.installConfig.id, installConfigBaseDigest,
+        installModulePath: moduleSelection.modulePath, compatibilityRequestDigest: evidence.requestDigest,
+        compatibilityCheckRunId: evidence.runId, compatibilityReportId: evidence.reportId,
+      });
+    }
     assertCompatibilityEvidenceMatches({
       compatibility,
       plan,
@@ -3646,14 +3698,8 @@ async function analyzeAndCompileInstall(
       createdBy: evidence.createdBy,
     },
   };
-  const compatibility = await operations.createSourceCompatibilityCheck(
-    source.id,
-    compatibilityRequest,
-    {
-      kind: "captured",
-      authority: plan.workspaceManagementAuthority ?? null,
-    },
-  );
+  const compatibility = await deferredCompatibilityCheck(operations, source.id, compatibilityRequest, plan);
+  if (!compatibility) return progressed(plan, {});
   assertCompatibilityEvidenceMatches({
     compatibility,
     plan,
@@ -6137,8 +6183,14 @@ async function installPlanResponseFor(
   const backgroundPreparation = acceptedPreparation !== undefined
     ? acceptedPreparation
     : direct ? await backgroundPreparationStatus(ctx, stored) : undefined;
-  const withPreparation = backgroundPreparation
-    ? { ...budgeted, backgroundPreparation } : budgeted;
+  const check = direct && !invalidated ? installCompatibilityCheck(stored) : undefined;
+  const checkStarted = check &&
+    await ctx.operations.followOwnedCompatibilityCheck?.(check, { readOnly: true }) !== undefined;
+  const withPreparation = {
+    ...budgeted,
+    ...(backgroundPreparation ? { backgroundPreparation } : {}),
+    ...(checkStarted ? { compatibilityCheckStarted: true as const } : {}),
+  };
   if (backgroundInstall) return { ...withPreparation, backgroundInstall };
   if (backgroundPreparation) return withPreparation;
   if (direct && (ctx.request.method === "GET" || ctx.request.method === "PATCH") && !invalidated &&

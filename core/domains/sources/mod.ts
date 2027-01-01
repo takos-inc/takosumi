@@ -98,6 +98,8 @@ import {
   type ArtifactReferenceAllocator,
 } from "../../adapters/storage/artifact-references.ts";
 import { stableStringify } from "../../shared/runtime/digest.ts";
+import { log } from "../../shared/log.ts";
+import { RUN_HEARTBEAT_STALE_MS } from "../deploy-control/run_lifecycle.ts";
 import { CAPSULE_SOURCE_REVISION_LINEAGE_MISMATCH_REASON } from "../deploy-control/capsule_source_revision.ts";
 import { convergeOwnedSourceLane, isLiveSourceLaneCapsule } from "../deploy-control/owned_source_lane.ts";
 import { createSourceReconciliationRuns, isImmutableSourceRevision } from "./source_reconciliation.ts";
@@ -168,7 +170,30 @@ export type CompatibilityCheckManagementContext =
       readonly authority: WorkspaceManagementAuthority | null;
       /** Private Accounts review for an app-owned configuration check. */
       readonly appExecutionApproval?: AppExecutionApproval;
+      /** The caller polls: admit a check its own Run owner executes and return
+       * at once with {@link COMPATIBILITY_CHECK_RUNNING_REASON}. */
+      readonly deferToOwner?: true;
     };
+
+/** The check is admitted and another component carries it to its result. */
+export const COMPATIBILITY_CHECK_RUNNING_REASON = "compatibility_check_running";
+
+/** Identities only. The owner derives the job and its lease from storage. */
+export interface OwnedCompatibilityCheck {
+  readonly runId: string;
+  readonly reportId: string;
+  readonly workspaceId: string;
+  readonly sourceSnapshotId: string;
+  /** Names the policy a check without a Capsule is judged by. */
+  readonly installConfigId?: string;
+}
+
+/** A host whose per-Run owner executes a check outside the caller's request. */
+export interface CompatibilityCheckOwner {
+  owns(run: Run): Promise<boolean>;
+  /** Idempotent: one Run is launched at most once however often this is sent. */
+  start(check: OwnedCompatibilityCheck): Promise<void>;
+}
 
 export type InstallPlanCompatibilityCheckRequest =
   CreateSourceCompatibilityCheckRequest & {
@@ -212,6 +237,7 @@ export interface SourcesServiceDependencies {
   readonly enqueueSourceSync?: EnqueueSourceSync;
   readonly compatibilityAnalyzer?: CapsuleCompatibilityAnalyzer;
   readonly readCapsuleSourceFiles?: ReadCapsuleSourceFiles;
+  readonly compatibilityCheckOwner?: CompatibilityCheckOwner;
   /** Idempotent host custody deletion; missing objects count as deleted. */
   readonly deleteRetiredSourceArchives?: (input: {
     readonly workspaceId: string;
@@ -233,6 +259,8 @@ export interface SourcesServiceDependencies {
 const COMPATIBILITY_READ_MAX_TRANSIENT_RETRIES = 2;
 const COMPATIBILITY_READ_RETRY_BASE_MS = 300;
 const COMPATIBILITY_READ_MAX_RETRY_BUDGET_MS = 10_000;
+const OWNED_COMPATIBILITY_POLL_MAX_MS = 2_000;
+const OWNED_COMPATIBILITY_NUDGE_MS = 15_000;
 
 export class SourcesService {
   readonly #appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
@@ -244,6 +272,7 @@ export class SourcesService {
   readonly #enqueue: EnqueueSourceSync;
   readonly #compatibilityAnalyzer: CapsuleCompatibilityAnalyzer;
   readonly #readCapsuleSourceFiles: ReadCapsuleSourceFiles;
+  readonly #compatibilityCheckOwner?: CompatibilityCheckOwner;
   readonly #deleteRetiredSourceArchives?: SourcesServiceDependencies["deleteRetiredSourceArchives"];
   readonly #sourceFilesCache = new Map<
     string,
@@ -270,6 +299,7 @@ export class SourcesService {
       deps.compatibilityAnalyzer ?? new StaticHclCapsuleCompatibilityAnalyzer();
     this.#readCapsuleSourceFiles =
       deps.readCapsuleSourceFiles ?? (() => Promise.resolve([]));
+    this.#compatibilityCheckOwner = deps.compatibilityCheckOwner;
     this.#deleteRetiredSourceArchives = deps.deleteRetiredSourceArchives;
     this.#newId = deps.newId ?? defaultId;
     this.#now = deps.now ?? (() => new Date());
@@ -1536,6 +1566,7 @@ export class SourcesService {
       ...(request.installConfigId ? { installConfigId: request.installConfigId } : {}),
       authority,
       allowRunningRecovery: managementContext.kind === "captured" && installPlanIdentity !== undefined,
+      deferToOwner: managementContext.kind === "captured" && managementContext.deferToOwner === true,
     });
   }
 
@@ -1717,6 +1748,7 @@ export class SourcesService {
     readonly appExecutionApproval?: AppExecutionApproval;
     readonly authority: WorkspaceManagementAuthority | undefined;
     readonly allowRunningRecovery: boolean;
+    readonly deferToOwner: boolean;
   }): Promise<CapsuleCompatibilityReportResponse> {
     const { snapshot, workspaceId } = input;
     const runId = input.installPlanIdentity?.runId ?? this.#newId("ccr");
@@ -1734,6 +1766,18 @@ export class SourcesService {
     if (!input.authority) throw workspaceManagementAdmissionConflictError();
     const resumingExistingRun =
       recovery?.status === "resumable_running" && input.allowRunningRecovery;
+    const check: OwnedCompatibilityCheck = {
+      runId, reportId, workspaceId, sourceSnapshotId: snapshot.id,
+      ...(!input.capsuleId && input.installConfigId ? { installConfigId: input.installConfigId } : {}),
+    };
+    if (resumingExistingRun && this.#compatibilityCheckOwner) {
+      // The admitted Run keeps its original lease. Only its owner may finish
+      // it; a second admission could not prove that the launch never happened.
+      const running = await this.#store.getCompatibilityCheckRun(runId);
+      if (running && await this.#compatibilityCheckOwner.owns(running)) {
+        return await this.#ownedCompatibilityResult(check, running, input.deferToOwner, recover);
+      }
+    }
     if (!resumingExistingRun) {
       await enforceWorkspaceRunQuota(
         this.#store,
@@ -1779,20 +1823,166 @@ export class SourcesService {
       );
     }
     const activeRun = admission.run;
+    if (execution.leaseToken && await this.#compatibilityCheckOwner?.owns(activeRun)) {
+      return await this.#ownedCompatibilityResult(check, activeRun, input.deferToOwner, recover);
+    }
+    return await this.#analyzeAndSettleCompatibility({
+      ...input, run: activeRun, reportId,
+      ...(execution.leaseToken ? { leaseToken: execution.leaseToken } : {}),
+      // Bounded in-place transient retry (max 2 retries, jittered) while
+      // staying inside the same compatibility_check Run row (ZERO extra runs).
+      readFiles: () => this.#readCapsuleSourceFilesWithTransientRetry(snapshot, {
+        runId,
+        ...(execution.leaseToken ? { runLease: { runId, leaseToken: execution.leaseToken } } : {}),
+        ...(input.modulePath ? { modulePath: input.modulePath } : {}),
+        ...(execution.fields.requireProviderMirror === true || input.policy?.providerInstallation?.requireMirror === true
+          ? { requireProviderMirror: true }
+          : {}),
+        ...(execution.fields.allowedProviders !== undefined || input.policy?.allowedProviders !== undefined
+          ? { allowedProviders: execution.fields.allowedProviders ?? input.policy!.allowedProviders }
+          : {}),
+      }),
+      recover,
+    });
+  }
+
+  /** Wait for the owner's stored result, or leave the polling to the caller. */
+  async #ownedCompatibilityResult(
+    check: OwnedCompatibilityCheck,
+    run: Run,
+    defer: boolean,
+    recover: () => Promise<{ readonly status: string; readonly response?: CapsuleCompatibilityReportResponse } | undefined>,
+  ): Promise<CapsuleCompatibilityReportResponse> {
+    const pending = () => new OpenTofuControllerError(
+      "failed_precondition", "The compatibility check is still running.",
+      { reason: COMPATIBILITY_CHECK_RUNNING_REASON },
+    );
+    if (defer) throw pending();
+    const until = (run.heartbeatAt ?? this.#now().getTime()) + RUN_HEARTBEAT_STALE_MS;
+    let nudgedAt = -Infinity;
+    for (let delay = 250; ; delay = Math.min(delay * 2, OWNED_COMPATIBILITY_POLL_MAX_MS)) {
+      const now = this.#now().getTime();
+      if (now - nudgedAt >= OWNED_COMPATIBILITY_NUDGE_MS) {
+        const first = nudgedAt === -Infinity;
+        nudgedAt = now;
+        try {
+          await this.#compatibilityCheckOwner!.start(check);
+        } catch (error) {
+          if (first) throw error;
+        }
+      }
+      const current = await this.#store.getCompatibilityCheckRun(check.runId);
+      if (current?.status !== "running") {
+        const settled = await recover();
+        if (settled?.response) return settled.response;
+        const report = await this.#store.getCapsuleCompatibilityReport(check.reportId);
+        if (current && report) return { report, run: current };
+        throw pending();
+      }
+      if (now >= until) throw pending();
+      await this.#sleep(delay);
+    }
+  }
+
+  /**
+   * Read an owned check and, unless told not to, keep it with its owner. This
+   * never admits, leases or launches. Undefined: no such owned check.
+   */
+  async followOwnedCompatibilityCheck(
+    check: OwnedCompatibilityCheck, options: { readonly readOnly?: true } = {},
+  ): Promise<"running" | "settled" | undefined> {
+    const owner = this.#compatibilityCheckOwner;
+    const run = owner && await this.#store.getCompatibilityCheckRun(check.runId);
+    if (!owner || !run || run.workspaceId !== check.workspaceId ||
+      run.sourceSnapshotId !== check.sourceSnapshotId || !await owner.owns(run)) return undefined;
+    if (run.status !== "running") return "settled";
+    if (options.readOnly) return "running";
+    try {
+      await owner.start(check);
+    } catch {
+      // An unanswered start proves nothing. The next poll sends it again and
+      // the owner's single-use claim still permits one launch.
+      log.warn("takosumi.compatibility_check.owner_unconfirmed", { runId: check.runId });
+    }
+    return "running";
+  }
+
+  /**
+   * Run owner only. Reads, judges and stores one already admitted check. With
+   * no `readFiles` the launch outcome is unknown, so the check is recorded as
+   * failed and never launched again. A settled Run is left as it is.
+   */
+  async settleOwnedCompatibilityCheck(
+    check: OwnedCompatibilityCheck,
+    leaseToken: string,
+    readFiles?: () => Promise<readonly CapsuleSourceFile[]>,
+  ): Promise<void> {
+    const run = await this.#store.getCompatibilityCheckRun(check.runId);
+    if (!run || run.workspaceId !== check.workspaceId ||
+      run.sourceSnapshotId !== check.sourceSnapshotId || !run.sourceId) {
+      throw new OpenTofuControllerError("failed_precondition", "Compatibility Run identity changed.",
+        { reason: "compatibility_evidence_identity_conflict" });
+    }
+    if (run.status !== "running") return;
+    const snapshot = await this.#resolveCompatibilitySnapshot(run.sourceId, check.sourceSnapshotId);
+    const capsuleId = run.capsuleId ?? undefined;
+    const judge = async () => {
+      const source = await this.#requireSource(run.sourceId!);
+      const context = capsuleId
+        ? await this.#compatibilityContextForCapsule(source, capsuleId)
+        : await this.#compatibilityContextForInstallConfig(run.workspaceId, check.installConfigId, source,
+          // "system" marks a check that no lifecycle coordinator identified.
+          run.createdBy === "system" ? undefined
+            : { runId: run.id, reportId: check.reportId, createdBy: run.createdBy });
+      const modulePath = capsuleId ? context.modulePath : run.modulePath;
+      if (normalizeCompatibilityReportModulePath(modulePath) !== run.modulePath) {
+        throw new OpenTofuControllerError("failed_precondition", "Compatibility module changed.",
+          { reason: "compatibility_evidence_identity_conflict" });
+      }
+      return { ...context, ...(modulePath ? { modulePath } : {}) };
+    };
+    let context: Awaited<ReturnType<typeof judge>> | undefined;
+    try {
+      // Resolve the policy first: a check that cannot be judged is not launched.
+      if (readFiles) context = await judge();
+    } catch (error) {
+      // A storage fault proves nothing about the check: let the owner retry.
+      if (!(error instanceof OpenTofuControllerError)) throw error;
+    }
+    await this.#analyzeAndSettleCompatibility({
+      snapshot, sourceId: run.sourceId, run, reportId: check.reportId, leaseToken,
+      ...(capsuleId ? { capsuleId } : {}),
+      ...(context ?? { modulePath: run.modulePath }),
+      readFiles: context && readFiles ? readFiles : () => Promise.reject(new Error("Compatibility check interrupted")),
+      recover: async () => {
+        const [current, report] = await Promise.all([
+          this.#store.getCompatibilityCheckRun(check.runId),
+          this.#store.getCapsuleCompatibilityReport(check.reportId),
+        ]);
+        return current && current.status !== "running" && report
+          ? { status: "completed", response: { run: current, report } } : undefined;
+      },
+    });
+  }
+
+  async #analyzeAndSettleCompatibility(input: {
+    readonly snapshot: SourceSnapshot;
+    readonly sourceId: string;
+    readonly capsuleId?: string;
+    readonly modulePath?: string;
+    readonly policy?: PolicyConfig;
+    readonly commandCeiling?: OperatorProviderPolicyCeiling;
+    readonly run: Run;
+    readonly reportId: string;
+    readonly leaseToken?: string;
+    readonly readFiles: () => Promise<readonly CapsuleSourceFile[]>;
+    readonly recover: () => Promise<{ readonly status: string; readonly response?: CapsuleCompatibilityReportResponse } | undefined>;
+  }): Promise<CapsuleCompatibilityReportResponse> {
+    const { snapshot, run: activeRun, reportId, recover } = input;
     const analysisAttempt =
       await this.#compatibilityAnalysisOrUnsupportedReport(
         snapshot,
-        {
-          runId,
-          ...(execution.leaseToken ? { runLease: { runId, leaseToken: execution.leaseToken } } : {}),
-          ...(input.modulePath ? { modulePath: input.modulePath } : {}),
-          ...(execution.fields.requireProviderMirror === true || input.policy?.providerInstallation?.requireMirror === true
-            ? { requireProviderMirror: true }
-            : {}),
-          ...(execution.fields.allowedProviders !== undefined || input.policy?.allowedProviders !== undefined
-            ? { allowedProviders: execution.fields.allowedProviders ?? input.policy!.allowedProviders }
-            : {}),
-        },
+        input.readFiles,
         async (files) =>
           await this.#compatibilityAnalyzer.analyze({
             sourceId: input.sourceId,
@@ -1845,7 +2035,7 @@ export class SourcesService {
         expectedRunningRun: activeRun,
         terminalRun: succeededRun,
         report,
-        ...(execution.leaseToken ? { leaseToken: execution.leaseToken } : {}),
+        ...(input.leaseToken ? { leaseToken: input.leaseToken } : {}),
       });
     } catch (error) {
       // A lost commit acknowledgement is not a failed analysis. Only exact
@@ -1853,7 +2043,7 @@ export class SourcesService {
       // original storage error without writing a second outcome.
       try {
         const committed = await recover();
-        if (committed?.status === "completed") return committed.response;
+        if (committed?.response) return committed.response;
       } catch {
         // An incomplete or unavailable readback cannot resolve the commit.
       }
@@ -1864,7 +2054,7 @@ export class SourcesService {
       // Return the already-committed canonical pair, never rewrite it using
       // this attempt's report or make unequal candidates into store replays.
       const committed = await recover();
-      if (committed?.status === "completed") return committed.response;
+      if (committed?.response) return committed.response;
       throw new OpenTofuControllerError(
         "failed_precondition",
         "compatibility analysis result could not be committed",
@@ -1946,7 +2136,7 @@ export class SourcesService {
 
   async #compatibilityAnalysisOrUnsupportedReport(
     snapshot: SourceSnapshot,
-    options: CapsuleSourceFileReadOptions,
+    readFiles: () => Promise<readonly CapsuleSourceFile[]>,
     analyze: (
       files: readonly CapsuleSourceFile[],
     ) => Promise<CapsuleCompatibilityAnalysis>,
@@ -1955,12 +2145,7 @@ export class SourcesService {
     readonly errorCode?: string;
   }> {
     try {
-      // Bounded in-place transient retry (max 2 retries, jittered) while
-      // staying inside the same compatibility_check Run row (ZERO extra runs).
-      const files = await this.#readCapsuleSourceFilesWithTransientRetry(
-        snapshot,
-        options,
-      );
+      const files = await readFiles();
       return {
         analysis: await analyze(
           files.filter(

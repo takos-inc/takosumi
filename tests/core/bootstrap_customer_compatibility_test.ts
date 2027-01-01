@@ -1,36 +1,34 @@
 import { expect, test } from "bun:test";
-import { createTakosumiService } from "../../core/bootstrap.ts";
-import { createDefaultRunnerProfiles } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { createTakosumiService, type TakosumiOperations } from "../../core/bootstrap.ts";
 import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
+import type { CompatibilityCheckManagementContext, OwnedCompatibilityCheck } from "../../core/domains/sources/mod.ts";
 import { D1GitInstallPlanStore } from "../../core/domains/install-plans/d1_store.ts";
 import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../core/domains/install-plans/source-reservation.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../worker/src/d1_opentofu_store.ts";
+import { customerCompatibilityProfiles, seedCustomerCompatibility } from "../helpers/customer_compatibility_fixture.ts";
 import { SqliteFakeD1 } from "../helpers/deploy-control/sqlite_fake_d1.ts";
 
-type OwnedRead = (input: {
-  readonly runId: string;
-  readonly workspaceId: string;
-  readonly leaseToken: string;
-  readonly sourceSnapshotId: string;
-}) => Promise<readonly { readonly path: string; readonly text: string }[]>;
+const files = [{ path: "main.tf", text: "terraform {}\n" }];
+const check = { runId: "ccr_0011223344556677", reportId: "caprep_0011223344556677",
+  workspaceId: "ws_compat", sourceSnapshotId: "snap_compat" };
 
-async function runCompatibilityFixture(
-  readOwnedCustomerCompatibility?: OwnedRead,
+async function compatibilityFixture(
+  start?: (check: OwnedCompatibilityCheck, owner: {
+    readonly operations: TakosumiOperations; readonly lease: () => Promise<string>;
+  }) => Promise<void>,
   executorComputeProvider: "customer" | "operator" = "customer",
 ) {
   const db = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(db);
   const store = createCloudflareD1OpenTofuControlStore(db);
   const planStore = new D1GitInstallPlanStore(db);
-  const defaultProfile = createDefaultRunnerProfiles(1)[0]!;
-  const profile = { ...defaultProfile, id: `oci-${"b".repeat(64)}`,
-    executorId: "oci.customer.test" };
+  const profile = customerCompatibilityProfiles[1];
   const jobs: unknown[] = [];
   let defaultReads = 0;
   const defaultRunner = {
     readCapsuleSourceFiles: async () => {
       defaultReads++;
-      return [{ path: "main.tf", text: "terraform {}\n" }];
+      return files;
     },
   };
   const runner = {
@@ -38,55 +36,33 @@ async function runCompatibilityFixture(
     sourceSync: async () => { throw new Error("not used"); },
     readCapsuleSourceFiles: async (job: unknown, control: unknown) => {
       jobs.push({ job, control });
-      return [{ path: "main.tf", text: "terraform {}\n" }];
+      return files;
     },
   };
-  const { operations } = await createTakosumiService({
+  const lease = async () => (await db.prepare("select lease_token from runs where id=?")
+    .bind(check.runId).first<{ lease_token: string }>())!.lease_token;
+  const { operations }: { operations: TakosumiOperations } = await createTakosumiService({
     authorizeInterfaceBearer: () => undefined, role: "takosumi-api",
     runtimeEnv: { TAKOSUMI_DEV_MODE: "1" },
     opentofuControlStore: store, appOwnershipStore: new D1AppOwnershipStore(db, store),
     gitInstallPlanStore: planStore,
     opentofuRunner: defaultRunner as never,
-    runnerProfiles: [defaultProfile, profile],
+    runnerProfiles: customerCompatibilityProfiles,
     opentofuRunnerExecutors: new Map([[profile.executorId, runner as never]]),
-    ...(readOwnedCustomerCompatibility ? { readOwnedCustomerCompatibility } : {}),
+    ...(start ? { startOwnedCustomerCompatibility: (input) => start(input, { operations, lease }) } : {}),
   });
-  const workspaceId = "ws_compat", planId = "gip_1234567890abcdef";
-  const sourceId = deterministicInstallSourceId(planId);
-  const capsuleId = deterministicInitialCapsuleId(planId);
-  const at = new Date().toISOString();
-  const url = "https://example.test/repo.git";
-  await store.putWorkspace({ id: workspaceId, handle: "compat", displayName: "Compat", type: "personal",
-    ownerUserId: "owner", createdAt: at, updatedAt: at });
-  const authority = await store.getWorkspaceManagement(workspaceId);
-  expect(authority?.managementState).toBe("active");
-  await store.putRunnerProfile(profile);
-  await store.putSource({ id: sourceId, workspaceId, name: "App", url,
-    defaultRef: "main", defaultPath: ".", status: "active", ownerCapsuleId: capsuleId,
-    createdByInstallPlanId: planId, createdAt: at, updatedAt: at });
-  const snapshotId = "snap_compat";
-  const archiveRef = `apps/${capsuleId}/sources/${sourceId}/snapshots/${snapshotId}/source.tar.zst`;
-  await store.putSourceSnapshot({ id: snapshotId, origin: "git", workspaceId, sourceId,
-    url, ref: "main", resolvedCommit: "a".repeat(40), path: ".", archiveRef,
-    archiveDigest: `sha256:${"c".repeat(64)}`, archiveSizeBytes: 100,
-    fetchedByRunId: "sync_compat", fetchedAt: at });
-  const plan = { id: planId, workspaceId, actorSubject: "owner", createdBy: "owner",
-    idempotencyKeyHash: "hash", requestDigest: "digest",
-    operation: "install", mode: "attempt", phase: "compiling_install", generation: 4,
-    sourceId, sourceSnapshotId: snapshotId, source: { name: "App", url, ref: "main", path: "." },
-    options: { runnerProfileId: profile.id }, workspaceManagementAuthority: authority,
-    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), createdAt: at, updatedAt: at };
-  await db.prepare(`insert into git_install_plans
-    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
-    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId,workspaceId,"owner","hash","digest",plan.phase,4,
-      JSON.stringify(plan),at,at).run();
-  const suffix = "0011223344556677";
-  const result = await operations.createSourceCompatibilityCheck(sourceId, {
-    sourceSnapshotId: snapshotId, modulePath: ".",
-    installPlanIdentity: { runId: `ccr_${suffix}`, reportId: `caprep_${suffix}`,
-      createdBy: `git-install-plan:${planId}:${suffix}` },
-  }, { kind: "captured", authority });
-  return { result, jobs, defaultReads };
+  const seeded = await seedCustomerCompatibility(db, store);
+  return {
+    db, store, operations, jobs, lease, defaultReads: () => defaultReads,
+    check: (context: Partial<Extract<CompatibilityCheckManagementContext, { kind: "captured" }>> = {}) =>
+      operations.createSourceCompatibilityCheck(seeded.sourceId, seeded.request,
+        { kind: "captured", authority: seeded.authority, ...context }),
+  };
+}
+
+async function runCompatibilityFixture(...input: Parameters<typeof compatibilityFixture>) {
+  const fixture = await compatibilityFixture(...input);
+  return { result: await fixture.check(), jobs: fixture.jobs, defaultReads: fixture.defaultReads() };
 }
 
 test("D1 first install passes the newly admitted compatibility Run to the selected executor without a callback", async () => {
@@ -104,37 +80,80 @@ test("D1 first install passes the newly admitted compatibility Run to the select
   expect(defaultReads).toBe(0);
 });
 
-test("D1 first install delegates only the selected customer Run identity to its owner", async () => {
+test("D1 first install hands only identities to the customer Run's owner and returns its stored result", async () => {
   const calls: unknown[] = [];
-  const { result, jobs, defaultReads } = await runCompatibilityFixture(async (input) => {
+  const { result, jobs, defaultReads } = await runCompatibilityFixture(async (input, owner) => {
     calls.push(input);
-    return [{ path: "main.tf", text: "terraform {}\n" }];
+    await owner.operations.settleOwnedCompatibilityCheck(input, await owner.lease(), async () => files);
   });
   expect(result.run?.status).toBe("succeeded");
-  expect(calls).toHaveLength(1);
-  expect(calls[0]).toEqual({ runId: "ccr_0011223344556677", workspaceId: "ws_compat",
-    leaseToken: expect.any(String), sourceSnapshotId: "snap_compat" });
+  expect(result.report.level).toBe("needs_patch");
+  expect(calls).toEqual([check]);
   expect(jobs).toEqual([]);
   expect(defaultReads).toBe(0);
+});
+
+test("a caller that polls gets its answer at once and never replaces the admitted lease", async () => {
+  const calls: unknown[] = [];
+  const f = await compatibilityFixture(async (input) => { calls.push(input); });
+  const running = { details: { reason: "compatibility_check_running" } };
+  await expect(f.check({ deferToOwner: true })).rejects.toMatchObject(running);
+  const lease = await f.lease();
+  expect(calls).toEqual([]);
+  expect(await f.operations.followOwnedCompatibilityCheck(check, { readOnly: true })).toBe("running");
+  expect(calls).toEqual([]);
+  expect(await f.operations.followOwnedCompatibilityCheck(check)).toBe("running");
+  await expect(f.check({ deferToOwner: true })).rejects.toMatchObject(running);
+  expect(await f.lease()).toBe(lease);
+  expect(calls).toEqual([check]);
+  await f.operations.settleOwnedCompatibilityCheck(check, lease, async () => files);
+  expect(await f.operations.followOwnedCompatibilityCheck(check)).toBe("settled");
+  expect((await f.check({ deferToOwner: true })).run?.status).toBe("succeeded");
+  expect(calls).toHaveLength(1);
+});
+
+test("a dead check with its old lease becomes a recorded failure without reading the source", async () => {
+  const f = await compatibilityFixture(async () => {});
+  await expect(f.check({ deferToOwner: true })).rejects.toThrow();
+  const old = Date.now() - 11 * 60_000;
+  await f.db.prepare("update runs set heartbeat_at=?,run_json=json_set(run_json,'$.heartbeatAt',?) where id=?")
+    .bind(old, old, check.runId).run();
+  await f.operations.settleOwnedCompatibilityCheck(check, await f.lease());
+  const settled = await f.check({ deferToOwner: true });
+  expect(settled.run).toMatchObject({ status: "failed", finishedAt: expect.any(String) });
+  expect(settled.report.level).not.toBe("ready");
+  expect(f.jobs).toEqual([]);
+});
+
+test("a check whose destination was removed still has an owner that can end it", async () => {
+  const calls: unknown[] = [];
+  const f = await compatibilityFixture(async (input) => { calls.push(input); });
+  await expect(f.check({ deferToOwner: true })).rejects.toThrow();
+  await f.db.prepare("delete from runner_profiles where id=?").bind(customerCompatibilityProfiles[1].id).run();
+  expect(await f.operations.followOwnedCompatibilityCheck(check)).toBe("running");
+  expect(calls).toEqual([check]);
 });
 
 test("an unavailable customer owner never switches compatibility work to the default Runner", async () => {
   const calls: unknown[] = [];
-  const { result, jobs, defaultReads } = await runCompatibilityFixture(async (input) => {
+  const f = await compatibilityFixture(async (input) => {
     calls.push(input);
     throw new Error("owner unavailable");
   });
-  expect(result.run?.status).toBe("failed");
-  expect(calls).toHaveLength(1);
-  expect(jobs).toEqual([]);
-  expect(defaultReads).toBe(0);
+  await expect(f.check()).rejects.toThrow("owner unavailable");
+  // The Run stays with its owner: an unanswered start is no outcome.
+  expect((await f.store.getCompatibilityCheckRun(check.runId))?.status).toBe("running");
+  expect(await f.operations.followOwnedCompatibilityCheck(check)).toBe("running");
+  expect(calls).toHaveLength(2);
+  expect(f.jobs).toEqual([]);
+  expect(f.defaultReads()).toBe(0);
 });
 
-test("an operator executor keeps its existing lease path when the customer callback is configured", async () => {
+test("an operator executor keeps its existing lease path when the customer owner is configured", async () => {
   const calls: unknown[] = [];
   const { result, jobs, defaultReads } = await runCompatibilityFixture(async (input) => {
     calls.push(input);
-    throw new Error("customer callback must not run");
+    throw new Error("customer owner must not run");
   }, "operator");
   expect(result.run?.status).toBe("succeeded");
   expect(calls).toEqual([]);

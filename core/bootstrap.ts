@@ -169,7 +169,7 @@ import type {
   CapsuleCompatibilityReportResponse,
   CreateSourceCompatibilityCheckRequest,
 } from "takosumi-contract/capsules";
-import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest } from "./domains/sources/mod.ts";
+import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest, OwnedCompatibilityCheck } from "./domains/sources/mod.ts";
 import type { ProviderBindings } from "takosumi-contract/connections";
 import type { CreateRestoreRequest } from "takosumi-contract/backups";
 import type {
@@ -591,14 +591,9 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
    * execution authority.
    */
   readonly opentofuRunnerExecutors?: OpenTofuRunnerExecutorRegistry;
-  /** A host with per-Run execution ownership can hand a leased inspection to
-   * its owner. The owner derives the job from storage, never from HTTP input. */
-  readonly readOwnedCustomerCompatibility?: (input: {
-    readonly runId: string;
-    readonly workspaceId: string;
-    readonly sourceSnapshotId: string;
-    readonly leaseToken: string;
-  }) => Promise<readonly OpenTofuCapsuleSourceFile[]>;
+  /** A host with per-Run execution ownership hands an admitted customer check
+   * to its owner, which derives the job from storage and stores the result. */
+  readonly startOwnedCustomerCompatibility?: (check: OwnedCompatibilityCheck) => Promise<void>;
   /**
    * ProviderConnection Vault used to mint run-scoped provider credentials for
    * plan/apply/destroy. Hosts that execute provider-using runs must inject this;
@@ -1200,6 +1195,15 @@ export interface TakosumiOperations {
     request?: CreateSourceCompatibilityCheckRequest,
     context?: CompatibilityCheckManagementContext,
   ): Promise<CapsuleCompatibilityReportResponse>;
+  followOwnedCompatibilityCheck(
+    check: OwnedCompatibilityCheck, options?: { readonly readOnly?: true },
+  ): Promise<"running" | "settled" | undefined>;
+  /** Run owner only; never reachable from a route. */
+  settleOwnedCompatibilityCheck(
+    check: OwnedCompatibilityCheck,
+    leaseToken: string,
+    readFiles?: () => Promise<readonly OpenTofuCapsuleSourceFile[]>,
+  ): Promise<void>;
   getCompatibilityReport(
     reportId: string,
   ): Promise<CapsuleCompatibilityReportResponse>;
@@ -1498,6 +1502,23 @@ export async function createTakosumiService(
       return true;
     },
     enqueueSourceSync,
+    ...(options.startOwnedCustomerCompatibility
+      ? {
+          compatibilityCheckOwner: {
+            owns: async (run) => {
+              if (!run.runnerProfileId) return false;
+              const profile = await sharedOpenTofuStore.getRunnerProfile(run.runnerProfileId);
+              // A removed destination has no other owner. The Run owner can
+              // refuse it and record that, which ends the check.
+              if (!profile) return true;
+              if (profile.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID) return false;
+              const executor = options.opentofuRunnerExecutors?.get(profile.executorId);
+              return !executor || executor.computeProvider === "customer";
+            },
+            start: options.startOwnedCustomerCompatibility,
+          },
+        }
+      : {}),
     ...(operatorProviderPolicy ? { operatorProviderPolicy } : {}),
     ...(runQuota ? { runQuota } : {}),
     ...(options.opentofuRunner?.deleteRetiredSourceArchives
@@ -1554,12 +1575,6 @@ export async function createTakosumiService(
             if (!runner?.readCapsuleSourceFiles) {
               throw new OpenTofuControllerError("failed_precondition", "The selected Runner cannot inspect the source archive.",
                 { reason: "runner_capability_missing" });
-            }
-            if (lease && admitted && runner.computeProvider === "customer" && options.readOwnedCustomerCompatibility) {
-              return options.readOwnedCustomerCompatibility({
-                runId: admitted.id, workspaceId: admitted.workspaceId,
-                sourceSnapshotId: snapshot.id, leaseToken: lease.leaseToken,
-              });
             }
             const deadlineAt = admitted?.startedAt && admitted.heartbeatAt
               ? Math.min(Date.parse(admitted.startedAt) + 15 * 60_000,
@@ -2544,6 +2559,10 @@ export async function createTakosumiService(
         request,
         context,
       ),
+    followOwnedCompatibilityCheck: (check, options) =>
+      sourcesService.followOwnedCompatibilityCheck(check, options),
+    settleOwnedCompatibilityCheck: (check, leaseToken, readFiles) =>
+      sourcesService.settleOwnedCompatibilityCheck(check, leaseToken, readFiles),
     getCompatibilityReport: (reportId) =>
       sourcesService.getCompatibilityReport(reportId),
     listCredentialRecipes: () => opentofuController.listCredentialRecipes(),

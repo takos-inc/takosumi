@@ -164,6 +164,7 @@ export const enAppManage: Record<keyof typeof jaAppManage, string> = {
   "app.problem.uninstallFailed": "The uninstall couldn't finish",
   "app.progress.awaitingStarterInput": "This install is waiting for input from the person who started it.",
   "app.progress.awaitingYourInput": "This install still needs your input. Continue it from the install page.",
+  "app.progress.checkingCompatibility": "Checking compatibility…",
   "app.progress.continueRevision": "Continue",
   "app.progress.preparing": "Getting the new version ready. You can review it here when it's ready.",
   "app.progress.reviewWaiting": "A change is waiting for your review",

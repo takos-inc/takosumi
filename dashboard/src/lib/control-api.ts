@@ -251,6 +251,7 @@ export {
   reconcileGitInstallPlan,
   reconcileGitRevisionPlan,
   requireReviewableRevisionPlan,
+  revisionCheckStarted,
   resolveStableSourceTag,
   STORE_VIEW,
   syncSource,

@@ -36,6 +36,7 @@ export const jaErrorCopy = {
   "controlError.sourceChanged": "取得元の内容が変わりました。もう一度変更を確認してください。",
   "controlError.sourceRevisionMismatch": "取得元の識別情報または指定したバージョンが変わりました。いまのアプリを確認し直してください。",
   "controlError.sourceSyncPending": "リポジトリの内容をまだ取得しています。少し待ってからもう一度お試しください。",
+  "controlError.revisionCheckFailed": "互換性の確認が途中で止まりました。アプリは変更していません。もう一度更新してください。",
   "controlError.updateHeld": "この更新は止めています。更新すると、所有者も含めて Takosumi でサインインできなくなるおそれがあります。アプリは変更していません。今のバージョンのまま使えます。",
   "error.planReconcileTimeout": "変更内容の準備を待つのを停止しました。サーバー側では処理が続いている可能性があります。もう一度始める前にアプリの履歴を確認してください。",
 } as const;

@@ -195,7 +195,8 @@ function reAdoptionRevisionFromError(cause: unknown, capsuleId: string, sourceId
     return cause.status === 409 && plan.diagnostic?.code === "revision_protected_input_required" &&
       body.nextAction === "none" && plan.phase === "failed" ? plan.id : undefined;
   }
-  if (cause.code === "revision_protected_input_changed" || cause.code === "capsule_update_held") return undefined;
+  if (cause.code === "revision_protected_input_changed" || cause.code === "capsule_update_held" ||
+    cause.code === "revision_compatibility_check_failed") return undefined;
   return plan.phase === "failed" || (cause.code === "re_adoption_target_changed" && body.nextAction === "review_run")
     ? plan.id : undefined;
 }
@@ -2292,6 +2293,33 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       },
       { action: "continue_revision", restartable: false },
     );
+  // Reopening the page during an already started check follows it. The check
+  // itself goes on without the page, so this starts no second one.
+  const [checkingRevisionId, setCheckingRevisionId] = createSignal<string>();
+  let followedCheckId: string | undefined;
+  createEffect(() => {
+    const view = app();
+    const id = view?.progress.revisionPreparing && !view.progress.run && !view.progress.review
+      ? view.progress.revisionPlanId : undefined;
+    const forCapsule = capsuleId();
+    if (!id || !forCapsule || view?.capsuleId !== forCapsule) {
+      setCheckingRevisionId(undefined);
+      return;
+    }
+    let live = true;
+    onCleanup(() => { live = false; });
+    const isCurrent = () => live && ownsPage() && capsuleId() === forCapsule;
+    void loadSecondaryActions()
+      .then(({ revisionCheckStarted }) => isCurrent() && revisionCheckStarted(id, forCapsule, { isCurrent }))
+      .then((started) => {
+        if (!isCurrent()) return;
+        setCheckingRevisionId(started ? id : undefined);
+        if (!started || followedCheckId === id || reviewBusy()) return;
+        followedCheckId = id;
+        continueRevision(id);
+      })
+      .catch(() => {});
+  });
   const screenRecoveryScope = () => {
     const forApp = capsuleId();
     const forAccount = props.accountId;
@@ -2992,6 +3020,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     runFailuresResolved={runFailuresResolved(view())}
                     checkingRetry={retryPreview.loading}
                     retryTermsUnavailable={retryTermsUnavailable()}
+                    checkingCompatibility={checkingRevisionId() !== undefined}
                     actions={{
                       retry,
                       recheckRetry: () => {

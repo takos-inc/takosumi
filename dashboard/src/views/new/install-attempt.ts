@@ -898,7 +898,9 @@ const NOTHING: Pick<
 
 /** Match the coordinator's reported phase. A pending POST or page restore
  * alone is not evidence that a download has started. */
-export function preparationStatusKey(phase: GitInstallPlan["phase"] | undefined) {
+export function preparationStatusKey(phase: GitInstallPlan["phase"] | undefined, checkStarted = false) {
+  // A repository without an install manifest is checked before its settings.
+  if (checkStarted) return "installStore.progress.checkingCompatibility";
   switch (phase) {
     case "syncing_source":
       return "installStore.progress.fetchingApp";

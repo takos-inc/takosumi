@@ -139,7 +139,19 @@ export function createGitRevisionPlanClient({
     let observing = false;
     return async (previous: GitRevisionPlanResponse): Promise<GitRevisionPlanResponse> => {
       if (previous.backgroundPreparation !== undefined) observing = true;
-      if (!observing) return reconcileGitRevisionPlanForReview(id, scope, cadence, capsuleId, targetRef);
+      if (!observing) {
+        try {
+          return await reconcileGitRevisionPlanForReview(id, scope, cadence, capsuleId, targetRef);
+        } catch (failure) {
+          // A started check goes on without this page. Keep following it
+          // through a lost connection; the deadline still bounds the wait.
+          if (!previous.compatibilityCheckStarted || scope.signal?.aborted ||
+            !(failure instanceof TypeError || (failure instanceof ControlApiError &&
+              (failure.status === 0 || failure.status >= 500)))) throw failure;
+          throwIfReadRetired(scope);
+          return previous;
+        }
+      }
       const current = await readStoredRevisionPlan(id, scope, cadence);
       throwIfAborted(scope.signal);
       throwIfReadRetired(scope);
@@ -194,6 +206,7 @@ export function createGitRevisionPlanClient({
       if (response.nextAction === "review_run" && plan.phase === "reviewable" &&
         typeof plan.planRunId === "string" && plan.planRunId.length > 0) return response;
       if (response.nextAction === "none" && plan.phase === "failed") return response;
+      if (response.nextAction === "reconcile" && response.compatibilityCheckStarted) return response;
       if (capsuleId && response.nextAction === "reconcile" &&
         plan.phase !== "reviewable" && plan.phase !== "failed" && plan.phase !== "discarded" &&
         typeof plan.revision?.targetRef === "string" && plan.revision.targetRef.length > 0) {
@@ -230,7 +243,7 @@ export function createGitRevisionPlanClient({
     const cadence = resolveGitPlanPollCadence(options.pollCadence);
     let acceptedId: string | undefined;
     try {
-      return await withGitPlanDeadline("revision", options.timeoutMs, async (signal) => {
+      return await withGitPlanDeadline("revision", options.timeoutMs, async (signal, keepWaiting) => {
         const requestScope = { signal, isCurrent: options.isCurrent };
         const first = await createGitRevisionPlan(
           capsuleId,
@@ -252,6 +265,7 @@ export function createGitRevisionPlanClient({
           checkAbort: () => throwIfAborted(signal),
           cadence,
           initial: first,
+          keepWaiting,
           reconcile: (previous) => step(previous).then(observe),
         });
         throwIfReadRetired(requestScope);
@@ -299,7 +313,7 @@ export function createGitRevisionPlanClient({
     } = {},
   ): Promise<GitRevisionPlanResponse> {
     const cadence = resolveGitPlanPollCadence(options.pollCadence);
-    return await withGitPlanDeadline("revision", options.timeoutMs, async (signal) => {
+    return await withGitPlanDeadline("revision", options.timeoutMs, async (signal, keepWaiting) => {
       const requestScope = { signal, isCurrent: options.isCurrent };
       const observe = observeRevision(revisionPlanId, options.expectedCapsuleId, undefined, requestScope, options.onProgress);
       const reconcile = () => reconcileGitRevisionPlanForReview(revisionPlanId, requestScope, cadence, options.expectedCapsuleId).then(observe);
@@ -314,6 +328,7 @@ export function createGitRevisionPlanClient({
         checkAbort: () => throwIfAborted(signal),
         cadence,
         initial: first,
+        keepWaiting,
         reconcile: (previous) => step(previous).then(observe),
       });
       throwIfReadRetired(requestScope);
@@ -321,7 +336,18 @@ export function createGitRevisionPlanClient({
     });
   }
 
+  /** Read only: whether this app's version change has a check under way. */
+  async function revisionCheckStarted(
+    revisionPlanId: string, capsuleId: string, options: Pick<RequestOpts, "isCurrent"> = {},
+  ): Promise<boolean> {
+    const stored = await readStoredRevisionPlan(revisionPlanId, options, resolveGitPlanPollCadence(undefined));
+    return stored.compatibilityCheckStarted === true && stored.nextAction === "reconcile" &&
+      stored.backgroundPreparation === undefined &&
+      stored.revisionPlan.id === revisionPlanId && stored.revisionPlan.capsuleId === capsuleId;
+  }
+
   return {
+    revisionCheckStarted,
     createGitRevisionPlan,
     reconcileGitRevisionPlan,
     createReviewableGitRevisionPlan,

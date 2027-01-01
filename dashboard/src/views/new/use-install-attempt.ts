@@ -53,6 +53,7 @@ import {
   reconcileGitInstallPlan,
   resolveStableSourceTag,
 } from "../../lib/control-api.ts";
+import { STARTED_CHECK_FOLLOW_LIMIT_MS } from "../../lib/git-plan-reconcile.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
@@ -188,6 +189,8 @@ const RECONCILE_CEILING_MS = 3_000;
 const STALL_LIMIT_MS = 120_000;
 /** A hard bound on reconcile commands per following session. */
 const MAX_FOLLOW_ROUNDS = 240;
+/** The same bounds while a started compatibility check runs on its own. */
+const MAX_CHECK_FOLLOW_ROUNDS = 1_000;
 /** Consecutive failed or retryable reconciles before the page stops and says so. */
 const MAX_RECONCILE_FAILURES = 3;
 /**
@@ -1105,6 +1108,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           }
           const restored = options.restoreInputs?.(next);
           if (restored) setDrafts(restored);
+          followStartedCheck();
         })
         .catch(() => {
           if (isCurrent()) setLoadFailed(true);
@@ -1159,7 +1163,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         while (!disposed && !stopRequested && expected === epoch) {
           const before = response();
           if (!before || !canAdvance(before)) break;
-          if (rounds >= MAX_FOLLOW_ROUNDS || now() - lastProgressAt >= STALL_LIMIT_MS) break;
+          const checking = before.compatibilityCheckStarted === true;
+          if (rounds >= (checking ? MAX_CHECK_FOLLOW_ROUNDS : MAX_FOLLOW_ROUNDS) ||
+            now() - lastProgressAt >= (checking ? STARTED_CHECK_FOLLOW_LIMIT_MS : STALL_LIMIT_MS)) break;
           rounds += 1;
           const observing = observeUntil !== undefined;
           const read = () => getGitInstallPlan(before.installPlan.id, scope);
@@ -1196,7 +1202,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
             if (busyObserved) observeUntil = now() + busyWait;
             // A lost response leaves the command's outcome unknown. Read
             // until it advances or the stall limit returns control to the person.
-            else if (!observing && transportUnconfirmed) observeUntil = lastProgressAt + STALL_LIMIT_MS;
+            // Following a started check runs nothing, so it may be sent again.
+            else if (!observing && transportUnconfirmed && !checking) observeUntil = lastProgressAt + STALL_LIMIT_MS;
             else if (observeUntil !== undefined && next === held && next && now() >= observeUntil) {
               observeUntil = undefined;
             }
@@ -1226,6 +1233,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         if (!disposed) setDriving(false);
       }
     })();
+  };
+
+  /** A check that already runs needs no Continue after a reload. Following it
+   * admits nothing new, and the sheet is still not confirmed on its own. */
+  const followStartedCheck = () => {
+    if (response()?.compatibilityCheckStarted) drive();
   };
 
   /** Stop following and wait until no reconcile command is in flight. */

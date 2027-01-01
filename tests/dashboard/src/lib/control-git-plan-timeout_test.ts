@@ -285,3 +285,32 @@ for (const kind of ["revision"] as const) {
     expect(jest.getTimerCount()).toBe(0);
   });
 }
+
+test("an update follows a started check past the ordinary deadline and a lost connection", async () => {
+  const started = { revisionPlan: { id: "revision_plan_1", capsuleId: "capsule_1", operation: "revision",
+    revision: { targetRef: "release/v2" }, phase: "analyzing_compatibility" },
+    nextAction: "reconcile", compatibilityCheckStarted: true, links: { self: "/api/v1/revision-plans/revision_plan_1" } };
+  let elapsed = 0;
+  let commands = 0;
+  const begun = Date.now();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    elapsed = Date.now() - begun;
+    if ((init?.method ?? "GET") === "POST") {
+      expect(String(input)).toBe("/api/v1/revision-plans/revision_plan_1/reconcile");
+      commands += 1;
+    }
+    if (elapsed > 60_000 && elapsed < 180_000) throw new TypeError("offline");
+    return elapsed < 300_000 ? Response.json(started) : response("revision", "review_run");
+  }) as typeof fetch;
+  const outcome = observe(advanceGitRevisionPlan("revision_plan_1", { expectedCapsuleId: "capsule_1",
+    pollCadence: { minDelayMs: 2_000, maxDelayMs: 2_000 } }));
+  for (let step = 0; step < 400 && !outcome(); step++) {
+    await flushContinuations();
+    jest.advanceTimersByTime(1_000);
+    await flushContinuations();
+  }
+  expect(outcome()).toMatchObject({ value: { nextAction: "review_run" } });
+  expect(elapsed).toBeGreaterThanOrEqual(300_000);
+  // More rounds than an ordinary coordinator may spend.
+  expect(commands).toBeGreaterThan(20);
+});

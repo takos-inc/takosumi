@@ -1515,6 +1515,50 @@ describe("install attempt controller", () => {
     page.dispose();
   });
 
+  for (const phase of ["compiling_install", "analyzing_compatibility"] as const) {
+    test(`reopening a page during a started check follows it for minutes without a click (${phase})`, async () => {
+      let checking = true;
+      let lost = false;
+      const wait = () => ({ ...respond({ kind: "wait", phase }, 2, phase), compatibilityCheckStarted: true as const });
+      let page: ReturnType<typeof mount>;
+      reset({
+        getGitInstallPlan: async () => {
+          if (lost) throw new TypeError("offline");
+          return wait();
+        },
+        reconcileGitInstallPlan: async () => {
+          // The network is away from the second to the fifth minute.
+          lost = page.clock.now > 60_000 && page.clock.now < 300_000;
+          if (lost) throw new TypeError("offline");
+          checking = page.clock.now < 400_000;
+          return checking ? wait() : respond(ready(), 3);
+        },
+        answerGitInstallAttempt: async () => { throw new Error("a reopened page must not confirm"); },
+      });
+      page = mount(ID, { settleMs: 5 });
+      await until(() => page.attempt.driving(), "following");
+      expect(page.attempt.view().stage).toBe("reading");
+      await until(() => page.attempt.view().stage === "provide_inputs", "the sheet");
+      expect(page.clock.now).toBeGreaterThanOrEqual(400_000);
+      expect(page.attempt.error()).toBeUndefined();
+      await pause(30);
+      expect(calls.some(({ name }) => name === "answerGitInstallAttempt" || name === "createGitInstallAttempt")).toBe(false);
+      page.dispose();
+    });
+  }
+
+  test("a started check that never ends gives control back to the person", async () => {
+    const wait = () => ({ ...respond({ kind: "wait", phase: "analyzing_compatibility" }, 2, "analyzing_compatibility"),
+      compatibilityCheckStarted: true as const });
+    reset({ getGitInstallPlan: async () => wait(), reconcileGitInstallPlan: async () => wait() });
+    const page = mount(ID);
+    await until(() => page.attempt.driving(), "following");
+    await until(() => !page.attempt.driving(), "the bound");
+    expect(page.clock.now).toBeGreaterThanOrEqual(600_000);
+    expect(page.attempt.view()).toMatchObject({ stage: "paused", primary: "continue" });
+    page.dispose();
+  });
+
   test("a reopened complete sheet is only read until the person continues", async () => {
     reset({
       getGitInstallPlan: async () => respond(ready(), 3),

@@ -390,7 +390,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     });
   }, { defer: true }));
 
-  const preparationStatus = () => preparationStatusKey(attempt.response()?.installPlan.phase);
+  const preparationStatus = () => preparationStatusKey(attempt.response()?.installPlan.phase,
+    attempt.response()?.compatibilityCheckStarted);
   const preparingStatusText = () =>
     t(props.verifyingInstalled()
       ? "installStore.progress.checkingApps"
