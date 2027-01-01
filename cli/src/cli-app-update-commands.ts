@@ -387,6 +387,8 @@ export async function runAppHistory(args: string[], io: CliIo): Promise<number> 
       return {
         id: version.id, generation: version.generation, environment: version.environment,
         createdAt: version.createdAt, createdByRunId: version.createdByRunId,
+        // Saved by an Apply that did not finish: not a version to go back to.
+        ...(version.applyFailed === true ? { applyFailed: true } : {}),
       };
     });
     write(io, options, { appId, stateVersions, nextCursor: page.nextCursor });

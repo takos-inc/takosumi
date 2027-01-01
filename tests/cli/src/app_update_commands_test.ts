@@ -69,6 +69,17 @@ test("apps history reads one page and projects only app history fields", async (
   expect(next.result).toEqual({ appId: "cap_owned", stateVersions: [] });
 });
 
+test("apps history marks a state whose apply did not finish, and only that one", async () => {
+  const r = await invoke(historyArgs, () => Response.json({ stateVersions: [
+    { ...historyVersion, id: "state_failed", generation: 3, createdByRunId: "apply_failed", applyFailed: true },
+    { ...historyVersion, id: "state_odd", generation: 2, createdByRunId: "apply_odd", applyFailed: "yes" },
+    historyVersion,
+  ] }));
+  expect(r.code).toBe(0);
+  expect(r.result.stateVersions.map((version: { id: string; applyFailed?: true }) => [version.id, version.applyFailed]))
+    .toEqual([["state_failed", true], ["state_odd", undefined], ["state_target", undefined]]);
+});
+
 test("apps history refuses query mistakes and mismatched history without partial output", async () => {
   for (const args of [["--limit", "0"], ["--limit", "101"], ["--cursor", "with\ncontrol"], ["--yes"]]) {
     const result = await invoke([...historyArgs, ...args], () => { throw new Error("must not send HTTP"); });

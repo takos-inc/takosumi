@@ -92,7 +92,7 @@ returns `plan_not_reviewable`. These outcomes exit 1.
 
 ## Prepare a rollback to a saved StateVersion
 
-`apps history` lists one page of saved StateVersions for an app. Compare `generation`, `createdAt`, and `createdByRunId`, then choose the `id` you want to restore. This command requires the Accounts personal access token's `read` scope.
+`apps history` lists one page of saved StateVersions for an app. Compare `generation`, `createdAt`, and `createdByRunId`, then choose the `id` you want to restore. `applyFailed: true` marks a state saved by an Apply that did not finish. It is not a version to go back to. This command requires the Accounts personal access token's `read` scope.
 
 ```bash
 takosumi apps history cap_example --limit 10 --url https://takosumi.example.com --json
