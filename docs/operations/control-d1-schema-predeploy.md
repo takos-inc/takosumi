@@ -228,12 +228,13 @@ forward repair from the same source and manifest is valid.
 
 ### Fixed production v79 to v85 transition
 
-`takosumi-control-d1-schema-production-v79-v85` has the same four commands and
-the same refusals as the v75-to-v79 lane. It starts only at the exact canonical
+`takosumi-control-d1-schema-production-v79-v85` has the commands and
+refusals of the v75-to-v79 lane plus a read-only `preflight`. It starts only at the exact canonical
 head 79, always retains the in-place fence, and stays pinned to the v85 manifest.
 
 ```bash
 bun run deploy -- takosumi-control-d1-schema-production-v79-v85 plan
+bun run deploy -- takosumi-control-d1-schema-production-v79-v85 preflight
 bun run deploy -- takosumi-control-d1-schema-production-v79-v85 apply \
   --confirm-manifest sha256:<reviewed-v85-manifest>
 bun run deploy -- takosumi-control-d1-schema-production-v79-v85 release \
@@ -241,8 +242,12 @@ bun run deploy -- takosumi-control-d1-schema-production-v79-v85 release \
 bun run deploy -- takosumi-control-d1-schema-production-v79-v85 verify
 ```
 
-`plan` is local. The other commands need the clean checkout named by
-`TAKOSUMI_CONTROL_D1_SOURCE_COMMIT` and
+`plan` is local and says nothing about the database. `preflight` reads it: the
+ledger head, the fence, the active Runs by status, retained leases, and whether
+`apply` would start (`new`), continue (`resume`) or refuse (`issues`). It writes
+nothing and exits 1 when blocked. `apply` and `release` also need the clean checkout
+named by `TAKOSUMI_CONTROL_D1_SOURCE_COMMIT`. All commands read that variable;
+the remote ones also read
 `TAKOSUMI_CONTROL_D1_PRODUCTION_CLOUDFLARE_ACCOUNT_ID`,
 `TAKOSUMI_CONTROL_D1_PRODUCTION_DATABASE_ID` and
 `TAKOSUMI_CONTROL_D1_PRODUCTION_CLOUDFLARE_API_TOKEN`.
@@ -263,20 +268,29 @@ unavailable below its version instead of failing: v80 Runner preferences, v81
 Resource observation, v82 deployment records, v83 customer Runners, v84 Runner
 scope. v85 only adds an index.
 
-1. Restore point: record a Time Travel bookmark and take an export in the same
-   window, before `apply`. The command does neither. Production Time Travel keeps
-   30 days on the paid plan.
+1. Restore point: follow
+   [Before `apply`](./control-d1-restore-v79-v85.md#before-apply). The command
+   records no bookmark and takes no export. Production Time Travel keeps 30 days on
+   the paid plan.
 2. `apply` refuses a head other than 79, any queued or running Run, any retained
    lease and any tampered or future ledger row, before it writes the fence.
 3. An interruption leaves the fence and a partial head from 80 to 85. Run the
    same `apply` from the same commit and manifest; it continues with the
    remaining versions. Another commit, manifest or database refuses.
+   `"status": "failed"` means Cloudflare refused or nothing was sent.
+   `"status": "unknown"` means a write has no confirmed answer: the request took
+   longer than 60 seconds, the connection or a server failed, or an import was
+   not finished after 10 minutes. The import may still run. `observed` is what
+   could be read then. Wait until `preflight` shows the same state twice, then
+   run the same `apply`.
 4. While the fence is retained, Control requests fail closed.
 5. Read back the Workers that will use the database, then `release` and `verify`.
    Finish with an authenticated Control read and write once a path is open.
 
 There is no down-migration. Restoring the bookmark discards every later write in
 the database, so it is only for a failed window with the fence still retained.
+[The restore procedure](./control-d1-restore-v79-v85.md) says which cases resume
+and which need it.
 
 ### Compatibility-report declarations: v67 to v68
 

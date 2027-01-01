@@ -535,6 +535,8 @@ mock.module(${JSON.stringify(cli)}, () => ({
         "--retain-maintenance-fence",
       ],
     });
+    const preflight = await schemaDeploy("takosumi-control-d1-schema-production-v79-v85", ["preflight"], preload);
+    expect(JSON.parse(preflight.stdout)).toEqual({ args: ["preflight", "--environment", "production"] });
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

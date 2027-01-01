@@ -9,7 +9,8 @@ export interface CloudflareD1RestTransportOptions {
   readonly databaseId: string;
   readonly apiToken: string;
   readonly fetch?: typeof fetch;
-  readonly errorFactory?: (code: string) => Error;
+  /** `status` is the HTTP status when Cloudflare answered with a refusal. */
+  readonly errorFactory?: (code: string, status?: number) => Error;
 }
 
 export interface D1RestQuery {
@@ -42,7 +43,7 @@ export class CloudflareD1RestTransport implements D1Database {
   readonly #bookmarkUrl: URL;
   readonly #apiToken: string;
   readonly #fetch: typeof fetch;
-  readonly #errorFactory: (code: string) => Error;
+  readonly #errorFactory: (code: string, status?: number) => Error;
 
   constructor(options: CloudflareD1RestTransportOptions) {
     const accountId = opaqueSegment(options.accountId, "account_id_invalid");
@@ -198,13 +199,13 @@ export class CloudflareD1RestTransport implements D1Database {
       this.fail("cloudflare_d1_response_invalid");
     }
     if (!response.ok || !isRecord(envelope) || envelope.success !== true) {
-      this.fail("cloudflare_d1_query_failed");
+      this.fail("cloudflare_d1_query_failed", response.status);
     }
     return envelope;
   }
 
-  protected fail(code: string): never {
-    throw this.#errorFactory(code);
+  protected fail(code: string, status?: number): never {
+    throw this.#errorFactory(code, status);
   }
 }
 

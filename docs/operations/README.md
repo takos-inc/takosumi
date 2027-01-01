@@ -28,6 +28,7 @@ to inspect registered deployment surfaces before invoking a deploy.
 
 - [Platform Worker deployment](./platform-worker-deploy.md)
 - [Production Web release](./web-production.md)
+- [Rehearse the production releases](./production-release-rehearsal.md)
 - [Runner image release](./runner-image-release.md)
 - [Deploy topology notes](./deploy-topology-notes.md)
 - [Release artifacts](./release-artifacts.md)
@@ -37,6 +38,7 @@ to inspect registered deployment surfaces before invoking a deploy.
 ### Database and persisted data
 
 - [Control D1 schema predeploy](./control-d1-schema-predeploy.md)
+- [Control D1 restore, v79 to v85](./control-d1-restore-v79-v85.md)
 - [Online DB migrations](./online-db-migrations.md)
 - [Backup and restore drills](./backup-restore-drills.md)
 - [Disaster recovery](./disaster-recovery.md)

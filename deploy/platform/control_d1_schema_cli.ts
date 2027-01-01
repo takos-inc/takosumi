@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { D1Database } from "../../core/adapters/storage/d1.ts";
 import {
   applyControlD1Schema,
+  assertControlD1ProductionV79V85ApplyPreflight,
   buildControlD1SchemaPlan,
   CONTROL_D1_PRODUCTION_V66_V69_INTERNAL_GUARD,
   CONTROL_D1_PRODUCTION_V66_V69_TARGET,
@@ -17,6 +18,7 @@ import {
   releaseControlD1Candidate,
   reconcileControlD1CandidateRelease,
   type ControlD1SchemaPlan,
+  readControlD1MigrationLedger,
   verifyControlD1TransferSource,
   verifyControlD1Candidate,
   verifyControlD1Schema,
@@ -24,6 +26,7 @@ import {
 import {
   ControlD1MaintenanceError,
   releaseControlD1MaintenanceFence,
+  readControlD1ActiveRuns,
   readControlD1MaintenanceReleaseReceipt,
   readControlD1MaintenanceState,
   type ControlD1MaintenanceFence,
@@ -41,6 +44,7 @@ import {
 
 type Command =
   | "plan"
+  | "preflight"
   | "verify"
   | "transfer-source-verify"
   | "candidate-verify"
@@ -133,9 +137,14 @@ export async function runControlD1SchemaCli(
     : dependencies.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD
     ? { target: CONTROL_D1_PRODUCTION_V79_V85_TARGET, failurePrefix: "production_v79_v85" }
     : undefined;
+  const preflightSupported =
+    dependencies.internalGuard === CONTROL_D1_PRODUCTION_V79_V85_INTERNAL_GUARD;
   let args: ParsedArgs;
   try {
     args = parseArgs(argv);
+    if (args.command === "preflight" && !productionTransition) {
+      throw new Error("command_invalid");
+    }
   } catch {
     if (argv[0] === "release-capability") {
       write(
@@ -161,7 +170,8 @@ export async function runControlD1SchemaCli(
 
   if (
     productionTransition &&
-    !["plan", "verify", "apply", "release"].includes(args.command)
+    !["plan", "verify", "apply", "release"].includes(args.command) &&
+    !(args.command === "preflight" && preflightSupported)
   ) {
     write(failureTranscript(`${productionTransition.failurePrefix}_command_invalid`, undefined, args));
     return 1;
@@ -362,6 +372,30 @@ export async function runControlD1SchemaCli(
         ),
       );
       return source.status === "ready" ? 0 : 1;
+    }
+    if (args.command === "preflight") {
+      const preflight = await readProductionV79V85Preflight(remote.database, plan, {
+        sourceCommit: provenance.sourceCommit,
+        environment: args.environment,
+        databaseId: remote.databaseId,
+      });
+      write(
+        JSON.stringify(
+          {
+            kind: "takosumi.control-d1-schema-transcript@v1",
+            mode: args.command,
+            environment: args.environment,
+            dryRun: false,
+            ...provenance,
+            ...planSummary(plan),
+            configurationDigest: remote.configurationDigest,
+            ...preflight,
+          },
+          null,
+          2,
+        ),
+      );
+      return preflight.status === "ready" ? 0 : 1;
     }
     if (args.command === "verify") {
       const verification = await verifyControlD1Schema(remote.database, plan);
@@ -649,8 +683,24 @@ export async function runControlD1SchemaCli(
           remote.databaseId,
         )
       : undefined;
+    const unknownWrite =
+      remote?.database instanceof CloudflareControlD1RestDatabase
+        ? remote.database.unknownWriteOutcome
+        : undefined;
     write(
-      failureTranscript(errorCode(error), plan, args, provenance, transition),
+      failureTranscript(
+        errorCode(error),
+        plan,
+        args,
+        provenance,
+        transition,
+        remote && unknownWrite
+          ? {
+              unknownWrite,
+              observed: await observeControlD1(remote.database),
+            }
+          : undefined,
+      ),
     );
     return 1;
   }
@@ -759,6 +809,64 @@ function fenceTranscript(input: {
     maintenanceFence: input.maintenanceFence,
     maintenanceStatus: "retained",
     maintenanceDrainMilliseconds: input.maintenanceDrainMilliseconds,
+  };
+}
+
+/** What a reader sees now. Each part is best effort: an import blocks D1. */
+async function observeControlD1(database: D1Database): Promise<{
+  readonly latestMigrationVersion: number | null | "unreadable";
+  readonly maintenance: string;
+}> {
+  return {
+    latestMigrationVersion: await readControlD1MigrationLedger(database)
+      .then((rows) => rows.at(-1)?.version ?? null)
+      .catch(() => "unreadable" as const),
+    maintenance: await readControlD1MaintenanceState(database)
+      .then((state) => state.status)
+      .catch(() => "unreadable"),
+  };
+}
+
+/**
+ * Everything `apply` refuses on, read before asking for a confirmation. It
+ * reports the blocking state instead of stopping at the first one.
+ */
+async function readProductionV79V85Preflight(
+  database: D1Database,
+  plan: ControlD1SchemaPlan,
+  identity: {
+    readonly sourceCommit: string;
+    readonly environment: string;
+    readonly databaseId?: string;
+  },
+) {
+  const ledger = await readControlD1MigrationLedger(database);
+  const maintenance = await readControlD1MaintenanceState(database);
+  const activeRuns = await readControlD1ActiveRuns(database);
+  const issues = new Set<string>();
+  if (activeRuns.active > 0) issues.add("maintenance_runs_active");
+  let admitted: Awaited<
+    ReturnType<typeof assertControlD1ProductionV79V85ApplyPreflight>
+  > | undefined;
+  try {
+    admitted = await assertControlD1ProductionV79V85ApplyPreflight(
+      database,
+      plan,
+      { ...identity, retainMaintenanceFence: true },
+    );
+  } catch (error) {
+    // Unreadable state is a failure of the preflight, not a finding.
+    if (error instanceof ControlD1RestError) throw error;
+    issues.add(errorCode(error));
+  }
+  return {
+    status: issues.size === 0 ? ("ready" as const) : ("blocked" as const),
+    issues: [...issues].sort(),
+    latestMigrationVersion: ledger.at(-1)?.version ?? null,
+    applyMode: admitted?.mode ?? null,
+    pendingMigrationVersions: admitted?.pendingMigrationVersions ?? null,
+    maintenance,
+    activeRuns,
   };
 }
 
@@ -940,15 +1048,28 @@ function failureTranscript(
   args?: ParsedArgs,
   provenance?: TranscriptProvenance,
   maintenanceFenceTransition?: MaintenanceFenceTransitionTranscript,
+  unknownOutcome?: {
+    readonly unknownWrite: string;
+    readonly observed: Awaited<ReturnType<typeof observeControlD1>>;
+  },
 ): string {
   return JSON.stringify(
     {
       kind: "takosumi.control-d1-schema-transcript@v1",
       mode: args?.command ?? "unknown",
       environment: args?.environment ?? "unknown",
-      status: "failed",
+      // A write without a confirmed answer may still have run, or still run.
+      status: unknownOutcome ? "unknown" : "failed",
       dryRun: args?.dryRun ?? false,
-      failureCode,
+      failureCode: unknownOutcome ? "write_outcome_unknown" : failureCode,
+      ...(unknownOutcome
+        ? {
+            stoppedAt: failureCode,
+            unknownWrite: unknownOutcome.unknownWrite,
+            observed: unknownOutcome.observed,
+            next: "wait until the observed state stops changing, then run the same command again from the same commit and manifest; do not restore while an import may still run",
+          }
+        : {}),
       ...(provenance ?? {}),
       ...(args?.confirmFenceSourceCommit
         ? { confirmedFenceSourceCommit: args.confirmFenceSourceCommit }
@@ -1035,6 +1156,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   const command = argv[0];
   if (
     command !== "plan" &&
+    command !== "preflight" &&
     command !== "verify" &&
     command !== "transfer-source-verify" &&
     command !== "candidate-verify" &&

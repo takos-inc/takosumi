@@ -121,6 +121,9 @@ checks have passed.
    cannot duplicate execution or payment. Only then consider a separately
    authorized return to service.
 
+For the production v79 to v85 window, follow
+[its exact restore procedure](./control-d1-restore-v79-v85.md).
+
 Local checks use synthetic records and do not contact Cloudflare.
 
 ```sh

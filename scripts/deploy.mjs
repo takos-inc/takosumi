@@ -592,9 +592,9 @@ const CONTRACT = {
       triggers: ["irreversible", "authority"],
       obligations: {
         provenance:
-          "delegates the temporary owner-only v79-to-v85 schema CLI; plan, verify, apply, and release are built from the exact v85 canonical manifest and the existing clean-checkout/source guard",
+          "delegates the temporary owner-only v79-to-v85 schema CLI; plan, preflight, verify, apply, and release are built from the exact v85 canonical manifest and the existing clean-checkout/source guard",
         "pre-mutation-proof":
-          "the production target is fixed and caller environment overrides are refused; before the first fence mutation, apply refuses queued/running Runs and retained leases, atomically rechecks that boundary in the fence transaction, and admits only the exact canonical ledger prefix at v79 or an exact active in-place fence with the canonical prefix at every canonical head v80 through v85, and never accepts a future ledger or predecessor/export fence; every Worker on this database that has a public path or cron must already accept v79 through v85, because a Worker fails closed on a head it does not know (the 2026-12-25 production Workers stop at v82)",
+          "the production target is fixed and caller environment overrides are refused; the read-only preflight reports the ledger head, the fence, active Runs and the pending migrations; before the first fence mutation, apply refuses queued/running Runs and retained leases, atomically rechecks that boundary in the fence transaction, and admits only the exact canonical ledger prefix at v79 or an exact active in-place fence with the canonical prefix at every canonical head v80 through v85, and never accepts a future ledger or predecessor/export fence; every Worker on this database that has a public path or cron must already accept v79 through v85, because a Worker fails closed on a head it does not know (the 2026-12-25 production Workers stop at v82)",
         "independent-review":
           "an independent owner review covers the limited direct-fenced v79-to-v85 transition, populated fault-forward rehearsal, production index volume and measured index-build margin for the v85 index, retained backup/bookmark evidence, runtime compatibility cutoff, retained-fence repair path, and the existing exact-fence release checks",
         "post-conditions":
@@ -602,7 +602,7 @@ const CONTRACT = {
         reversal:
           "schema is forward-only and the retained fence is the recovery boundary; a failure at any partial head v80 through v84 is resumed from the same exact source/manifest/fence and repaired forward, never by down-migration or code rollback to a Worker that cannot read the committed head",
         "failure-handling":
-          "read-only source, manifest, target, ledger, environment, and fence mismatches fail closed before fence creation; apply leaves the exact fence active on post-mutation failure, never retries a mutation, and does not invoke a production restore",
+          "read-only source, manifest, target, ledger, environment, and fence mismatches fail closed before fence creation; apply leaves the exact fence active on post-mutation failure, never retries a mutation, reports a write without a confirmed answer as unknown instead of failed, and does not invoke a production restore",
       },
     },
     RUNNER_IMAGE_RELEASE_CONTRACT_SURFACE,
@@ -881,8 +881,8 @@ if (selected === CONTROL_SCHEMA_PRODUCTION_V79_V85.surface) {
   ) {
     die("schema environment is fixed by the selected surface");
   }
-  if (!["plan", "verify", "apply", "release"].includes(command)) {
-    die("production v79-v85 schema command must be plan, verify, apply, or release");
+  if (!["plan", "preflight", "verify", "apply", "release"].includes(command)) {
+    die("production v79-v85 schema command must be plan, preflight, verify, apply, or release");
   }
   if (
     args.some(

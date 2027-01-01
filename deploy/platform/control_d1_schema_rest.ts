@@ -14,6 +14,11 @@ export interface CloudflareControlD1RestDatabaseOptions {
   readonly fetch?: typeof fetch;
   readonly importPollIntervalMilliseconds?: number;
   readonly importPollAttempts?: number;
+  /** Bounds one HTTP request, its body included. */
+  readonly requestTimeoutMilliseconds?: number;
+  /** Bounds the wait for one SQL import. */
+  readonly importDeadlineMilliseconds?: number;
+  readonly clock?: () => number;
   readonly wait?: (milliseconds: number) => Promise<void>;
 }
 
@@ -41,12 +46,43 @@ function controlTransportOptions(
     accountId,
     databaseId,
     apiToken,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-    errorFactory: (code) => new ControlD1RestError(code),
+    fetch: boundedFetch(options),
+    errorFactory: (code, status) => new ControlD1RestError(code, status),
   };
 }
 
-/** Operator-only D1 REST adapter. Response bodies are never exposed in errors. */
+/** Every request ends, including reading its body. */
+function boundedFetch(options: CloudflareControlD1RestDatabaseOptions): typeof fetch {
+  const send = options.fetch ?? fetch;
+  const timeout = boundedInteger(
+    options.requestTimeoutMilliseconds ?? 60_000,
+    1,
+    600_000,
+    "request_timeout_invalid",
+  );
+  return Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) =>
+      send(input, { ...init, signal: AbortSignal.timeout(timeout) }),
+    { preconnect: fetch.preconnect },
+  );
+}
+
+/** Cloudflare answered that it did not execute the request. A server error, a
+ * timeout or an unreadable answer does not say that. */
+function refused(error: unknown): boolean {
+  return (
+    error instanceof ControlD1RestError &&
+    error.status !== undefined &&
+    error.status < 500 &&
+    error.status !== 408
+  );
+}
+
+/**
+ * Operator-only D1 REST adapter. Response bodies are never exposed in errors.
+ * A write whose answer was lost is an unknown outcome, not a failure: it stays
+ * recorded in `unknownWriteOutcome` even when a caller replaces the error.
+ */
 export class CloudflareControlD1RestDatabase extends CloudflareD1RestTransport {
   readonly #importUrl: URL;
   readonly #apiToken: string;
@@ -54,13 +90,16 @@ export class CloudflareControlD1RestDatabase extends CloudflareD1RestTransport {
   readonly #importPollIntervalMilliseconds: number;
   readonly #importPollAttempts: number;
   readonly #wait: (milliseconds: number) => Promise<void>;
+  readonly #importDeadlineMilliseconds: number;
+  readonly #clock: () => number;
+  #unknownWrite: string | undefined;
 
   constructor(options: CloudflareControlD1RestDatabaseOptions) {
     super(controlTransportOptions(options));
     const accountId = opaqueSegment(options.accountId, "account_id_invalid");
     const databaseId = opaqueSegment(options.databaseId, "database_id_invalid");
     this.#apiToken = required(options.apiToken, "api_token_missing");
-    this.#fetch = options.fetch ?? fetch;
+    this.#fetch = boundedFetch(options);
     this.#importUrl = new URL(
       `/client/v4/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(databaseId)}/import`,
       "https://api.cloudflare.com",
@@ -77,10 +116,45 @@ export class CloudflareControlD1RestDatabase extends CloudflareD1RestTransport {
       3_600,
       "import_poll_attempts_invalid",
     );
+    this.#importDeadlineMilliseconds = boundedInteger(
+      options.importDeadlineMilliseconds ?? 600_000,
+      1,
+      3_600_000,
+      "import_deadline_invalid",
+    );
     this.#wait = options.wait ?? wait;
+    this.#clock = options.clock ?? Date.now;
   }
 
-  async batch<T = unknown>(
+  /** The code of the first write whose outcome Cloudflare never confirmed. */
+  get unknownWriteOutcome(): string | undefined {
+    return this.#unknownWrite;
+  }
+
+  #unknown(error: unknown): unknown {
+    this.#unknownWrite ??=
+      error instanceof ControlD1RestError ? error.code : "write_failed";
+    return error;
+  }
+
+  protected override async request(
+    body: D1RestQuery | { readonly batch: readonly D1RestQuery[] },
+  ): Promise<readonly D1Result[]> {
+    try {
+      return await super.request(body);
+    } catch (error) {
+      const queries = "batch" in body ? body.batch : [body];
+      const write = queries.some(
+        (query) =>
+          !["SELECT", "PRAGMA", "EXPLAIN"].includes(
+            leadingSqlTokens(query.sql, 1)[0] ?? "",
+          ),
+      );
+      throw write && !refused(error) ? this.#unknown(error) : error;
+    }
+  }
+
+  override async batch<T = unknown>(
     statements: readonly D1PreparedStatement[],
   ): Promise<readonly D1Result<T>[]> {
     const queries = this.restQueries(statements);
@@ -111,21 +185,27 @@ export class CloudflareControlD1RestDatabase extends CloudflareD1RestTransport {
     if (initialized.upload_url) {
       await this.#uploadSql(initialized.upload_url, sql, etag);
     }
-    const ingested = await this.#requestImport({
-      action: "ingest",
-      etag,
-      filename,
-    });
-    if (importComplete(ingested)) return;
-    if (ingested.status === "error" || ingested.error) {
-      throw new ControlD1RestError("cloudflare_d1_import_failed");
-    }
-    await this.#pollImport(
-      opaqueImportValue(
+    // Until here nothing ran. From the ingest on, only a refusal or an import
+    // that reports an error says that the SQL was not applied.
+    let bookmark: string | undefined;
+    try {
+      const ingested = await this.#requestImport({
+        action: "ingest",
+        etag,
+        filename,
+      });
+      if (importComplete(ingested)) return;
+      if (importFailed(ingested)) {
+        throw new ControlD1RestError("cloudflare_d1_import_failed", 200);
+      }
+      bookmark = opaqueImportValue(
         ingested.at_bookmark,
         "cloudflare_d1_import_response_invalid",
-      ),
-    );
+      );
+    } catch (error) {
+      throw refused(error) ? error : this.#unknown(error);
+    }
+    await this.#pollImport(bookmark);
   }
 
   async #uploadSql(
@@ -157,23 +237,40 @@ export class CloudflareControlD1RestDatabase extends CloudflareD1RestTransport {
       bookmark,
       "cloudflare_d1_import_response_invalid",
     );
+    // Polling is a read, so a lost answer is asked again. The import runs on
+    // without us: when polling ends, its outcome is unknown.
+    const deadline = this.#clock() + this.#importDeadlineMilliseconds;
     for (let attempt = 0; attempt < this.#importPollAttempts; attempt += 1) {
-      const result = await this.#requestImport({
-        action: "poll",
-        current_bookmark: currentBookmark,
-      });
+      if (attempt > 0) await this.#wait(this.#importPollIntervalMilliseconds);
+      if (this.#clock() >= deadline) break;
+      let result: D1ImportResult;
+      try {
+        result = await this.#requestImport({
+          action: "poll",
+          current_bookmark: currentBookmark,
+        });
+      } catch (error) {
+        if (refused(error) && (error as ControlD1RestError).status !== 429) {
+          throw this.#unknown(error);
+        }
+        continue;
+      }
       if (importComplete(result)) return;
-      if (result.status === "error" || result.error) {
+      if (importFailed(result)) {
         throw new ControlD1RestError("cloudflare_d1_import_failed");
+      }
+      // For example "Not currently importing anything": it ended unobserved.
+      if (!result.at_bookmark) {
+        throw this.#unknown(
+          new ControlD1RestError("cloudflare_d1_import_outcome_lost"),
+        );
       }
       currentBookmark = opaqueImportValue(
         result.at_bookmark,
         "cloudflare_d1_import_response_invalid",
       );
-      if (attempt + 1 >= this.#importPollAttempts) break;
-      await this.#wait(this.#importPollIntervalMilliseconds);
     }
-    throw new ControlD1RestError("cloudflare_d1_import_timeout");
+    throw this.#unknown(new ControlD1RestError("cloudflare_d1_import_timeout"));
   }
 
   async #requestImport(
@@ -205,15 +302,19 @@ export class CloudflareControlD1RestDatabase extends CloudflareD1RestTransport {
     } catch {
       throw new ControlD1RestError("cloudflare_d1_import_response_invalid");
     }
-    if (!response.ok || envelope.success !== true || !envelope.result) {
-      throw new ControlD1RestError("cloudflare_d1_import_failed");
+    if (!response.ok || envelope?.success !== true || !envelope.result) {
+      throw new ControlD1RestError("cloudflare_d1_import_failed", response.status);
     }
     return envelope.result;
   }
 }
 
 export class ControlD1RestError extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    /** The HTTP status when Cloudflare answered with a refusal. */
+    readonly status?: number,
+  ) {
     super(code);
     this.name = "ControlD1RestError";
   }
@@ -348,6 +449,10 @@ function leadingSqlTokens(sql: string, maximum: number): readonly string[] {
 
 function importComplete(result: D1ImportResult): boolean {
   return result.status === "complete" && result.success === true;
+}
+
+function importFailed(result: D1ImportResult): boolean {
+  return result.status === "error";
 }
 
 function trustedUploadUrl(value: string): URL {
