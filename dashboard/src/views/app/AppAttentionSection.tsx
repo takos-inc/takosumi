@@ -490,9 +490,11 @@ export default function AppAttentionSection(props: {
     ) {
       return null;
     }
-    const needsChange = refusalFor(problem)?.retryable === false;
-    const variant =
-      lead && BANNER_OWNED_PRIMARY_ACTIONS.has(action) && !needsChange ? "primary" : "secondary";
+    // Read only inside the buttons: the refusal arrives later, and rebuilding
+    // the action here would request its retry terms again.
+    const needsChange = () => refusalFor(problem)?.retryable === false;
+    const variant = () =>
+      lead && BANNER_OWNED_PRIMARY_ACTIONS.has(action) && !needsChange() ? "primary" : "secondary";
     switch (action) {
       case "review_interface_link":
         return (
@@ -518,7 +520,7 @@ export default function AppAttentionSection(props: {
         if (props.canFixConnection === false) return null;
         return (
           <>
-            <Button variant={variant} type="button" onClick={() => props.actions.fixConnection()}>
+            <Button variant={variant()} type="button" onClick={() => props.actions.fixConnection()}>
               {t(connectionRecoveryCopy(problem.connectionStatus).action)}
             </Button>
             <Show when={lead && isPrimary(problem, "fix_connection")}>{detachButton()}</Show>
@@ -562,13 +564,13 @@ export default function AppAttentionSection(props: {
         const disabled = () => props.busy && !busy();
         return (
           <Switch fallback={
-            <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
+            <Button variant={variant()} type="button" busy={busy()} disabled={disabled()}
               onClick={() => props.actions.retry(problem)}>
               {t(!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry")}
             </Button>
           }>
             <Match when={isPrimary(problem, "retry") && props.initialRetry?.runId === problem.runId && props.initialRetry} keyed>
-              {(scope) => <InitialRetryButton scope={scope} busy={busy()} blocked={disabled()} secondary={needsChange}
+              {(scope) => <InitialRetryButton scope={scope} busy={busy()} blocked={disabled()} secondary={needsChange()}
                 failed={() => Boolean(props.error)} submit={async (offer) => props.actions.retry(problem, undefined, offer)} />}
             </Match>
             <Match when={retry()?.status === "checking" || (isPrimary(problem, "retry") && props.checkingRetry)}>
@@ -600,7 +602,7 @@ export default function AppAttentionSection(props: {
                   fallback={<p>{t("app.version.runnerDestination")}: <bdi>Takoserver</bdi></p>}>
                   {(destination) => <p>{t("app.version.runnerDestination")}: <bdi>{destination().destinationLabel}</bdi></p>}
                 </Show>
-                <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
+                <Button variant={variant()} type="button" busy={busy()} disabled={disabled()}
                   onClick={() => props.actions.retry(problem, offer())}>
                   {t("app.version.retryAction")}
                 </Button>
