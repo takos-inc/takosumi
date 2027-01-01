@@ -9,6 +9,7 @@ import {
   parseProductionOptions,
   pollProductionRead,
   productionCronReport,
+  productionFailureCode,
   productionHostOwner,
   productionSecretRefusal,
   PRODUCTION_CONTROL_SCHEMA_MAX,
@@ -317,7 +318,7 @@ const verifyPublic = (runtime: WebProductionRuntime, version: string): Promise<v
 
 function reasonOf(error: unknown): string {
   if (error instanceof ProductionSecretsChangedError) return "web_production_secrets_changed";
-  return error instanceof Error && error.message.startsWith("web_production_") ? error.message : "web_production_dependency_failed";
+  return productionFailureCode(error) ?? "web_production_dependency_failed";
 }
 
 async function incomplete(

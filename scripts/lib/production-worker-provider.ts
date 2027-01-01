@@ -82,7 +82,7 @@ const READ_INTERVAL_MS = 5_000;
 /** A coded refusal is final; a 404, a server error or a lost connection is not. */
 function transientRead(error: unknown): boolean {
   const message = error instanceof Error ? error.message : "";
-  return /_provider_get_failed:(?:404|408|429|5\d\d)$/u.test(message) || !/^[a-z0-9]+(?:_[a-z0-9]+)+(?::|$)/u.test(message);
+  return /_provider_get_failed:(?:404|408|429|5\d\d)(?::|$)/u.test(message) || !/^[a-z0-9]+(?:_[a-z0-9]+)+(?::|$)/u.test(message);
 }
 
 /** Repeats a read, never a write, for about one minute. Returns the last value
@@ -225,6 +225,12 @@ export async function readProductionSource(root: string): Promise<{ commit: stri
   return { commit: source.commit, clean: !source.status, merged: merged.exitCode === 0 };
 }
 
+/** The fixed code of a failure, or undefined for any other error text. */
+export function productionFailureCode(error: unknown): string | undefined {
+  return error instanceof Error && /^[a-z0-9]+(?:_[a-z0-9]+)+(?::[A-Za-z0-9_./:-]{1,100})?$/u.test(error.message)
+    ? error.message : undefined;
+}
+
 export function productionProvider(env: NodeJS.ProcessEnv, fail: ProductionFail): ProductionProvider {
   const token = env.CLOUDFLARE_API_TOKEN;
   const account = env.CLOUDFLARE_ACCOUNT_ID ?? "";
@@ -252,7 +258,9 @@ export function productionProvider(env: NodeJS.ProcessEnv, fail: ProductionFail)
       }
       if (method === "DELETE" && response.ok && record(value) && value.success === true) return null;
       if (!response.ok || !record(value) || value.success !== true || !Object.hasOwn(value, "result")) {
-        return fail(`provider_${method.toLowerCase()}_failed:${response.status}`);
+        // Codes name the cause. Messages can contain account data.
+        const codes = errors.map((entry) => entry.code).filter((code) => Number.isSafeInteger(code)).slice(0, 4);
+        return fail(`provider_${method.toLowerCase()}_failed:${[response.status, ...codes].join(":")}`);
       }
       return value.result;
     },

@@ -23,6 +23,7 @@ import {
   parseProductionOptions,
   pollProductionRead,
   productionCronReport,
+  productionFailureCode,
   productionHostOwner,
   productionSecretRefusal,
   PRODUCTION_CONTROL_SCHEMA_MAX,
@@ -416,7 +417,7 @@ async function incomplete(
   runtime: AuthProductionRuntime, error: unknown, recovery: Record<string, unknown>,
 ): Promise<AuthProductionIncompleteError> {
   const reason = error instanceof ProductionSecretsChangedError ? "auth_production_secrets_changed"
-    : error instanceof Error && error.message.startsWith("auth_production_") ? error.message : "auth_production_dependency_failed";
+    : productionFailureCode(error) ?? "auth_production_dependency_failed";
   return new AuthProductionIncompleteError({
     status: "incomplete", ...recovery,
     servingVersion: await servingVersion(runtime).catch(() => "unknown"),
