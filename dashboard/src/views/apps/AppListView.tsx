@@ -81,6 +81,9 @@ const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey
   stopped: { label: "apps.state.stopped", kind: "quiet" },
 };
 
+/** Names the failed change, not the app: the version before it is still the current one. */
+const CHANGE_FAILED_MARK = { label: "apps.state.checkUpdate" as const, kind: "warn" as MarkKind };
+
 export default function AppListView() {
   return <Page title={t("apps.title")}>{(session) => <Inner subject={session().subject} />}</Page>;
 }
@@ -943,7 +946,8 @@ function HomeAppTile(props: {
       case "link": return { label: "apps.state.checkLink" as const, kind: "alert" };
       case "screen": return { label: "apps.state.checkScreen" as const, kind: "alert" };
       case "sign_in": return { label: "apps.state.signInChanged" as const, kind: "alert" };
-      case "update": return route() && !manageMode() ? undefined : STATE_MARK.needs_attention;
+      case "update": return route() && !manageMode() ? undefined : CHANGE_FAILED_MARK;
+      case "change": return CHANGE_FAILED_MARK;
     }
     return STATE_MARK[props.app.state] ?? (managementOnly()
       ? { label: "apps.state.settingsAndHistory", kind: "quiet" }

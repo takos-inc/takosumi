@@ -11,7 +11,8 @@
 import { runFailureMayAffectRuntime, type CapsuleAppView } from "takosumi-contract";
 import { type AppState, appStateRank, removalPending } from "./app-screens.ts";
 
-export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen" | "sign_in" | "review";
+/** `update`: the app kept running. `change`: a change stopped halfway; the version before it is still current. */
+export type HomeAttention = "removal" | "connection" | "update" | "change" | "link" | "screen" | "sign_in" | "review";
 
 /** The authenticated Home summary already decides these safe attention labels. */
 export function homeSummaryAttention(
@@ -43,7 +44,7 @@ export function homeSummaryAttention(
 export function homeAttention(view: Pick<CapsuleAppView,
   "state" | "primaryAction" | "uninstall" | "problems" | "latestRun" | "status" |
   "applied" | "viewerRole" | "incomplete"
->): HomeAttention | undefined {
+> & Partial<Pick<CapsuleAppView, "version">>): HomeAttention | undefined {
   if (view.state !== "needs_attention") return;
   if (removalPending(view)) return "removal";
   if (view.primaryAction === "review") return "review";
@@ -53,6 +54,11 @@ export function homeAttention(view: Pick<CapsuleAppView,
   if (view.primaryAction === "none" &&
     view.problems.find(problem => problem.severity === "error")?.code === "oidc_issuer_mismatch") return "sign_in";
   const run = view.latestRun;
+  if (view.primaryAction === "retry" && view.version?.lastChangeFailed && view.version.current &&
+    !runFailureMayAffectRuntime(run) && view.problems.every((problem) => problem.severity !== "error" ||
+      (problem.code === "run_failed" || problem.code === "capsule_error") &&
+      problem.runType !== "destroy_plan" && problem.runType !== "destroy_apply" &&
+      !runFailureMayAffectRuntime(problem))) return "change";
   if (view.primaryAction !== "retry" || view.applied !== true || view.status !== "active" ||
     (view.viewerRole !== "owner" && view.viewerRole !== "member") ||
     view.incomplete?.length || run?.type !== "apply" || run.status !== "failed") return;
