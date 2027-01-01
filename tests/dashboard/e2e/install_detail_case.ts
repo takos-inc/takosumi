@@ -7787,6 +7787,22 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).toEqual(before);
     });
     }
+    test("a first install that saved nothing leads to the app when its version cannot run", async ({ page }) => {
+      const f = await detailFixture(page, base);
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      await page.route(`**/api/v1/runs/${applyId}/logs*`, route => route.fulfill({ json: { auditEvents: [], diagnostics: [{
+        severity: "error", code: "apply_failed",
+        message: 'Operation "op_0123456789abcdef" failed (code invalid_bundle, effect none): Execution failed',
+      }] } }));
+      f.fail();
+      const main = page.locator("main");
+      await expect(main.getByText("The code of this version could not start.", { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+      // No version of this app is saved yet, so there is none to choose from.
+      await expect(main.getByRole("link", { name: "Choose another version", exact: true })).toHaveCount(0);
+      await expect(main.getByRole("link", { name: "Manage app", exact: true })).toHaveClass(/tg-btn-primary/u);
+      await expect(main.locator(".tg-btn-primary")).toHaveCount(1);
+    });
     for (const refresh of ["succeeds", "fails", "reports the failure"] as const) {
     test(`a resumed first install drops its old failure once applied when the app refresh ${refresh}`, async ({ page }) => {
       const f = await detailFixture(page, base);
