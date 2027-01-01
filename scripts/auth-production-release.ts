@@ -17,14 +17,21 @@ import {
   buildAuthStagingWorker,
 } from "./lib/auth-staging-worker-build.ts";
 import {
+  deployProductionVersion,
   MAINTENANCE_WORKER,
   moveProductionHostname,
   parseProductionOptions,
+  pollProductionRead,
+  productionCronReport,
+  productionHostOwner,
+  productionSecretRefusal,
   PRODUCTION_CONTROL_SCHEMA_MAX,
   productionProvider,
   productionRecords,
+  type ProductionProvider,
   type ProductionRecord,
   type ProductionRequest,
+  ProductionSecretsChangedError,
   readProductionServingVersion,
   readProductionSource,
   VERSION_ID as UUID,
@@ -185,6 +192,8 @@ const fail = (code: string): never => {
 const digest = (value: string | Uint8Array): string =>
   `sha256:${createHash("sha256").update(value).digest("hex")}`;
 const list = (value: unknown): ProductionRecord[] => productionRecords(value, fail);
+const routeState = async (runtime: AuthProductionRuntime, wanted?: RouteState): Promise<RouteState> =>
+  (await pollProductionRead(() => readRoute(runtime), runtime.wait, ({ state }) => wanted === undefined || state === wanted)).state;
 const servingVersion = (runtime: AuthProductionRuntime): Promise<string> =>
   readProductionServingVersion(runtime.request, AUTH_PRODUCTION_WORKER, fail);
 
@@ -209,35 +218,38 @@ async function readVersion(runtime: AuthProductionRuntime, id: string) {
   };
 }
 
+const readDomains = async (runtime: AuthProductionRuntime): Promise<ProductionRecord[]> =>
+  list(await runtime.request("GET", "/workers/domains"));
+const hostOwner = (domains: readonly ProductionRecord[]) =>
+  productionHostOwner(domains, AUTH_PRODUCTION_HOST, AUTH_PRODUCTION_WORKER, fail);
+
+async function readCrons(runtime: AuthProductionRuntime): Promise<string[]> {
+  const value = await runtime.request("GET", `${SCRIPT}/schedules`);
+  return record(value) ? list(value.schedules).map((entry) => String(entry.cron)) : fail("provider_response_invalid");
+}
+
 /** Hostname, zone routes, cron and workers.dev, in one closed description. */
 async function readRoute(runtime: AuthProductionRuntime) {
-  const [domainList, scheduleValue, subdomain] = [
-    list(await runtime.request("GET", "/workers/domains")),
-    await runtime.request("GET", `${SCRIPT}/schedules`),
-    await runtime.request("GET", `${SCRIPT}/subdomain`),
-  ];
-  const hosts = domainList.filter((entry) => entry.hostname === AUTH_PRODUCTION_HOST);
-  const host = hosts[0];
-  const zone = host?.zone_id;
-  if (hosts.length !== 1 || typeof zone !== "string" || !/^[a-f0-9]{32}$/u.test(zone)) return fail("hostname_unavailable");
-  const service = host!.service;
-  if (service !== MAINTENANCE_WORKER && service !== AUTH_PRODUCTION_WORKER) return fail("hostname_owned_by_another_worker");
+  const domainList = await readDomains(runtime);
+  const crons = await readCrons(runtime);
+  const subdomain = await runtime.request("GET", `${SCRIPT}/subdomain`);
+  const { service, zone } = hostOwner(domainList);
   const routes = list(await runtime.request("GET", `/zones/${zone}/workers/routes`));
   if (!record(subdomain) || subdomain.enabled !== false || subdomain.previews_enabled !== false ||
       routes.some((entry) => entry.script === AUTH_PRODUCTION_WORKER || String(entry.pattern).startsWith(AUTH_PRODUCTION_HOST)) ||
       domainList.some((entry) => entry.service === AUTH_PRODUCTION_WORKER && entry.hostname !== AUTH_PRODUCTION_HOST)) {
     return fail("unexpected_public_path");
   }
-  const crons = record(scheduleValue) ? list(scheduleValue.schedules).map((entry) => String(entry.cron)) : fail("provider_response_invalid");
   const cronOn = crons.length === 1 && crons[0] === AUTH_STAGING_RETRY_CRON;
   if (!cronOn && crons.length !== 0) return fail("unexpected_cron");
   const served = service === AUTH_PRODUCTION_WORKER;
   const state: RouteState = served && cronOn ? "open" : !served && !cronOn ? "closed" : "partial";
-  return { state, service: String(service), crons, domains: domainList };
+  return { state, service, crons };
 }
 
 async function moveHostname(runtime: AuthProductionRuntime, target: string): Promise<void> {
-  const { domains } = await readRoute(runtime);
+  const domains = await readDomains(runtime);
+  if (hostOwner(domains).service === target) return;
   await moveProductionHostname(runtime.request, { hostname: AUTH_PRODUCTION_HOST, target, domains }, fail);
 }
 
@@ -308,7 +320,7 @@ const options = (argv: readonly string[], allowed: readonly string[], required: 
   parseProductionOptions(argv, allowed, required, fail);
 
 export async function applyAuthProduction(
-  configSource: string, predecessor: string, confirm: string | undefined, runtime: AuthProductionRuntime,
+  configSource: string, predecessor: string, confirm: string | undefined, runtime: AuthProductionRuntime, confirmSecrets?: string,
 ): Promise<Record<string, unknown>> {
   const validated = validateAuthProductionConfig(configSource);
   const source = await runtime.source();
@@ -369,7 +381,8 @@ export async function applyAuthProduction(
     });
     if (!record(uploaded) || typeof uploaded.id !== "string" || !UUID.test(uploaded.id)) return fail("upload_identity_invalid");
     version = uploaded.id;
-    const actual = await readVersion(runtime, version);
+    const uploadedId = version;
+    const actual = await pollProductionRead(() => readVersion(runtime, uploadedId), runtime.wait);
     const sorted = (value: Record<string, string>) => JSON.stringify(Object.entries(value).sort());
     if (sorted(actual.vars) !== sorted(vars) || sorted(actual.databases) !== sorted(realized.databases) ||
         JSON.stringify(actual.secrets) !== JSON.stringify(served.secrets) ||
@@ -379,28 +392,41 @@ export async function applyAuthProduction(
         JSON.stringify(actual.runtime.compatibility_flags) !== JSON.stringify(["nodejs_compat"]) ||
         !exactHandlerSurface(actual.script)) return fail("uploaded_version_mismatch");
     if (await servingVersion(runtime) !== predecessor) return fail("concurrent_deployment");
-    if ((await readRoute(runtime)).state !== route.state) return fail("route_changed");
-    await activate(runtime, version);
-    if ((await readRoute(runtime)).state !== route.state) return fail("route_changed");
+    if (await routeState(runtime) !== route.state) return fail("route_changed");
+    await activate(runtime, version, predecessor, `apply:${predecessor}`, confirmSecrets);
+    if (await routeState(runtime) !== route.state) return fail("route_changed");
     if (route.state === "open") await verifyPublic(runtime, version);
   } catch (error) {
-    throw incomplete(error, { action: "apply", predecessor, uploadedVersion: version ?? "unknown" });
+    throw await incomplete(runtime, error, { action: "apply", predecessor, uploadedVersion: version ?? "unknown",
+      ...productionSecretRefusal(error, AUTH_PRODUCTION_WORKER, `apply:${predecessor}`) });
   }
   return { ...plan, version, mutation: true };
 }
 
-async function activate(runtime: AuthProductionRuntime, version: string): Promise<void> {
-  await runtime.request("POST", `${SCRIPT}/deployments`, { strategy: "percentage", versions: [{ version_id: version, percentage: 100 }] });
-  if (await servingVersion(runtime) !== version) fail("activation_readback_mismatch");
+/** One write. The provider may show the previous Version for a moment. */
+async function activate(
+  runtime: AuthProductionRuntime, version: string, predecessor: string, scope: string, confirmSecrets?: string,
+): Promise<void> {
+  await deployProductionVersion(runtime.request, { worker: AUTH_PRODUCTION_WORKER, version, scope, confirmSecrets });
+  const serving = await pollProductionRead(() => servingVersion(runtime), runtime.wait, (id) => id !== predecessor);
+  if (serving !== version) fail("activation_readback_mismatch");
 }
 
-function incomplete(error: unknown, recovery: Record<string, unknown>): AuthProductionIncompleteError {
-  const reason = error instanceof Error && error.message.startsWith("auth_production_") ? error.message : "auth_production_dependency_failed";
-  return new AuthProductionIncompleteError({ status: "incomplete", ...recovery, reason });
+async function incomplete(
+  runtime: AuthProductionRuntime, error: unknown, recovery: Record<string, unknown>,
+): Promise<AuthProductionIncompleteError> {
+  const reason = error instanceof ProductionSecretsChangedError ? "auth_production_secrets_changed"
+    : error instanceof Error && error.message.startsWith("auth_production_") ? error.message : "auth_production_dependency_failed";
+  return new AuthProductionIncompleteError({
+    status: "incomplete", ...recovery,
+    servingVersion: await servingVersion(runtime).catch(() => "unknown"),
+    hostname: await readDomains(runtime).then((domains) => hostOwner(domains).service).catch(() => "unknown"),
+    reason,
+  });
 }
 
 export async function rollbackAuthProduction(
-  target: string, predecessor: string, confirm: string | undefined, runtime: AuthProductionRuntime,
+  target: string, predecessor: string, confirm: string | undefined, runtime: AuthProductionRuntime, confirmSecrets?: string,
 ): Promise<Record<string, unknown>> {
   if (confirm !== undefined && runtime.ci) return fail("ci_refused");
   if (target === predecessor || await servingVersion(runtime) !== predecessor) return fail("predecessor_not_serving");
@@ -416,10 +442,11 @@ export async function rollbackAuthProduction(
   if (confirm === undefined) return { ...plan, confirmation, mutation: false };
   if (confirm !== confirmation) return fail("confirmation_mismatch");
   try {
-    await activate(runtime, target);
-    if ((await readRoute(runtime)).state !== "closed") return fail("route_changed");
+    await activate(runtime, target, predecessor, `rollback:${target}`, confirmSecrets);
+    if (await routeState(runtime) !== "closed") return fail("route_changed");
   } catch (error) {
-    throw incomplete(error, { action: "rollback", predecessor, target });
+    throw await incomplete(runtime, error, { action: "rollback", predecessor, target,
+      ...productionSecretRefusal(error, AUTH_PRODUCTION_WORKER, `rollback:${target}`) });
   }
   return { ...plan, mutation: true };
 }
@@ -442,33 +469,48 @@ export async function openAuthProduction(
   if (confirm !== confirmation) return fail("confirmation_mismatch");
   try {
     if (route.crons.length === 0) await runtime.request("PUT", `${SCRIPT}/schedules`, [{ cron: AUTH_STAGING_RETRY_CRON }]);
-    if (route.service !== AUTH_PRODUCTION_WORKER) await moveHostname(runtime, AUTH_PRODUCTION_WORKER);
-    if ((await readRoute(runtime)).state !== "open") return fail("route_readback_mismatch");
+    await moveHostname(runtime, AUTH_PRODUCTION_WORKER);
+    if (await routeState(runtime, "open") !== "open") return fail("route_readback_mismatch");
     await verifyPublic(runtime, version);
   } catch (error) {
-    throw incomplete(error, { action: "open", version, next: "run close, then read the route again" });
+    throw await incomplete(runtime, error, { action: "open", version, next: "run close, then read the route again" });
   }
-  return { ...plan, route: "open", mutation: true };
+  return { ...plan, hostname: AUTH_PRODUCTION_WORKER, crons: productionCronReport([AUTH_STAGING_RETRY_CRON]), route: "open", mutation: true };
 }
 
-/** Works from any checkout and against any serving Version. */
+/** Works from any checkout and against any serving Version. It reads only the
+ * hostname before moving it, so no other problem can keep the issuer open. */
 export async function closeAuthProduction(
   confirm: string | undefined, runtime: AuthProductionRuntime,
 ): Promise<Record<string, unknown>> {
   if (confirm !== undefined && runtime.ci) return fail("ci_refused");
-  const route = await readRoute(runtime);
-  const plan = { kind: "takosumi.auth-production-close@v1", hostname: route.service, crons: route.crons, route: route.state };
+  const plan = { kind: "takosumi.auth-production-close@v1", hostname: hostOwner(await readDomains(runtime)).service };
   const confirmation = `${AUTH_PRODUCTION_WORKER}:close`;
-  if (confirm === undefined) return { ...plan, confirmation, mutation: false };
+  if (confirm === undefined) {
+    return { ...plan, crons: await readCrons(runtime).catch(() => "unreadable"), confirmation, mutation: false };
+  }
   if (confirm !== confirmation) return fail("confirmation_mismatch");
   try {
-    if (route.service !== MAINTENANCE_WORKER) await moveHostname(runtime, MAINTENANCE_WORKER);
-    if (route.crons.length > 0) await runtime.request("PUT", `${SCRIPT}/schedules`, []);
-    if ((await readRoute(runtime)).state !== "closed") return fail("route_readback_mismatch");
+    await moveHostname(runtime, MAINTENANCE_WORKER);
+    const owner = await pollProductionRead(async () => hostOwner(await readDomains(runtime)).service, runtime.wait,
+      (service) => service === MAINTENANCE_WORKER);
+    if (owner !== MAINTENANCE_WORKER) return fail("route_readback_mismatch");
+    if ((await pollProductionRead(() => readCrons(runtime), runtime.wait)).length > 0) {
+      await runtime.request("PUT", `${SCRIPT}/schedules`, []);
+    }
+    if ((await pollProductionRead(() => readCrons(runtime), runtime.wait, (crons) => crons.length === 0)).length > 0) {
+      return fail("cron_readback_mismatch");
+    }
+    const served = await pollProductionRead(async () => {
+      const response = await runtime.publicGet("/healthz");
+      await response.body?.cancel();
+      return response.headers.has("x-takosumi-worker-version");
+    }, runtime.wait, (value) => !value);
+    if (served) return fail("public_close_unconfirmed:still_served");
   } catch (error) {
-    throw incomplete(error, { action: "close", next: "run close again after reading the route" });
+    throw await incomplete(runtime, error, { action: "close", next: "read the route, then run close again; it skips what is already done" });
   }
-  return { ...plan, route: "closed", mutation: true };
+  return { ...plan, hostname: MAINTENANCE_WORKER, crons: productionCronReport([]), route: "closed", mutation: true };
 }
 
 async function buildArtifact(): Promise<Uint8Array> {
@@ -490,8 +532,8 @@ async function buildArtifact(): Promise<Uint8Array> {
   return bytes;
 }
 
-function liveRuntime(env: NodeJS.ProcessEnv): AuthProductionRuntime {
-  const provider = productionProvider(env, fail);
+/** The production runtime. The rehearsal wraps the provider it is built from. */
+export function authProductionRuntime(provider: ProductionProvider): AuthProductionRuntime {
   return {
     ci: provider.ci,
     request: provider.request,
@@ -503,15 +545,20 @@ function liveRuntime(env: NodeJS.ProcessEnv): AuthProductionRuntime {
   };
 }
 
+const live = (): AuthProductionRuntime => authProductionRuntime(productionProvider(process.env, fail));
+
 const USAGE = `usage: bun run deploy -- takosumi-auth <command>
   validate|plan --config <absolute-path>                     offline
   apply --config <absolute-path> --predecessor <version>     reads; --confirm <digest> uploads and activates, route unchanged
   open --version <version>                                   reads; --confirm <text> gives auth.takos.jp to this Worker
   close                                                      reads; --confirm <text> returns auth.takos.jp to maintenance
   rollback --version <version> --predecessor <version>       reads; --confirm <digest> restores a Version, route must be closed
+apply and rollback take --confirm-secrets <text> only after Cloudflare refused a deployment because of changed secrets
 `;
 
-export async function runAuthProductionRelease(argv: readonly string[]): Promise<number> {
+export async function runAuthProductionRelease(
+  argv: readonly string[], createRuntime: () => AuthProductionRuntime = live,
+): Promise<number> {
   const [command, ...rest] = argv;
   const print = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
   const config = (values: Record<string, string>): string => {
@@ -527,17 +574,17 @@ export async function runAuthProductionRelease(argv: readonly string[]): Promise
         print({ ok: true, command, ...validated, artifactSha256: digest(bytes), bytes: bytes.byteLength });
       }
     } else if (command === "apply") {
-      const values = options(rest, ["--config", "--predecessor", "--confirm"], ["--config", "--predecessor"]);
-      print(await applyAuthProduction(config(values), values["--predecessor"]!, values["--confirm"], liveRuntime(process.env)));
+      const values = options(rest, ["--config", "--predecessor", "--confirm", "--confirm-secrets"], ["--config", "--predecessor"]);
+      print(await applyAuthProduction(config(values), values["--predecessor"]!, values["--confirm"], createRuntime(), values["--confirm-secrets"]));
     } else if (command === "open") {
       const values = options(rest, ["--version", "--confirm"], ["--version"]);
-      print(await openAuthProduction(values["--version"]!, values["--confirm"], liveRuntime(process.env)));
+      print(await openAuthProduction(values["--version"]!, values["--confirm"], createRuntime()));
     } else if (command === "close") {
       const values = options(rest, ["--confirm"], []);
-      print(await closeAuthProduction(values["--confirm"], liveRuntime(process.env)));
+      print(await closeAuthProduction(values["--confirm"], createRuntime()));
     } else if (command === "rollback") {
-      const values = options(rest, ["--version", "--predecessor", "--confirm"], ["--version", "--predecessor"]);
-      print(await rollbackAuthProduction(values["--version"]!, values["--predecessor"]!, values["--confirm"], liveRuntime(process.env)));
+      const values = options(rest, ["--version", "--predecessor", "--confirm", "--confirm-secrets"], ["--version", "--predecessor"]);
+      print(await rollbackAuthProduction(values["--version"]!, values["--predecessor"]!, values["--confirm"], createRuntime(), values["--confirm-secrets"]));
     } else {
       process.stderr.write(USAGE);
       return 1;

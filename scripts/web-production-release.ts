@@ -3,14 +3,21 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { AUTH_PRODUCTION_ISSUER, AUTH_PRODUCTION_WORKER } from "../deploy/accounts-cloudflare/src/staging-target.ts";
 import {
+  deployProductionVersion,
   MAINTENANCE_WORKER,
   moveProductionHostname,
   parseProductionOptions,
+  pollProductionRead,
+  productionCronReport,
+  productionHostOwner,
+  productionSecretRefusal,
   PRODUCTION_CONTROL_SCHEMA_MAX,
   productionProvider,
   productionRecords,
+  type ProductionProvider,
   type ProductionRecord,
   type ProductionRequest,
+  ProductionSecretsChangedError,
   readProductionServingVersion,
   readProductionSource,
   VERSION_ID,
@@ -43,6 +50,8 @@ const HOST = new URL(TARGET.origin).host;
 const SCRIPT = `/workers/scripts/${WORKER}`;
 const CONTROL_WORKER = "takoserver-control";
 const COMPUTE_WORKER = "takoserver-compute";
+/** The Workers this release binds, plus the one that holds the closed hostname. */
+const RELATED_WORKERS: readonly string[] = [CONTROL_WORKER, COMPUTE_WORKER, AUTH_PRODUCTION_WORKER, MAINTENANCE_WORKER];
 const CRON = "*/5 * * * *";
 const TAG_PREFIX = "web-production-";
 const COMMIT_VAR = "TAKOSUMI_WEB_SOURCE_COMMIT";
@@ -181,16 +190,21 @@ async function readRoute(runtime: WebProductionRuntime) {
   if (crons.length !== 0 && !same(crons, [CRON])) return fail("unexpected_cron");
   const served = service === WORKER;
   const state = served && crons.length ? "open" : !served && !crons.length ? "closed" : "partial";
-  return { state, service, crons, fixed: { domains, crons, subdomain, settings, routes } };
+  return { state, service, crons, fixed: {
+    // Only what can change the Web itself. Another product may attach its own hostname at any time.
+    domains: domains.filter((entry) => entry.service === WORKER || entry.hostname === HOST),
+    routes: routes.filter((entry) => entry.script === WORKER || routeCoversHost(entry.pattern)),
+    crons, subdomain, settings,
+  } };
 }
 
-function hostOwner(domains: readonly ProductionRecord[]): { service: string; zone: string } {
-  const hosts = domains.filter((entry) => entry.hostname === HOST);
-  const zone = hosts[0]?.zone_id;
-  const service = hosts[0]?.service;
-  if (hosts.length !== 1 || typeof zone !== "string" || !/^[a-f0-9]{32}$/u.test(zone)) return fail("hostname_unavailable");
-  if (service !== MAINTENANCE_WORKER && service !== WORKER) return fail("hostname_owned_by_another_worker");
-  return { service, zone };
+const hostOwner = (domains: readonly ProductionRecord[]) => productionHostOwner(domains, HOST, WORKER, fail);
+
+/** A zone route overrides a custom domain, so a pattern that matches the Web
+ * hostname matters even when another Worker owns it. */
+function routeCoversHost(pattern: unknown): boolean {
+  const host = String(pattern).replace(/^[a-z*]+:\/\//u, "").split("/")[0]!;
+  return new RegExp(`^${host.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u").test(HOST);
 }
 
 async function readCrons(runtime: WebProductionRuntime): Promise<string[]> {
@@ -209,15 +223,20 @@ async function readOtherWorkers(runtime: WebProductionRuntime): Promise<Map<stri
     .map((entry) => [String(entry.id), JSON.stringify(entry)]));
 }
 
-async function assertOtherWorkersUnchanged(runtime: WebProductionRuntime, before: ReadonlyMap<string, string>): Promise<void> {
-  const after = await readOtherWorkers(runtime);
+/** Fails when a Worker the Web depends on changed; names the other changes. */
+async function assertDependencyWorkersUnchanged(
+  runtime: WebProductionRuntime, before: ReadonlyMap<string, string>, unrelated: Set<string>,
+): Promise<void> {
+  const after = await pollProductionRead(() => readOtherWorkers(runtime), runtime.wait);
   const changed = [...new Set([...before.keys(), ...after.keys()])].filter((id) => before.get(id) !== after.get(id)).sort();
-  if (changed.length) fail(`other_workers_changed:${changed.join(",")}`);
+  const related = changed.filter((id) => RELATED_WORKERS.includes(id));
+  for (const id of changed) if (!related.includes(id)) unrelated.add(id);
+  if (related.length) fail(`dependency_workers_changed:${related.join(",")}`);
 }
 
 /** Wrangler copies secrets from the newest upload. Every upload after the
  * serving Version must therefore be one of this command's own, unserved ones. */
-async function assertUploadHistory(runtime: WebProductionRuntime, serving: string, newest?: string): Promise<void> {
+async function readUploadHistory(runtime: WebProductionRuntime, serving: string, newest?: string): Promise<ProductionRecord[]> {
   const value = await runtime.request("GET", `${SCRIPT}/versions?page=1&per_page=20`);
   const items = record(value) ? list(value.items) : [];
   const position = items.findIndex((entry) => entry.id === serving);
@@ -227,7 +246,22 @@ async function assertUploadHistory(runtime: WebProductionRuntime, serving: strin
     return record(notes) && String(notes["workers/tag"] ?? "").startsWith(TAG_PREFIX) &&
       notes["workers/triggered_by"] !== "secret";
   };
-  if (position < 0 || !later.every(ours) || (newest !== undefined && later[0]?.id !== newest)) fail("unserved_upload");
+  if (position < 0 || !later.every(ours) || (newest !== undefined && later[0]?.id !== newest)) return fail("unserved_upload");
+  return later;
+}
+
+/** The next upload inherits the newest upload's secrets, even from one of this
+ * command's own that was refused. Checked before uploading, not only after. */
+async function assertInheritedSecrets(
+  runtime: WebProductionRuntime, serving: string, secrets: readonly string[],
+): Promise<void> {
+  const newest = (await readUploadHistory(runtime, serving))[0]?.id;
+  if (newest === undefined) return;
+  const inherited = (await readVersion(runtime, WORKER, String(newest))).secrets;
+  if (!same(inherited, secrets)) {
+    const different = [...new Set([...secrets, ...inherited])].filter((name) => secrets.includes(name) !== inherited.includes(name));
+    fail(`newest_upload_secrets_differ:${String(newest)}:${different.sort().join(",")}`);
+  }
 }
 
 /** The Workers behind the Web's service bindings, as they serve right now. */
@@ -288,6 +322,7 @@ const verifyPublic = (runtime: WebProductionRuntime, version: string): Promise<v
 }, "public_readback_failed");
 
 function reasonOf(error: unknown): string {
+  if (error instanceof ProductionSecretsChangedError) return "web_production_secrets_changed";
   return error instanceof Error && error.message.startsWith("web_production_") ? error.message : "web_production_dependency_failed";
 }
 
@@ -305,30 +340,16 @@ async function incomplete(
 }
 
 /** One write. The provider may show the previous Version for a moment. */
-async function activate(runtime: WebProductionRuntime, version: string, predecessor: string): Promise<void> {
-  await runtime.request("POST", `${SCRIPT}/deployments`, { strategy: "percentage", versions: [{ version_id: version, percentage: 100 }] });
-  for (let attempt = 0; ; attempt += 1) {
-    const serving = await servingVersion(runtime);
-    if (serving === version) return;
-    if (serving !== predecessor || attempt >= 11) return fail("activation_readback_mismatch");
-    await runtime.wait(5_000);
-  }
-}
-
-/** A new Version can take a moment to become readable. Reads only. */
-async function readUploaded(runtime: WebProductionRuntime, version: string) {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await readVersion(runtime, WORKER, version);
-    } catch (error) {
-      if (attempt >= 11 || !reasonOf(error).startsWith("web_production_provider_get_failed:404")) throw error;
-      await runtime.wait(5_000);
-    }
-  }
+async function activate(
+  runtime: WebProductionRuntime, version: string, predecessor: string, scope: string, confirmSecrets?: string,
+): Promise<void> {
+  await deployProductionVersion(runtime.request, { worker: WORKER, version, scope, confirmSecrets });
+  const serving = await pollProductionRead(() => servingVersion(runtime), runtime.wait, (id) => id !== predecessor);
+  if (serving !== version) fail("activation_readback_mismatch");
 }
 
 export async function applyWebProduction(
-  configSource: string, predecessor: string, confirm: string | undefined, runtime: WebProductionRuntime,
+  configSource: string, predecessor: string, confirm: string | undefined, runtime: WebProductionRuntime, confirmSecrets?: string,
 ): Promise<Record<string, unknown>> {
   const config = validateConfig(configSource);
   const source = await runtime.source();
@@ -339,7 +360,7 @@ export async function applyWebProduction(
   const served = await readVersion(runtime, WORKER, predecessor);
   const route = await readRoute(runtime);
   if (route.state === "partial") return fail("route_partly_open");
-  await assertUploadHistory(runtime, predecessor);
+  await assertInheritedSecrets(runtime, predecessor, served.secrets);
 
   const missing = WEB_PRODUCTION_SECRETS.filter((name) => !served.secrets.includes(name));
   if (missing.length) return fail(`secret_missing:${missing.join(",")}`);
@@ -387,12 +408,13 @@ export async function applyWebProduction(
     if (confirm !== confirmation) return fail("confirmation_mismatch");
 
     const others = await readOtherWorkers(runtime);
+    const unrelated = new Set<string>();
     const assertFixed = async (): Promise<void> => {
-      if (!same((await readRoute(runtime)).fixed, route.fixed)) fail("route_changed");
-      await assertOtherWorkersUnchanged(runtime, others);
+      if (!same((await pollProductionRead(() => readRoute(runtime), runtime.wait)).fixed, route.fixed)) fail("route_changed");
+      await assertDependencyWorkersUnchanged(runtime, others, unrelated);
     };
     // The build above takes minutes. Read the inherited state again just before the upload.
-    await assertUploadHistory(runtime, predecessor);
+    await assertInheritedSecrets(runtime, predecessor, served.secrets);
     if (await servingVersion(runtime) !== predecessor) return fail("predecessor_not_serving");
     const tag = `${TAG_PREFIX}${confirmation.slice(7, 19)}`;
     const message = `takosumi-web ${source.commit}`;
@@ -404,7 +426,8 @@ export async function applyWebProduction(
       if (!VERSION_ID.test(uploaded)) return fail("upload_identity_invalid");
       version = uploaded;
       stage = "uploaded";
-      const actual = await readUploaded(runtime, version);
+      const uploadedId = version;
+      const actual = await pollProductionRead(() => readVersion(runtime, WORKER, uploadedId), runtime.wait);
       const text = JSON.stringify(actual.value);
       try {
         assertPublishedVersion(text, TARGET.hostedService, version, tag, message);
@@ -415,17 +438,18 @@ export async function applyWebProduction(
         return fail(`uploaded_version_mismatch:${error instanceof Error ? error.message : "unknown"}`);
       }
       if (await servingVersion(runtime) !== predecessor) return fail("concurrent_deployment");
-      await assertUploadHistory(runtime, predecessor, version);
+      await readUploadHistory(runtime, predecessor, version);
       await assertFixed();
       stage = "activate";
-      await activate(runtime, version, predecessor);
+      await activate(runtime, version, predecessor, `apply:${predecessor}`, confirmSecrets);
       stage = "activated";
       await assertFixed();
       if (route.state === "open") await verifyPublic(runtime, version);
     } catch (error) {
-      throw await incomplete(runtime, error, { action: "apply", stage, predecessor, uploadedVersion: version ?? "unknown", tag });
+      throw await incomplete(runtime, error, { action: "apply", stage, predecessor, uploadedVersion: version ?? "unknown", tag,
+        unrelatedWorkerChanges: [...unrelated].sort(), ...productionSecretRefusal(error, WORKER, `apply:${predecessor}`) });
     }
-    return { ...plan, openCheck, version, mutation: true };
+    return { ...plan, openCheck, version, unrelatedWorkerChanges: [...unrelated].sort(), mutation: true };
   } finally {
     packaged.dispose();
   }
@@ -456,13 +480,14 @@ export async function openWebProduction(
   try {
     if (route.crons.length === 0) await runtime.request("PUT", `${SCRIPT}/schedules`, [{ cron: CRON }]);
     await moveHostname(runtime, WORKER);
-    if ((await readRoute(runtime)).state !== "open") return fail("route_readback_mismatch");
+    const opened = await pollProductionRead(() => readRoute(runtime), runtime.wait, ({ state }) => state === "open");
+    if (opened.state !== "open") return fail("route_readback_mismatch");
     if (await servingVersion(runtime) !== version) return fail("concurrent_deployment");
     await verifyPublic(runtime, version);
   } catch (error) {
     throw await incomplete(runtime, error, { action: "open", version, next: "run close, then read the route again" });
   }
-  return { ...plan, hostname: WORKER, crons: [CRON], route: "open", mutation: true };
+  return { ...plan, hostname: WORKER, crons: productionCronReport([CRON]), route: "open", mutation: true };
 }
 
 /** Works from any checkout and against any serving Version. It reads only the
@@ -480,11 +505,15 @@ export async function closeWebProduction(
   if (confirm !== confirmation) return fail("confirmation_mismatch");
   try {
     await moveHostname(runtime, MAINTENANCE_WORKER);
-    if (hostOwner(list(await runtime.request("GET", "/workers/domains"))).service !== MAINTENANCE_WORKER) {
-      return fail("route_readback_mismatch");
+    const now = await pollProductionRead(async () => hostOwner(list(await runtime.request("GET", "/workers/domains"))).service,
+      runtime.wait, (service) => service === MAINTENANCE_WORKER);
+    if (now !== MAINTENANCE_WORKER) return fail("route_readback_mismatch");
+    if ((await pollProductionRead(() => readCrons(runtime), runtime.wait)).length > 0) {
+      await runtime.request("PUT", `${SCRIPT}/schedules`, []);
     }
-    if ((await readCrons(runtime)).length > 0) await runtime.request("PUT", `${SCRIPT}/schedules`, []);
-    if ((await readCrons(runtime)).length > 0) return fail("cron_readback_mismatch");
+    if ((await pollProductionRead(() => readCrons(runtime), runtime.wait, (crons) => crons.length === 0)).length > 0) {
+      return fail("cron_readback_mismatch");
+    }
     await readPublic(runtime, async () => {
       const response = await runtime.publicGet("/");
       await response.body?.cancel();
@@ -493,11 +522,11 @@ export async function closeWebProduction(
   } catch (error) {
     throw await incomplete(runtime, error, { action: "close", next: "read the route, then run close again; it skips what is already done" });
   }
-  return { ...plan, hostname: MAINTENANCE_WORKER, crons: [], route: "closed", mutation: true };
+  return { ...plan, hostname: MAINTENANCE_WORKER, crons: productionCronReport([]), route: "closed", mutation: true };
 }
 
 export async function rollbackWebProduction(
-  target: string, predecessor: string, confirm: string | undefined, runtime: WebProductionRuntime,
+  target: string, predecessor: string, confirm: string | undefined, runtime: WebProductionRuntime, confirmSecrets?: string,
 ): Promise<Record<string, unknown>> {
   if (confirm !== undefined && runtime.ci) return fail("ci_refused");
   if (target === predecessor || await servingVersion(runtime) !== predecessor) return fail("predecessor_not_serving");
@@ -515,16 +544,55 @@ export async function rollbackWebProduction(
   if (confirm === undefined) return { ...plan, confirmation, mutation: false };
   if (confirm !== confirmation) return fail("confirmation_mismatch");
   try {
-    await activate(runtime, target, predecessor);
-    if (!same((await readRoute(runtime)).fixed, route.fixed)) return fail("route_changed");
+    await activate(runtime, target, predecessor, `rollback:${target}`, confirmSecrets);
+    if (!same((await pollProductionRead(() => readRoute(runtime), runtime.wait)).fixed, route.fixed)) return fail("route_changed");
   } catch (error) {
-    throw await incomplete(runtime, error, { action: "rollback", predecessor, target });
+    throw await incomplete(runtime, error, { action: "rollback", predecessor, target,
+      ...productionSecretRefusal(error, WORKER, `rollback:${target}`) });
   }
   return { ...plan, mutation: true };
 }
 
-function liveRuntime(env: NodeJS.ProcessEnv, configPath?: string): WebProductionRuntime {
-  const provider = productionProvider(env, fail);
+/**
+ * Deletes this command's newest upload when it was never deployed, so that the
+ * next upload inherits from the one before it. The only way to repair a lost
+ * secret here without handling its value.
+ */
+export async function discardWebProductionUpload(
+  version: string, confirm: string | undefined, runtime: WebProductionRuntime,
+): Promise<Record<string, unknown>> {
+  if (confirm !== undefined && runtime.ci) return fail("ci_refused");
+  const serving = await servingVersion(runtime);
+  if (version === serving) return fail("version_is_serving");
+  await readUploadHistory(runtime, serving, version);
+  const deployments = await runtime.request("GET", `${SCRIPT}/deployments`);
+  if (!record(deployments) || list(deployments.deployments).some((entry) =>
+    list(entry.versions).some((item) => item.version_id === version))) return fail("version_was_deployed");
+  const [now, unserved] = [await readVersion(runtime, WORKER, serving), await readVersion(runtime, WORKER, version)];
+  // An upload that keeps every secret does not block the next one.
+  if (same(now.secrets, unserved.secrets)) return fail("upload_keeps_secrets");
+  const plan = {
+    kind: "takosumi.web-production-discard-upload@v1", version, serving,
+    missingSecrets: now.secrets.filter((name) => !unserved.secrets.includes(name)),
+  };
+  const confirmation = `${SURFACE}:discard-upload:${version}`;
+  if (confirm === undefined) return { ...plan, confirmation, mutation: false };
+  if (confirm !== confirmation) return fail("confirmation_mismatch");
+  let newest: unknown;
+  try {
+    await runtime.request("DELETE", `/workers/workers/${WORKER}/versions/${version}`);
+    const later = await pollProductionRead(() => readUploadHistory(runtime, serving), runtime.wait,
+      (entries) => entries.every((entry) => entry.id !== version));
+    if (later.some((entry) => entry.id === version)) return fail("discard_readback_mismatch");
+    newest = later[0]?.id ?? serving;
+  } catch (error) {
+    throw await incomplete(runtime, error, { action: "discard-upload", version, next: "plan discard-upload again; it reads which upload is the newest" });
+  }
+  return { ...plan, newestUpload: newest, mutation: true };
+}
+
+/** The production runtime. The rehearsal wraps the provider and the package. */
+export function webProductionRuntime(provider: ProductionProvider, configPath?: string): WebProductionRuntime {
   return {
     ci: provider.ci,
     request: provider.request,
@@ -536,33 +604,43 @@ function liveRuntime(env: NodeJS.ProcessEnv, configPath?: string): WebProduction
   };
 }
 
+const live = (configPath?: string): WebProductionRuntime =>
+  webProductionRuntime(productionProvider(process.env, fail), configPath);
+
 const USAGE = `usage: bun run deploy -- takosumi-platform <command>
   apply --config <absolute-path> --predecessor <version>     reads and builds; --confirm <digest> uploads and activates, route unchanged
   open --version <version>                                   reads; --confirm <text> gives app.takosumi.com to this Worker
   close                                                      reads; --confirm <text> returns app.takosumi.com to maintenance
   rollback --version <version> --predecessor <version>       reads; --confirm <digest> restores a Version, route must be closed
+  discard-upload --version <version>                         reads; --confirm <text> deletes this command's newest, never deployed upload that lost a secret
+apply and rollback take --confirm-secrets <text> only after Cloudflare refused a deployment because of changed secrets
 The former plan, execute, recover, restore and status commands needed a local
 runner Container, which production no longer has. Use apply instead.
 `;
 
-export async function runWebProductionRelease(argv: readonly string[]): Promise<number> {
+export async function runWebProductionRelease(
+  argv: readonly string[], createRuntime: (configPath?: string) => WebProductionRuntime = live,
+): Promise<number> {
   const [command, ...rest] = argv;
   const print = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
   const options = (allowed: readonly string[], required: readonly string[]) => parseProductionOptions(rest, allowed, required, fail);
   try {
     if (command === "apply") {
-      const values = options(["--config", "--predecessor", "--confirm"], ["--config", "--predecessor"]);
+      const values = options(["--config", "--predecessor", "--confirm", "--confirm-secrets"], ["--config", "--predecessor"]);
       const path = values["--config"]!;
       if (!isAbsolute(path)) return fail("config_path_must_be_absolute");
-      print(await applyWebProduction(readFileSync(path, "utf8"), values["--predecessor"]!, values["--confirm"], liveRuntime(process.env, path)));
+      print(await applyWebProduction(readFileSync(path, "utf8"), values["--predecessor"]!, values["--confirm"], createRuntime(path), values["--confirm-secrets"]));
     } else if (command === "open") {
       const values = options(["--version", "--confirm"], ["--version"]);
-      print(await openWebProduction(values["--version"]!, values["--confirm"], liveRuntime(process.env)));
+      print(await openWebProduction(values["--version"]!, values["--confirm"], createRuntime()));
     } else if (command === "close") {
-      print(await closeWebProduction(options(["--confirm"], [])["--confirm"], liveRuntime(process.env)));
+      print(await closeWebProduction(options(["--confirm"], [])["--confirm"], createRuntime()));
+    } else if (command === "discard-upload") {
+      const values = options(["--version", "--confirm"], ["--version"]);
+      print(await discardWebProductionUpload(values["--version"]!, values["--confirm"], createRuntime()));
     } else if (command === "rollback") {
-      const values = options(["--version", "--predecessor", "--confirm"], ["--version", "--predecessor"]);
-      print(await rollbackWebProduction(values["--version"]!, values["--predecessor"]!, values["--confirm"], liveRuntime(process.env)));
+      const values = options(["--version", "--predecessor", "--confirm", "--confirm-secrets"], ["--version", "--predecessor"]);
+      print(await rollbackWebProduction(values["--version"]!, values["--predecessor"]!, values["--confirm"], createRuntime(), values["--confirm-secrets"]));
     } else {
       process.stderr.write(USAGE);
       return 1;

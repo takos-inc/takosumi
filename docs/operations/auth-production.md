@@ -25,10 +25,18 @@ Google client ID from the predecessor, and inherits each secret from that exact
 Version, so no secret value is read or passed. A Version without a recorded
 schema limit counts as readable up to v79.
 
-After a mutation nothing is retried. An `incomplete` report names the uploaded
-Version and the step. For `open`, run `close`; for `apply`, read the served
-Version before planning again.
+`close` reads only the hostname before moving it, so an unexpected cron, route
+or subdomain cannot keep the issuer open. It removes every cron and then checks
+that `auth.takos.jp` no longer answers from this Worker.
+
+After a mutation nothing is retried. Reads are repeated for about one minute. An
+`incomplete` report names the uploaded Version, the serving Version and the
+hostname's Worker. For `open`, run `close`; for `apply`, read the served
+Version before planning again. Cron changes take up to
+[15 minutes](./web-production.md#cron-propagation), and a deployment refused with
+`secrets_changed` needs a
+[separate confirmation](./web-production.md#secrets_changed).
 
 `open` and `close` use the same two domain requests as Wrangler, after checking
-that the changeset moves this one hostname. They are tested against a stand-in
+that the changeset moves this one hostname and nothing else. They are tested against a stand-in
 for Cloudflare and have not run in production.
