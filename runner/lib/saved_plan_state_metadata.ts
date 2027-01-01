@@ -6,12 +6,12 @@ import {
 } from "../../core/shared/open-tofu-state-metadata.ts";
 
 // This is a runner-private binary inspection, not a second plan interpreter.
-// Only the saved state ZIP member is read. Native OpenTofu still validates all
-// semantic plan details and performs its own last-moment state fence.
+// Only the saved state or configuration ZIP members are read. Native OpenTofu
+// still validates all semantic plan details and performs its own last-moment
+// state fence.
 export const SAVED_PLAN_PREFLIGHT_MAX_BYTES = 64 * 1024 * 1024;
 export const SAVED_PLAN_TFSTATE_MAX_BYTES = 32 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 4096;
-const TFSTATE_NAME = new TextEncoder().encode("tfstate");
 const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
   let value = index;
   for (let bit = 0; bit < 8; bit++) {
@@ -35,9 +35,9 @@ function u32(bytes: Uint8Array, at: number): number {
     (bytes[at + 2]! << 16) | (bytes[at + 3]! << 24)) >>> 0;
 }
 
-function sameName(bytes: Uint8Array, at: number, length: number): boolean {
-  return length === TFSTATE_NAME.byteLength &&
-    TFSTATE_NAME.every((byte, index) => bytes[at + index] === byte);
+function nameAt(bytes: Uint8Array, at: number, length: number): string {
+  if (at + length > bytes.byteLength) rejected();
+  return new TextDecoder().decode(bytes.subarray(at, at + length));
 }
 
 function crc32(bytes: Uint8Array): number {
@@ -87,7 +87,20 @@ export async function savedPlanStateMetadata(
   if (archive.byteLength > SAVED_PLAN_PREFLIGHT_MAX_BYTES ||
       !/^sha256:[0-9a-f]{64}$/u.test(expectedDigest) ||
       await digestBytes(archive) !== expectedDigest) rejected();
+  const found = (await savedPlanMembers(archive, (name) => name === "tfstate")).get("tfstate");
+  if (!found) rejected();
+  try {
+    return parseOpenTofuStateMetadata(found);
+  } catch {
+    rejected();
+  }
+}
 
+/** Read the selected members of one saved Plan ZIP. */
+export async function savedPlanMembers(
+  archive: Uint8Array,
+  select: (name: string) => boolean,
+): Promise<ReadonlyMap<string, Uint8Array>> {
   // EOCD can be followed only by a bounded ZIP comment. Reject ZIP64 and
   // multi-disk archives rather than interpreting multiple authorities.
   let eocd = -1;
@@ -110,7 +123,7 @@ export async function savedPlanStateMetadata(
       directoryOffset + directorySize !== eocd) rejected();
 
   let at = directoryOffset;
-  let found: Uint8Array | undefined;
+  const members = new Map<string, Uint8Array>();
   for (let entry = 0; entry < count; entry++) {
     if (at + 46 > eocd || u32(archive, at) !== 0x02014b50) rejected();
     const flags = u16(archive, at + 8);
@@ -126,8 +139,9 @@ export async function savedPlanStateMetadata(
     if (next > eocd || localOffset === 0xffffffff ||
         compressedSize === 0xffffffff || uncompressedSize === 0xffffffff)
       rejected();
-    if (sameName(archive, at + 46, nameLength)) {
-      if (found || (flags & ~0x808) !== 0 ||
+    const name = nameAt(archive, at + 46, nameLength);
+    if (select(name)) {
+      if (members.has(name) || (flags & ~0x808) !== 0 ||
           (method !== 0 && method !== 8) ||
           uncompressedSize > SAVED_PLAN_TFSTATE_MAX_BYTES ||
           localOffset + 30 > directoryOffset ||
@@ -137,21 +151,18 @@ export async function savedPlanStateMetadata(
       const localNameLength = u16(archive, localOffset + 26);
       const localExtraLength = u16(archive, localOffset + 28);
       const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
-      if (!sameName(archive, localOffset + 30, localNameLength) ||
+      if (nameAt(archive, localOffset + 30, localNameLength) !== name ||
           dataOffset + compressedSize > directoryOffset) rejected();
       const compressed = archive.subarray(dataOffset, dataOffset + compressedSize);
-      found = method === 0
+      const found = method === 0
         ? compressed
         : await inflateBounded(compressed, uncompressedSize);
       if (found.byteLength !== uncompressedSize || crc32(found) !== checksum)
         rejected();
+      members.set(name, found);
     }
     at = next;
   }
-  if (at !== eocd || !found) rejected();
-  try {
-    return parseOpenTofuStateMetadata(found);
-  } catch {
-    rejected();
-  }
+  if (at !== eocd) rejected();
+  return members;
 }

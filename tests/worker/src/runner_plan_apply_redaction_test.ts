@@ -18,6 +18,9 @@ import {
   writePlanJsonArtifact,
   workspaceForRun,
 } from "../../../runner/lib/artifacts.ts";
+import { savedPlanFixture } from "../../runner/saved_plan_fixture.ts";
+
+const FAKE_PLAN = Buffer.from(savedPlanFixture()).toString("base64");
 
 function genericEnvFileCredentialManifest() {
   return {
@@ -731,7 +734,7 @@ case "$cmd" in
     if [ "$fail" = "plan" ]; then
       exit 2
     fi
-    printf "fake-plan" > "$out"
+    printf '%s' '${FAKE_PLAN}' | base64 -d > "$out"
     exit 0
     ;;
   show)
@@ -783,7 +786,7 @@ case "$cmd" in
       shift || true
     done
     echo "plan env $GENERIC_API_TOKEN file $(cat "$GENERIC_CREDENTIALS_FILE")"
-    printf "fake-plan" > "$out"
+    printf '%s' '${FAKE_PLAN}' | base64 -d > "$out"
     exit 0
     ;;
   show)

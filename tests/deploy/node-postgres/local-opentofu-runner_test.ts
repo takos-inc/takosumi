@@ -11,6 +11,7 @@ import type {
 } from "../../../core/domains/deploy-control/mod.ts";
 import type { LocalOpenTofuStateArtifact } from "../../../deploy/node-postgres/src/local-opentofu-runner.ts";
 import { selectOpenTofuToolchain } from "../../../runner/lib/version_selection.ts";
+import { savedPlanFixture } from "../../runner/saved_plan_fixture.ts";
 
 // A Bun test command shares the runner module cache across files. Run this
 // suite in a fresh Bun process so its constant RUN_ROOT is never inherited from
@@ -1400,7 +1401,7 @@ test("local HTTP custody recovers a typed partial failure after proxy HTML 500 w
   const fakeBin = join(tmpdir(), `takosumi-custody-bin-${crypto.randomUUID()}`);
   const callsPath = join(fakeBin, "provider-calls");
   const priorPath = Bun.env.PATH;
-  const planBytes = new TextEncoder().encode("reviewed plan for custody");
+  const planBytes = savedPlanFixture();
   const planDigest = await sha256(planBytes);
   const archiveBytes = new TextEncoder().encode("source archive fixture");
   const archiveDigest = await sha256(archiveBytes);
@@ -2238,7 +2239,7 @@ test.each(["succeeded", "provider_failed"] as const)(
     const runRoot = join(RUN_ROOT, runId);
     const fakeBin = await mkdtemp(join(tmpdir(), "takosumi-v2-post-bin-"));
     const previousPath = Bun.env.PATH;
-    const planBytes = new TextEncoder().encode("fake-reviewed-plan");
+    const planBytes = savedPlanFixture();
     const planDigest = await sha256(planBytes);
     const marker = join(fakeBin, "provider-posts");
     const fixtureTofuSource = v2FakeTofuSource(marker, outcome);

@@ -309,6 +309,30 @@ describe("a module index", () => {
   });
 });
 
+describe("the saved Plan", () => {
+  test("is applied only when it holds the verified configuration", async () => {
+    const { runId, workspace } = await run({ ...SOURCE, ...OTHER });
+    const reviewed = await runPlan(runId, request("direct"));
+    expect(reviewed.status).toBe("succeeded");
+    const earlier = await directory({ ...SOURCE, ...OTHER, ...native("other") });
+    const env = { PATH: "/usr/bin:/bin", TF_CLI_CONFIG_FILE: "/dev/null" };
+    for (const argv of [["init"], ["plan", "-out", workspace.planPath]]) {
+      const result = await runCommand(["/usr/bin/tofu", ...argv, "-input=false"], { cwd: earlier, context: { env } });
+      expect(result.exitCode, result.stderr).toBe(0);
+    }
+    const digest = `sha256:${createHash("sha256").update(await readFile(workspace.planPath)).digest("hex")}`;
+    await expect(runReviewedPlanApply(runId, "apply", { ...request("direct"),
+      planArtifact: { ...(reviewed.planArtifact as object), digest } }))
+      .rejects.toThrow("Saved Plan holds another OpenTofu configuration; create a new Plan");
+    const sealedPlan = '{"encrypted_data":"","encryption_version":"v0"}';
+    await writeFile(workspace.planPath, sealedPlan);
+    await expect(runReviewedPlanApply(runId, "apply", { ...request("direct"), planArtifact: {
+      ...(reviewed.planArtifact as object),
+      digest: `sha256:${createHash("sha256").update(sealedPlan).digest("hex")}`,
+    } })).rejects.toThrow("OpenTofu saved Plan metadata preflight rejected");
+  });
+});
+
 describe("honest sources", () => {
   test.each(ROOTS)("install, update and remove as a %s root with local or sealed remote modules and a build", async (root) => {
     for (const [files, value] of [[SOURCE, "reviewed"], [REMOTE, "remote"]] as const) {

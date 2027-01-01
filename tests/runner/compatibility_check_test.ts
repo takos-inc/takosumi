@@ -25,6 +25,7 @@ import {
 } from "../../runner/lib/providers.ts";
 import type { RunWorkspace } from "../../runner/lib/types.ts";
 import { selectOpenTofuToolchain } from "../../runner/lib/version_selection.ts";
+import { savedPlanFixture } from "./saved_plan_fixture.ts";
 
 // The runner's own run root, frozen when its constants module first loads.
 // Re-reading the environment here diverges whenever an earlier test file in
@@ -1743,7 +1744,7 @@ test("generated-root apply falls back to terraform.tfstate outputs when tofu out
   const sourceRoot = join(root, "source");
   const fakeBin = await mkdtemp(join(tmpdir(), "takosumi-apply-output-bin-"));
   const previousPath = Bun.env.PATH;
-  const planBytes = new TextEncoder().encode("fake-reviewed-plan");
+  const planBytes = savedPlanFixture();
   const planDigest = await digestBytes(planBytes);
   try {
     await mkdir(sourceRoot, { recursive: true });
@@ -1866,7 +1867,7 @@ test("failed provider apply reports recoverable runner-local state", async () =>
   const sourceRoot = join(root, "source");
   const fakeBin = await mkdtemp(join(tmpdir(), "takosumi-partial-apply-bin-"));
   const previousPath = Bun.env.PATH;
-  const planBytes = new TextEncoder().encode("fake-reviewed-plan");
+  const planBytes = savedPlanFixture();
   const planDigest = await digestBytes(planBytes);
   const partialState =
     '{"version":4,"serial":1,"lineage":"partial-apply","resources":[]}\n';
@@ -1992,7 +1993,7 @@ test("failed provider destroy reports recoverable runner-local state", async () 
   const sourceRoot = join(root, "source");
   const fakeBin = await mkdtemp(join(tmpdir(), "takosumi-partial-destroy-bin-"));
   const previousPath = Bun.env.PATH;
-  const planBytes = new TextEncoder().encode("fake-reviewed-destroy-plan");
+  const planBytes = savedPlanFixture();
   const planDigest = await digestBytes(planBytes);
   const partialState =
     '{"version":4,"serial":2,"lineage":"partial-destroy","resources":[]}\n';

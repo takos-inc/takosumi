@@ -8,6 +8,7 @@ import type { CapsuleCompatibilityReport } from "takosumi-contract/capsules";
 import type { ArtifactReferenceAllocation } from "../../../../core/adapters/storage/artifact-references.ts";
 import type { OpenTofuRunner } from "../../../../core/domains/deploy-control/mod.ts";
 import type { RunRootOwnership } from "../../../../runner/lib/run_root_ownership.ts";
+import { savedPlanFixture } from "../../../runner/saved_plan_fixture.ts";
 
 if (Bun.env.TAKOSUMI_TEST_PRIVATE_RUN_ROOT_CHILD !== "1") {
   // Child startup, PGlite initialization and Core readback can exceed Bun's
@@ -184,7 +185,7 @@ case "$1" in
   init|validate) echo ok ;;
   plan)
     while (($#)); do
-      if [[ "$1" == "-out" ]]; then shift; printf 'fake-reviewed-plan' > "$1"; break; fi
+      if [[ "$1" == "-out" ]]; then shift; cp '${join(fakeBin, "plan.fixture")}' "$1"; break; fi
       shift
     done
     ;;
@@ -200,6 +201,7 @@ JSON
   *) echo "unexpected tofu command: $*" >&2; exit 2 ;;
 esac
 `);
+    await writeFile(join(fakeBin, "plan.fixture"), savedPlanFixture());
     await chmod(join(fakeBin, "tofu"), 0o755);
     Bun.env.PATH = `${fakeBin}:${previousPath ?? ""}`;
 

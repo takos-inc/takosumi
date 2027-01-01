@@ -20,6 +20,7 @@ import type {
 import { redactRunnerOutput } from "../../runner/lib/redaction.ts";
 import { handleRunnerRequest } from "../../runner/lib/http_server.ts";
 import { PRIVATE_RUN_FILE_REFRESH_CAPABILITY } from "../../core/shared/private_run_file_refresh.ts";
+import { savedPlanFixture } from "./saved_plan_fixture.ts";
 
 const APPLY_RUN_ID = "apply_renewable_test";
 const RUNNER_RUN_ID = "plan_renewable_test";
@@ -445,7 +446,7 @@ test("refresh received during blocked source-build is promoted into the later Pl
     `  if [ "$(cat "$PROBE_TOKEN_FILE")" != ${JSON.stringify(NEXT_TOKEN)} ]; then exit 32; fi`,
     `  printf latest > ${JSON.stringify(markerPath)}`,
     '  while [ "$#" -gt 0 ]; do',
-    '    if [ "$1" = "-out" ]; then shift; printf plan > "$1"; fi',
+    `    if [ "$1" = "-out" ]; then shift; cp ${JSON.stringify(join(fakeBinDir, "plan.fixture"))} "$1"; fi`,
     '    shift',
     '  done',
     '  exit 0',
@@ -466,6 +467,7 @@ test("refresh received during blocked source-build is promoted into the later Pl
     await writeFile(join(sourceRoot, "module", "main.tf"), 'output "message" { value = "ok" }\n');
     await mkdir(fakeBinDir, { recursive: true });
     await writeFile(join(fakeBinDir, "tofu"), fakeTofu, { mode: 0o755 });
+    await writeFile(join(fakeBinDir, "plan.fixture"), savedPlanFixture());
     Bun.env.PATH = `${fakeBinDir}:${originalPath ?? ""}`;
     const requestPayload = {
       planRun: {

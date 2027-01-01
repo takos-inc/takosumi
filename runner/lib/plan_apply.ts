@@ -106,6 +106,7 @@ import {
   summaryFromPlanJson,
 } from "./plan_json_projection.ts";
 import { retainSealedModules } from "./remote_modules.ts";
+import { assertSavedPlanConfiguration } from "./saved_plan_configuration.ts";
 import { runGuardedSourceBuild } from "./source_build_guard.ts";
 import {
   selectOpenTofuToolchain,
@@ -851,6 +852,7 @@ export async function runReviewedPlanApply(
     if (reviewedProviderLock.digest && afterInit?.digest !== reviewedProviderLock.digest) {
       throw new Error("OpenTofu dependency lock differs from reviewed Plan");
     }
+    await assertSavedPlanConfiguration(workspace.planPath, moduleDir);
     const providerInstallation = await providerInstallationEvidence(
       moduleDir,
       parseRequiredProviders(request),
