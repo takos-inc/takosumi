@@ -44,6 +44,10 @@ type TableSpec = Readonly<{
   table?: string;
   keySql: string;
   columns: string;
+  /** Migration that created the table. An older database has no such rows. */
+  since?: number;
+  /** One later column, read as absent on an older database. */
+  lateColumn?: { readonly name: string; readonly since: number };
   normalize: (row: Record<string, unknown>) => Row;
 }>;
 
@@ -378,6 +382,7 @@ const TABLES: readonly TableSpec[] = [
   },
   {
     category: "install_runner_preferences",
+    since: 80,
     keySql: "hex(actor_subject) || ':' || hex(scope_key)",
     columns: "actor_subject, scope_key, revision, runner_profile_id",
     normalize: (r) => ({
@@ -387,9 +392,11 @@ const TABLES: readonly TableSpec[] = [
   },
   {
     category: "customer_runner_registrations",
+    since: 83,
     keySql: "id",
     columns:
-      "id, profile_id, owner_account_id, workspace_id, connection_id, connection_revision, host_option_id, executor_id, image_digest, revision, status, scope_kind",
+      "id, profile_id, owner_account_id, workspace_id, connection_id, connection_revision, host_option_id, executor_id, image_digest, revision, status",
+    lateColumn: { name: "scope_kind", since: 84 },
     normalize: (r) => ({
       key: string(r.id),
       value: [
@@ -403,12 +410,13 @@ const TABLES: readonly TableSpec[] = [
         string(r.image_digest),
         integer(r.revision),
         string(r.status),
-        string(r.scope_kind),
+        r.scope_kind === undefined ? null : string(r.scope_kind),
       ],
     }),
   },
   {
     category: "customer_runner_task_approvals",
+    since: 83,
     keySql: "invocation_digest",
     columns:
       "invocation_digest, run_id, lease_digest, profile_id, registration_id, consent_digest, invocation_json, approval_id, expires_at",
@@ -428,6 +436,7 @@ const TABLES: readonly TableSpec[] = [
   },
   {
     category: "connection_runner_launches",
+    since: 82,
     keySql: "run_id",
     columns: "run_id, approval_digest, invocation_digest",
     normalize: (r) => ({
@@ -437,24 +446,33 @@ const TABLES: readonly TableSpec[] = [
   },
 ];
 
-function categoryQuery(spec: TableSpec): string {
-  return `select ${spec.keySql} as _key, ${spec.columns} from ${spec.table ?? spec.category} where ${spec.keySql} > ? order by ${spec.keySql} limit ${PAGE_SIZE}`;
+function categoryQuery(spec: TableSpec, head: number): string {
+  const columns =
+    spec.lateColumn && head >= spec.lateColumn.since
+      ? `${spec.columns}, ${spec.lateColumn.name}`
+      : spec.columns;
+  return `select ${spec.keySql} as _key, ${columns} from ${spec.table ?? spec.category} where ${spec.keySql} > ? order by ${spec.keySql} limit ${PAGE_SIZE}`;
 }
 
 /** Exact generated SELECT inventory. The CLI rejects every other statement. */
 export function isControlRestoreAuthorityQuery(query: string): boolean {
-  return TABLES.some((spec) => categoryQuery(spec) === query);
+  return TABLES.some(
+    (spec) =>
+      categoryQuery(spec, 0) === query ||
+      categoryQuery(spec, Number.MAX_SAFE_INTEGER) === query,
+  );
 }
 
 async function readCategory(
   db: D1Database,
   spec: TableSpec,
+  head: number,
 ): Promise<readonly Row[]> {
   const rows: Row[] = [];
   let cursor = "";
   for (;;) {
     const result = await db
-      .prepare(categoryQuery(spec))
+      .prepare(categoryQuery(spec, head))
       .bind(cursor)
       .all<Record<string, unknown>>();
     if (
@@ -491,8 +509,18 @@ async function inventory(db: D1Database): Promise<Inventory> {
   );
   const rows = new Map<Category, readonly Row[]>();
   const counts = {} as Record<Category, number>;
+  // schema_migrations comes first and says which tables exist.
+  let head = 0;
   for (const table of TABLES) {
-    const records = await readCategory(db, table);
+    if (table.since !== undefined && head < table.since) {
+      rows.set(table.category, []);
+      counts[table.category] = 0;
+      hash.update(JSON.stringify([table.category, "absent"]) + "\n");
+      continue;
+    }
+    const records = await readCategory(db, table, head);
+    if (table.category === "schema_migrations")
+      head = Math.max(0, ...records.map((record) => Number(record.key)));
     rows.set(table.category, records);
     counts[table.category] = records.length;
     hash.update(JSON.stringify([table.category, records.length]) + "\n");
