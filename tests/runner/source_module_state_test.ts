@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -42,7 +42,9 @@ afterEach(async () => {
 async function write(root: string, files: Files): Promise<void> {
   for (const [path, text] of Object.entries(files)) {
     await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), text, { mode: 0o644 });
+    await writeFile(join(root, path), text);
+    // A lock holds the exact mode, whatever the umask of the test run is.
+    await chmod(join(root, path), 0o644);
   }
 }
 
@@ -104,7 +106,8 @@ const build = (files: Files) => ({
     const fs = require("node:fs"), path = require("node:path");
     for (const [name, text] of Object.entries(${JSON.stringify({ "out.js": "ok", ...files })})) {
       fs.mkdirSync(path.dirname(name), { recursive: true });
-      fs.writeFileSync(name, text, { mode: 0o644 });
+      fs.writeFileSync(name, text);
+      fs.chmodSync(name, 0o644);
     }`] }],
   outputs: ["out.js"],
 });
