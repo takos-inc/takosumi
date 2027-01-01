@@ -142,17 +142,84 @@ export function runFailureShowsHealthyStillRunning(
   return true;
 }
 
+/**
+ * Refusals that the destination names with a stable problem type (RFC 9457).
+ * A provider prints only that type, never the destination's own explanation.
+ */
+const HOST_REFUSALS = {
+  "resource-limit-reached": { key: "runError.hostResourceLimit", retryable: false, payment: false },
+  "billing-limit": { key: "runError.hostUsageLimit", retryable: false, payment: true },
+  "allowance-exhausted": { key: "runError.hostUsageLimit", retryable: false, payment: true },
+  "payment-required": { key: "runError.hostPaymentRequired", retryable: false, payment: true },
+  "offering-changed": { key: "runError.hostTermsChanged", retryable: false, payment: true },
+  "rate-limited": { key: "runError.hostRateLimited", retryable: true, payment: false },
+} as const satisfies Record<string, {
+  readonly key: MessageKey;
+  /** The same request can succeed later without the person changing anything. */
+  readonly retryable: boolean;
+  readonly payment: boolean;
+}>;
+const HOST_PROBLEM_TYPE = /https:\/\/(takoform\.com\/v1|takoserver\.com)\/problems\/([a-z-]+)(?![\w/?#.-])/gu;
+/** Failures that say nothing more than which step failed. */
+const GENERIC_HINTS: ReadonlySet<MessageKey> = new Set(["runError.applyFailed", "runError.planFailed", "runError.runFailed"]);
+
+type RunDiagnostics = readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[];
+export type HostRefusal = (typeof HOST_REFUSALS)[keyof typeof HOST_REFUSALS] & {
+  readonly code: keyof typeof HOST_REFUSALS;
+  /** The type belongs to Takoserver rather than to every Takoform Host. */
+  readonly takoserver: boolean;
+};
+
+function knownHint(errorCode: string | undefined): MessageKey | undefined {
+  return executionProblem(errorCode)?.key ??
+    (errorCode && Object.hasOwn(KNOWN_RUN_ERROR_HINTS, errorCode) ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined);
+}
+
+function specificHint(errorCode: string | undefined): MessageKey | undefined {
+  const key = knownHint(errorCode);
+  return key && !GENERIC_HINTS.has(key) ? key : undefined;
+}
+
+/** Why the destination refused, when nothing more specific explains the failure. */
+export function hostRefusal(
+  errorCode: string | undefined,
+  diagnostics: RunDiagnostics | undefined,
+): HostRefusal | undefined {
+  if (specificHint(errorCode)) return undefined;
+  for (const { message, detail } of diagnostics ?? []) {
+    for (const [, authority, code] of `${message ?? ""} ${detail ?? ""}`.matchAll(HOST_PROBLEM_TYPE)) {
+      if (code && Object.hasOwn(HOST_REFUSALS, code)) {
+        const known = code as keyof typeof HOST_REFUSALS;
+        return { ...HOST_REFUSALS[known], code: known, takoserver: authority === "takoserver.com" };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A fixed public page, so repository text can never choose the address. */
+export function hostRefusalHelpUrl(
+  refusal: HostRefusal,
+  standaloneAccountOrigin: string | undefined,
+): string | undefined {
+  const account = standaloneBillingUrl(standaloneAccountOrigin, "account");
+  return refusal.takoserver || (account && new URL(account).hostname.endsWith(".takoserver.com"))
+    ? `https://takoserver.com/problems/${refusal.code}` : undefined;
+}
+
 const ALLOWANCE_DIAGNOSTIC_PATTERN =
   /\b(?:402\s+payment\s+required|payment[_ -]required|payment[_ -]failed|payment\s+method\s+(?:is\s+)?required|requires\s+an\s+allowance|settlement_allowance_id|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
 
 export function isBillingOrPaymentFailure(
   errorCode: string | undefined,
-  diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
+  diagnostics?: RunDiagnostics,
 ): boolean {
   const action = executionProblem(errorCode)?.action;
   if (action) return action === "payment-method" || action === "account" || action === "owner";
   if (errorCode && isPlanBillingDenial(errorCode)) return true;
   if (errorCode && KNOWN_RUN_ERROR_HINTS[errorCode] === "runError.allowanceExhausted") return true;
+  const refusal = hostRefusal(errorCode, diagnostics);
+  if (refusal) return refusal.payment;
   if (diagnostics?.length) {
     for (const diag of diagnostics) {
       if (diag.code && KNOWN_RUN_ERROR_HINTS[diag.code] === "runError.allowanceExhausted") {
@@ -192,13 +259,12 @@ function translateRunHint(key: MessageKey): string {
 /** Friendly failure hint for a run summary, never exposing the raw error code. */
 export function runFailureHint(
   errorCode: string | undefined,
-  diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
+  diagnostics?: RunDiagnostics,
 ): string {
-  const key = executionProblem(errorCode)?.key ??
-    (errorCode && Object.hasOwn(KNOWN_RUN_ERROR_HINTS, errorCode) ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined);
-  if (key && key !== "runError.applyFailed" && key !== "runError.planFailed" && key !== "runError.runFailed") {
-    return translateRunHint(key);
-  }
+  const key = specificHint(errorCode);
+  if (key) return translateRunHint(key);
+  const refusal = hostRefusal(errorCode, diagnostics);
+  if (refusal) return translateRunHint(refusal.key);
   if (diagnostics?.length) {
     for (const diag of diagnostics) {
       if (diag.code && KNOWN_RUN_ERROR_HINTS[diag.code] === "runError.allowanceExhausted") {
@@ -210,5 +276,5 @@ export function runFailureHint(
       }
     }
   }
-  return translateRunHint(key ?? "run.summary.failedHint");
+  return translateRunHint(knownHint(errorCode) ?? "run.summary.failedHint");
 }

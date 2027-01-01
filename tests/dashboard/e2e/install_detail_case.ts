@@ -7553,6 +7553,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         } },
       } }));
       const expectedKey = `install-retry:${applyId}` + (tail ? ":after:" + rejectedId : "");
+      const showReason = Promise.withResolvers<void>();
+      if (tail) await page.route(`**/api/v1/runs/${applyId}/logs*`, async route => {
+        await showReason.promise;
+        return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+      });
       const pendingReview = Promise.withResolvers<void>();
       await page.route(`**${path}`, async route => {
         const req = route.request();
@@ -7601,6 +7606,16 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expectNoPrice(card);
       const button = card.getByRole("button", { name: "Resume", exact: true });
       await expect(button).toBeVisible();
+      if (tail) {
+        // The failure reason arrives after the button. It must not rebuild the
+        // button, which would request the terms again.
+        const shown = await button.elementHandle();
+        const answered = page.waitForResponse(`**/api/v1/runs/${applyId}/logs*`);
+        showReason.resolve();
+        await (await answered).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve))));
+        expect(await shown!.evaluate(el => el.isConnected)).toBe(true);
+      }
       expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
       expect(quotes).toEqual([expectedKey]);
       expect(approvals).toEqual([]);

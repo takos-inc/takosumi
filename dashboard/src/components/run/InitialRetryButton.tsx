@@ -28,6 +28,8 @@ export default function InitialRetryButton(props: {
   readonly busy: boolean;
   readonly blocked: boolean;
   readonly failed: () => boolean;
+  /** Something else has to change before a retry can succeed. */
+  readonly secondary?: boolean;
   readonly trigger?: (element: HTMLButtonElement) => void;
   readonly preload?: () => void;
   readonly submit: (offer: InitialRetryOffer) => Promise<unknown>;
@@ -97,7 +99,7 @@ export default function InitialRetryButton(props: {
         </div>
         <Button
           ref={(element: HTMLButtonElement) => props.trigger?.(element)}
-          variant={visible() ? "primary" : "secondary"}
+          variant={visible() && !props.secondary ? "primary" : "secondary"}
           type="button"
           aria-describedby={detailsId}
           disabled={props.blocked || loading()}
