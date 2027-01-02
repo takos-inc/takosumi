@@ -250,9 +250,10 @@ abstract class BaseAppOwnershipStore<Control extends AppOwnershipControlReader =
 
   async resolveAppAccess(accountId: string, capsuleId: string): Promise<AppAccess | undefined> {
     if (!accountId || !capsuleId) return undefined;
-    const capsule = await this.control.getCapsule(capsuleId);
+    const [capsule, ownership] = await Promise.all([
+      this.control.getCapsule(capsuleId), this.getOwnership(capsuleId),
+    ]);
     if (!capsule || capsule.status === "destroyed") return undefined;
-    const ownership = await this.getOwnership(capsuleId);
     if (ownership) {
       const role = accountId === ownership.ownerAccountId ? "owner" :
         (await this.listMembers(capsuleId)).some((member) => member.accountId === accountId && member.status === "active")

@@ -81,19 +81,15 @@ export async function validateOidcLiveGrant(input: {
     return { ok: false, reason: "client_binding_changed" };
   }
 
-  if (!input.accountSuspensionVerified) {
-    const accountSubject =
-      input.takosumiSubject ??
-      (input.subject?.startsWith("tsub_")
-        ? (input.subject as TakosumiSubject)
-        : undefined);
-    if (accountSubject) {
-      const account = await input.store.findAccount(accountSubject);
-      if (account?.disabledAt !== undefined) {
-        return { ok: false, reason: "account_suspended" };
-      }
-    }
-  }
+  // Accounts and Control can be stored in different cities, so reads that do
+  // not depend on each other run together.
+  const [suspended, currentClient] = await Promise.all([
+    accountIsSuspended(input),
+    input.client.capsuleId && input.operations
+      ? input.store.findOidcClient(input.client.clientId)
+      : undefined,
+  ]);
+  if (suspended) return { ok: false, reason: "account_suspended" };
 
   // Composition-owned clients are their own current grant. They have no
   // Capsule lifecycle or Workspace membership to revalidate.
@@ -126,9 +122,6 @@ export async function validateOidcLiveGrant(input: {
   if (!operations) {
     return { ok: false, reason: "control_plane_unavailable" };
   }
-  const currentClient = await input.store.findOidcClient(
-    input.client.clientId,
-  );
   if (!currentClient) {
     return { ok: false, reason: "client_registration_missing" };
   }
@@ -172,6 +165,16 @@ export async function validateOidcLiveGrant(input: {
   ) {
     return { ok: false, reason: "workspace_binding_changed" };
   }
+
+  // Neither read can fail or grant anything by itself. Every check below still
+  // has to pass before its answer is used.
+  const subject = input.takosumiSubject;
+  const authority = subject
+    ? Promise.all([
+        currentAppAccess(operations, subject, capsuleId),
+        currentWorkspaceRole(operations, capsule.workspaceId, subject),
+      ])
+    : undefined;
 
   // The InstallConfig is the current service-owned grant declaration. This
   // check closes the crash window between updating that declaration and
@@ -240,21 +243,13 @@ export async function validateOidcLiveGrant(input: {
     return { ok: false, reason: "scope_not_granted" };
   }
 
-  const subject = input.takosumiSubject;
-  if (!subject) {
+  if (!authority) {
     return { ok: false, reason: "subject_missing" };
   }
   // App sign-in is available to every account. Management claims come only
   // from the live per-app resolver; Workspace claims are legacy evidence and
   // are never inferred from AppAccess.
-  let appAccess: AppAccess | undefined;
-  try {
-    const access = await operations.appAccess?.resolveAppAccess(subject, capsuleId);
-    if (access?.capsuleId === capsuleId) appAccess = access;
-  } catch {
-    // Resolver outage cannot confer management authority to an ID token.
-  }
-  const workspaceRole = await currentWorkspaceRole(operations, capsule.workspaceId, subject);
+  const [appAccess, workspaceRole] = await authority;
   // Legacy apps still read Workspace claims. For an owned Capsule, require
   // current app access before exposing the independent Workspace role; app
   // authority is carried only in app_role.
@@ -322,6 +317,36 @@ function preferredWorkspaceRole(
     if (roles.includes(role)) return role;
   }
   return undefined;
+}
+
+async function accountIsSuspended(input: {
+  readonly store: AccountsStore;
+  readonly subject?: string;
+  readonly takosumiSubject?: TakosumiSubject;
+  readonly accountSuspensionVerified?: boolean;
+}): Promise<boolean> {
+  if (input.accountSuspensionVerified) return false;
+  const subject =
+    input.takosumiSubject ??
+    (input.subject?.startsWith("tsub_")
+      ? (input.subject as TakosumiSubject)
+      : undefined);
+  if (!subject) return false;
+  return (await input.store.findAccount(subject))?.disabledAt !== undefined;
+}
+
+async function currentAppAccess(
+  operations: ControlPlaneOperations,
+  subject: TakosumiSubject,
+  capsuleId: string,
+): Promise<AppAccess | undefined> {
+  try {
+    const access = await operations.appAccess?.resolveAppAccess(subject, capsuleId);
+    return access?.capsuleId === capsuleId ? access : undefined;
+  } catch {
+    // Resolver outage cannot confer management authority to an ID token.
+    return undefined;
+  }
 }
 
 async function currentWorkspaceRole(
