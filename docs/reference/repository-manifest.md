@@ -272,6 +272,16 @@ source identity. Existing four-slot manifests and digests remain unchanged.
 `InstallConfig.policy.repositoryInstallUx.allowedOidcScopes`; no allowlist
 grants no capability.
 
+`issuerUrl` and `accountsUrl` answer two questions, and their origins can differ:
+
+- `issuerUrl` is where people sign in. Use it for discovery, UserInfo, token refresh and the check of a token's `iss`.
+- `accountsUrl` is the origin of the Takosumi API, where the app asks for the
+  [Interfaces](../concepts/interfaces.md) that it may use.
+
+A self-hosted Takosumi gives its issuer for both. The hosted Takosumi signs people in at a dedicated issuer and
+gives its product origin as `accountsUrl`. An app must not derive one value from the other. An installed app gets
+a changed value with its next update.
+
 With variable delivery, at Plan the endpoint `url` variable must resolve to a
 canonical exact HTTPS origin with no path, query, fragment, or credentials.
 Takosumi derives the redirect URI from that origin and the reviewed

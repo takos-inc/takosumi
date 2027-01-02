@@ -1156,7 +1156,12 @@ empty, non-HTTPS, credential-bearing, path-bearing, query-bearing, fragment-bear
 or non-canonical value is rejected; neither Cloudflare metadata nor another
 provider or hostname supplies a fallback. The materializer derives the public
 Capsule-bound client and returns only `accountsUrl`, `issuerUrl`, `clientId`, and
-`redirectUri`. Plan and `apply_check` are read-only. Final Apply is the only
+`redirectUri`. `accountsUrl` is the origin of the Takosumi API. It is the issuer,
+except on the official shared sign-in hosts, which have a dedicated issuer: there
+it is the product origin. Only then does the Plan digest name it. A Plan whose
+digest does not name it was reviewed with the issuer as `accountsUrl` and is
+applied with that value. A Capsule that retains its issuer also retains that
+issuer as `accountsUrl`. Plan and `apply_check` are read-only. Final Apply is the only
 registration path; it is idempotent and saves the exact current value-free
 `activationDigest`. The digest binds contract
 `takosumi.accounts-oidc-activation/v1`, Workspace and Capsule identity,

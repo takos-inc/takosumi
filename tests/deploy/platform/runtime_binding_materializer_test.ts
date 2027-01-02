@@ -867,6 +867,37 @@ function call(config: InstallConfig, capsule: Capsule = oidcCapsule()) {
   } as const;
 }
 
+/** Every profile that hands the address over: a reviewed URL with four and
+ * with five values, and an address that only the Apply reports. */
+function accountsUrlProfiles() {
+  const fourSlots = repositoryOidcInstallConfig();
+  const withProjections = (
+    projections: NonNullable<NonNullable<InstallConfig["installExperience"]>["projections"]>,
+    variableMapping: InstallConfig["variableMapping"] = fourSlots.variableMapping,
+  ): InstallConfig => ({
+    ...fourSlots,
+    variableMapping,
+    installExperience: {
+      ...fourSlots.installExperience!, projections,
+      repositoryInstallUx: { status: "accepted", apiVersion: "takosumi.com/v2.6" },
+    },
+  });
+  const [endpoint, client] = fourSlots.installExperience!.projections!;
+  if (endpoint?.kind !== "public_endpoint" || client?.kind !== "oidc_client") throw new Error("fixture projections");
+  const fiveSlots = withProjections([endpoint, {
+    ...client, variables: { ...client.variables, ownerSubject: "oidc_owner_sub" },
+  }]);
+  const { redirectUri: _redirectUri, ...withoutRedirect } = client.variables;
+  const output = withProjections([{
+    ...client, variables: { ...withoutRedirect, ownerSubject: "oidc_owner_sub" }, originOutput: "launch_url",
+  }], {});
+  return [
+    [fourSlots, call(fourSlots)],
+    [fiveSlots, call(fiveSlots)],
+    [output, { ...call(output), variables: {} }],
+  ] as const;
+}
+
 const sharedStagingAppEnvironment = {
   TAKOSUMI_ENVIRONMENT: "staging",
   TAKOSUMI_ACCOUNTS_ISSUER: "https://app-staging.takosumi.com",
@@ -970,6 +1001,7 @@ describe("Takosumi repository Accounts OIDC materializer", () => {
     });
     const registration = await accounts.findOidcClientForCapsule("cap_1");
     const dedicatedIssuer = "https://auth-staging.takos.jp";
+    const productOrigin = "https://app-staging.takosumi.com";
     expect({
       plannedIssuer: planned.variables.takosumi_accounts_issuer_url,
       plannedAccounts: planned.variables.takosumi_accounts_url,
@@ -977,7 +1009,7 @@ describe("Takosumi repository Accounts OIDC materializer", () => {
       registeredIssuer: registration?.issuerUrl,
     }).toEqual({
       plannedIssuer: dedicatedIssuer,
-      plannedAccounts: dedicatedIssuer,
+      plannedAccounts: productOrigin,
       appliedIssuer: dedicatedIssuer,
       registeredIssuer: dedicatedIssuer,
     });
@@ -986,6 +1018,128 @@ describe("Takosumi repository Accounts OIDC materializer", () => {
       redirectUris: [planned.variables.takosumi_accounts_redirect_uri],
       subjectMode: "pairwise",
     });
+  });
+
+  for (const [environment, appOrigin, authOrigin] of [
+    ["staging", "https://app-staging.takosumi.com", "https://auth-staging.takos.jp"],
+    ["production", "https://app.takosumi.com", "https://auth.takos.jp"],
+  ] as const) test(`${environment} tells an app to sign in at the issuer and to ask the product origin for the rest`, async () => {
+    const env = {
+      ...directStagingEnvironment,
+      TAKOSUMI_ENVIRONMENT: environment,
+      TAKOSUMI_SHARED_AUTH_ORIGIN: appOrigin,
+      TAKOSUMI_ACCOUNTS_ISSUER: authOrigin,
+      TAKOSUMI_SHARED_AUTH_ISSUER: authOrigin,
+    };
+    for (const [config, input] of accountsUrlProfiles()) {
+      const accounts = new InMemoryAccountsStore();
+      const materializer = workerRepositoryOidcMaterializer(env, {
+        control: oidcControl(() => config), accounts,
+      })!;
+      const planned = (await materializer.materialize({ phase: "plan", ...input }))!;
+      expect(planned.variables).toMatchObject({
+        takosumi_accounts_url: appOrigin,
+        takosumi_accounts_issuer_url: authOrigin,
+      });
+      expect(await materializer.materialize({
+        phase: "apply", expectedDigest: planned.digest, plannedVariables: planned.variables, ...input,
+      })).toEqual(planned);
+    }
+  });
+
+  test("a Plan from before the product origin was told is applied as it was reviewed", async () => {
+    const issuer = directStagingEnvironment.TAKOSUMI_ACCOUNTS_ISSUER;
+    for (const [config, input] of accountsUrlProfiles()) {
+      const accounts = new InMemoryAccountsStore();
+      const control = oidcControl(() => config);
+      const before = createTakosumiAccountsOidcModuleVariableMaterializer({
+        control, accounts, issuer, pairwiseSubjectSecret: PAIRWISE_SECRET,
+        ownerSubjectAuthority: { port: directStagingEnvironment.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
+      });
+      const now = workerRepositoryOidcMaterializer(directStagingEnvironment, { control, accounts })!;
+      const reviewed = (await before.materialize({ phase: "plan", ...input }))!;
+      const current = (await now.materialize({ phase: "plan", ...input }))!;
+      expect(reviewed.variables.takosumi_accounts_url).toBe(issuer);
+      expect(current.digest).not.toBe(reviewed.digest);
+
+      for (const phase of ["apply_check", "apply"] as const) {
+        const applying = { phase, expectedDigest: reviewed.digest, ...input };
+        // Neither a changed value nor another Plan passes with that digest.
+        await expect(now.materialize({ ...applying, plannedVariables: current.variables }))
+          .rejects.toThrow("planned module variable values changed");
+        await expect(now.materialize({
+          ...applying, expectedDigest: `sha256:${"f".repeat(64)}`, plannedVariables: reviewed.variables,
+        })).rejects.toThrow("changed since Plan");
+        expect(await now.materialize({ ...applying, plannedVariables: reviewed.variables }))
+          .toEqual(reviewed);
+      }
+      // The next Plan shows the new value.
+      expect(await now.materialize({ phase: "plan", ...input })).toEqual(current);
+    }
+  });
+
+  test("an app that does not ask for the Takosumi address keeps its Plan digest", async () => {
+    const [, , [withAddress, input]] = accountsUrlProfiles();
+    const [client] = withAddress.installExperience!.projections!;
+    if (client?.kind !== "oidc_client") throw new Error("fixture projection");
+    const { accountsUrl: _accountsUrl, ...variables } = client.variables;
+    const config: InstallConfig = {
+      ...withAddress,
+      installExperience: { ...withAddress.installExperience!, projections: [{ ...client, variables }] },
+    };
+    const common = {
+      control: oidcControl(() => config), accounts: new InMemoryAccountsStore(),
+      issuer: "https://auth.takosumi.test", pairwiseSubjectSecret: PAIRWISE_SECRET,
+    };
+    const call = { phase: "plan", ...input, installConfig: config } as const;
+    expect(await createTakosumiAccountsOidcModuleVariableMaterializer({
+      ...common, accountsUrl: "https://app.takosumi.test",
+    }).materialize(call)).toEqual(await createTakosumiAccountsOidcModuleVariableMaterializer(common).materialize(call));
+  });
+
+  test("an app that keeps its issuer keeps its Takosumi address", async () => {
+    const retainedIssuer = "https://old.takosumi.test";
+    for (const [config, input] of accountsUrlProfiles()) {
+      const accounts = new InMemoryAccountsStore();
+      const control = oidcControl(() => config);
+      const common = { control, accounts, pairwiseSubjectSecret: PAIRWISE_SECRET };
+      const old = createTakosumiAccountsOidcModuleVariableMaterializer({ ...common, issuer: retainedIssuer });
+      const prior = (await old.materialize({ phase: "plan", ...input }))!;
+      await accounts.saveOidcClient({
+        clientId: String(prior.variables.takosumi_accounts_client_id),
+        capsuleId: "cap_1", namespacePath: "identity.oidc", issuerUrl: retainedIssuer,
+        redirectUris: ["https://staging.example.test/auth/oidc/callback"],
+        allowedScopes: ["openid", "profile"], subjectMode: "pairwise",
+        tokenEndpointAuthMethod: "none", createdAt: NOW.getTime(), updatedAt: NOW.getTime(),
+      });
+      const materializer = createTakosumiAccountsOidcModuleVariableMaterializer({
+        ...common, issuer: "https://auth.takosumi.test", retainedIssuer,
+        accountsUrl: "https://app.takosumi.test",
+      });
+      expect(await materializer.materialize({ phase: "plan", ...input })).toEqual(prior);
+      expect(prior.variables.takosumi_accounts_url).toBe(retainedIssuer);
+    }
+  });
+
+  test("a self-hosted Takosumi keeps the issuer as its address and its Plan digests", async () => {
+    const issuer = "https://selfhost.example.test";
+    for (const env of [
+      { TAKOSUMI_ACCOUNTS_ISSUER: issuer },
+      {
+        TAKOSUMI_ACCOUNTS_ISSUER: issuer, TAKOSUMI_SHARED_AUTH_ISSUER: issuer,
+        TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+        TAKOSUMI_SHARED_AUTH_ORIGIN: "https://app.selfhost.example.test",
+      },
+    ]) for (const [config, input] of accountsUrlProfiles()) {
+      const common = { control: oidcControl(() => config), accounts: new InMemoryAccountsStore() };
+      const planned = await workerRepositoryOidcMaterializer({
+        ...env, TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET: PAIRWISE_SECRET,
+      }, common)!.materialize({ phase: "plan", ...input });
+      expect(planned).toEqual(await createTakosumiAccountsOidcModuleVariableMaterializer({
+        ...common, issuer, pairwiseSubjectSecret: PAIRWISE_SECRET,
+      }).materialize({ phase: "plan", ...input }));
+      expect(planned?.variables.takosumi_accounts_url).toBe(issuer);
+    }
   });
 
   test("shared staging preserves the exact registered app issuer and Plan inputs", async () => {

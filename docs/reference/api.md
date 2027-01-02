@@ -1900,6 +1900,8 @@ final Apply activation. A reviewed repository manifest may request the generic `
 capability only with exactly one paired `http.endpoint`. Read-only Plan requires
 the exact Plan-known canonical HTTPS endpoint and pins exactly four non-secret
 delivery values: `accountsUrl`, `issuerUrl`, `clientId`, and `redirectUri`.
+`accountsUrl` is the origin of the Takosumi API and can differ from the issuer;
+see [the manifest reference](repository-manifest.md).
 Takosumi may register the Capsule-bound client idempotently only during final
 Apply revalidation; no ProviderBinding, private descriptor, owner-subject
 variable, provider fallback, or client secret belongs to this lane.
