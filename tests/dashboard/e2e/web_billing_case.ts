@@ -1500,10 +1500,11 @@ export function registerWebBillingCase(mode: string): void {
       await discovery(page);
       const calls: Record<string, unknown>[] = [];
       let state = "failed";
+      let runtime = false;
       await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
         if (route.request().method() === "GET") return route.fulfill({ json: {
           kind: "state", plan: plan({ state, maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
-            active: { management: true, runtime: false }, available: [], canRegisterPayment: true }),
+            active: { management: true, runtime }, available: [], canRegisterPayment: true }),
         } });
         const command = route.request().postDataJSON();
         calls.push(command);
@@ -1516,6 +1517,14 @@ export function registerWebBillingCase(mode: string): void {
       await page.goto("/account/usage");
       const panel = page.getByTestId("web-billing");
       const show = panel.getByRole("button", { name: "未払いの金額を確認" });
+      const apps = panel.getByText("稼働中のアプリはまだ動きますが、未払いが増えると停止します。", { exact: false });
+      await expect(panel.getByText("支払いが済むまで、新しい実行はできません。", { exact: false })).toBeVisible();
+      await expect(apps).toHaveCount(0);
+      runtime = true;
+      await page.reload();
+      await expect(apps).toBeVisible();
+      runtime = false;
+      await page.reload();
       await show.click();
       await panel.getByRole("button", { name: "戻る" }).click();
       expect(calls).toEqual([{ kind: "payment-review", setupRequestId: null }]);
