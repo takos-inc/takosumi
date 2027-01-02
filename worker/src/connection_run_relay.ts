@@ -935,6 +935,8 @@ export const createOpenTofuRunnerRelayClass = (
       PORT: "8080",
       TAKOSUMI_OPENTOFU_RUNNER: "cloudflare-container",
       TAKOSUMI_RUNNER_START_SERVER: "1",
+      // A hosted Runner does not start without its file boundary.
+      TAKOSUMI_RUNNER_FILE_BOUNDARY: "required",
       ...optionalEnvVars({
         TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR: env.TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR,
         TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL:

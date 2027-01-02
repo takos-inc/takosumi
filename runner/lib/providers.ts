@@ -658,6 +658,7 @@ export async function prepareProviderInit(
         ...context.env,
         TF_CLI_CONFIG_FILE: cliConfigPath,
       },
+      moduleFilePaths: [workspace.sourceRoot, providerCache?.path ?? mirrorRoot],
     },
     ...(strict
       ? {

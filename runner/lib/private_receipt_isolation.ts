@@ -24,9 +24,11 @@ export function runnerPrivateReceiptIsolationReady(): boolean {
 }
 
 /**
- * Protect the Runner process environment from same-UID provider children.
- * Linux dumpability is inherited across fork/exec. Other OSS modes keep their
- * existing portability; the explicit private receipt mode fails closed.
+ * Protect the Runner process environment from same-UID provider children. This
+ * covers the Runner process only: Linux makes a process readable again at exec,
+ * so a command's own environment needs the file boundary (file_boundary.ts).
+ * Other OSS modes keep their existing portability; the explicit private receipt
+ * mode fails closed.
  */
 export async function initializeRunnerPrivateReceiptIsolation(): Promise<void> {
   const setting = Bun.env[PRIVATE_RECEIPT_MODE_ENV] ?? process.env[PRIVATE_RECEIPT_MODE_ENV];

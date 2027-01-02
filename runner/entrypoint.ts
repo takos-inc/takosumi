@@ -18,6 +18,7 @@ import {
   RUN_ROOT,
 } from "./lib/constants.ts";
 import { ensureCustodyDirectory } from "./lib/local_mutation_custody_files.ts";
+import { initializeRunnerFileBoundary } from "./lib/file_boundary.ts";
 import { initializeRunnerPrivateReceiptIsolation } from "./lib/private_receipt_isolation.ts";
 import {
   acquireRunRootOwnership,
@@ -132,6 +133,7 @@ if (import.meta.main && privateEntrypointMode === "--local-preparation-v2-child"
   process.exitCode = 1;
 } else if (import.meta.main) {
   try {
+    await initializeRunnerFileBoundary();
     const running = await startRunnerHttpServer();
     console.log("Takosumi OpenTofu runner listening", {
       hostname: "0.0.0.0",
@@ -183,6 +185,7 @@ async function runInheritedPreparationV2Child(): Promise<void> {
   try {
     if (runnerMutationCustodyMode() !== "local-http") throw new Error();
     owner = await adoptRunRootOwnershipFromStdin(RUN_ROOT);
+    await initializeRunnerFileBoundary();
     if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
       executeShutdown(requestedShutdownCode ?? 1);
       return;

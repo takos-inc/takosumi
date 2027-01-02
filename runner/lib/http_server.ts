@@ -49,6 +49,7 @@ import {
   runnerPrivateReceiptIsolationReady,
   runnerPrivateReceiptModeRequired,
 } from "./private_receipt_isolation.ts";
+import { RUNNER_FILE_BOUNDARY_CAPABILITY, runnerFileBoundaryActive } from "./file_boundary.ts";
 import type { RuntimeSecretFileSystem } from "./runtime_secrets.ts";
 import {
   assertRunRootOwnershipFor,
@@ -208,6 +209,7 @@ async function handleRunnerRequestBody(
           APP_SOURCE_ARCHIVE_ROOTS_CAPABILITY,
           ...(runnerPrivateReceiptModeRequired() && runnerPrivateReceiptIsolationReady()
             ? [RUNNER_PRIVATE_RECEIPT_ISOLATION_CAPABILITY] : []),
+          ...(runnerFileBoundaryActive() ? [RUNNER_FILE_BOUNDARY_CAPABILITY] : []),
           ...(custodyMode === "local-http" && dependencies.localPreparationV2 === true
             ? ["takosumi.local-mutation-preparation@v2"] : []),
         ],

@@ -1414,7 +1414,12 @@ export async function prepareProviderCredentialFiles(
       throw new Error("run credential parent directory is unsafe");
     }
     try {
-      credentialDir = await mkdtemp(`/tmp/${await credentialDirPrefixForWorkspace(workspace)}`);
+      // OpenTofu and its providers can read these files if they know the path.
+      // Providers get it from their environment. The configuration must not be
+      // able to guess it, so the name is random beyond mkdtemp's suffix.
+      credentialDir = await mkdtemp(
+        `/tmp/${await credentialDirPrefixForWorkspace(workspace)}${randomUUID()}-`,
+      );
     } catch {
       if (privateRunFiles.length > 0) throw new Error("private Run file preparation failed");
       throw new Error("run credential directory creation failed");
@@ -1514,6 +1519,7 @@ export async function prepareProviderCredentialFiles(
       context: {
         ...phaseContext,
         env,
+        credentialDirectory: ownedCredentialDir,
         ...(privateRunFilesFile ? { privateRunFilesFile } : {}),
         ...(session ? { redactionValues: session.redactionValues } : {}),
         ...(privateRunFileSession

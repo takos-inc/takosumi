@@ -38,6 +38,64 @@ their finished workspaces under one UID, where a later build can read them. Use
 one container or microVM per Run, as the Cloudflare and Docker executors do,
 unless every app on that Runner belongs to the same trust boundary.
 
+## File boundary
+
+OpenTofu evaluates an app's configuration and starts its providers under the
+Runner's UID. File functions, templates and providers all read by path. The
+review of the source text cannot decide every path, so the Runner decides which
+files exist for a command.
+
+Each `tofu` command (`init`, `plan`, `show`, `apply`, `output`) gets its own
+mount tree in a user namespace, and loses every capability before it starts.
+The tree holds:
+
+- system programs and libraries, DNS settings and TLS trust;
+- the app's source, the module directory with this Run's own State, the
+  provider packages, and the files that the command line names;
+- a private HOME and temporary directory;
+- for commands that receive credentials, this phase's credential directory. Its
+  name is random and no directory above it can be listed. A provider learns the
+  path from its environment.
+
+It holds no `/proc`, no other Run, no Runner file, and no account list. The
+provider still receives its credentials in its environment.
+
+The boundary does not cover source builds, release commands or backup commands.
+It does not stop a provider from sending data to an address that the app
+configures.
+
+`/healthz` lists `takosumi.runner.file-boundary@v1` while the boundary is
+active. `TAKOSUMI_RUNNER_FILE_BOUNDARY` decides what happens without it:
+
+| Value | Behavior without support |
+| --- | --- |
+| `required` | The Runner does not start. The Cloudflare and Takoserver Runner settings in this repository use this value. |
+| unset | The Runner starts and logs a warning with the reason. Apps can then read the Runner's files, environment and credentials. |
+
+A provider may need a file of the host, such as a mounted kubeconfig. Add its
+absolute path to `TAKOSUMI_RUNNER_FILE_BOUNDARY_PATHS`, separated with `:`.
+Every app on that Runner can read those files.
+
+Docker's default seccomp and AppArmor profiles do not allow the mount tree. For
+a self-hosted Runner container, either allow user namespaces and mounts in both
+profiles or run the Runner in its own virtual machine. For a container that
+holds nothing except the Runner:
+
+```bash
+docker run --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --env TAKOSUMI_RUNNER_FILE_BOUNDARY=required <runner image>
+```
+
+This report shows what a host allows. It starts no Runner, changes nothing and
+prints no environment value. Run it as the image's user:
+
+```bash
+setpriv --reuid bun --regid bun --init-groups bun /app/runner/lib/file_boundary.ts
+```
+
+`tests/proofs/runner-file-boundary-proof.ts` proves the boundary with real
+OpenTofu and real providers in a built image. Its header has the command.
+
 ## Provider acquisition
 
 The standard and metered images contain no provider packages. The Runner

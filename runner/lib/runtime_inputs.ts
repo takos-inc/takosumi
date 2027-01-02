@@ -28,6 +28,7 @@
 // OpenTofu reads a `-var-file` exactly once per command and requires an
 // ephemeral variable set at plan to be set again at apply, so plan and apply
 // both supply the same variable — empty at plan/destroy, exact at apply.
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -269,7 +270,8 @@ export async function prepareRuntimeInputVariableFile(
   // `mkdtemp` creates the directory 0700, and only this process ever names the
   // pipe inside it. A sibling of the run workspace keeps it on the same
   // run-scoped volume the container already owns.
-  const directory = await mkdtemp(`${workspaceRoot}-runtime-inputs-`);
+  // The random name keeps the pipe out of reach of the app's own file functions.
+  const directory = await mkdtemp(`${workspaceRoot}-runtime-inputs-${randomUUID()}-`);
   // Not a `.json` name: OpenTofu parses this body as HCL tfvars.
   const path = join(directory, "runtime-inputs.tfvars");
   const made = Bun.spawnSync(["mkfifo", "-m", "600", path]);

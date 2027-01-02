@@ -557,6 +557,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     expect(spec.image).toBe(PINNED_IMAGE);
     expect(spec.exposure).toBe("public");
     expect(spec.requiredSecrets).toEqual(["TAKOSUMI_RUNNER_AUTH_TOKEN"]);
+    expect(spec.env).toMatchObject({ TAKOSUMI_RUNNER_FILE_BOUNDARY: "required" });
     expect((postedBody?.privateInputs as Record<string, string>).TAKOSUMI_RUNNER_AUTH_TOKEN).toBe(
       lease.runnerAuthToken,
     );
