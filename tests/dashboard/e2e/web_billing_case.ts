@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-import { portableBillingPlan as plan } from "./fixture-data.ts";
+import { expect, test, type Page, type Route } from "@playwright/test";
+import { portableBillingPlan as plan, portableUsageResponse } from "./fixture-data.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
@@ -32,6 +32,69 @@ async function discovery(page: Page) {
       endpoints: { "takosumi.standalone-account.v1": ACCOUNT },
     }, true),
   }));
+}
+
+const TAKOS = "w-00000000000000a1.apps.example.test";
+const CHAT = "w-00000000000000b2.apps.example.test";
+const FILES = "w-00000000000000c3.apps.example.test";
+const UNKNOWN = "w-00000000000000d4.apps.example.test";
+const appRow = (id: string, name: { ja: string; en: string }, hostname: string) => ({
+  capsuleId: `cap_${id}`, name: id, displayName: name, role: "owner", ownerDisplayName: "Owner",
+  state: "installed", primaryAction: "open",
+  screens: [{ interfaceId: `if_${id}`, name: id, url: `https://${hostname}/start` }],
+});
+const KNOWN_APPS = { json: { apps: [
+  appRow("takos", { ja: "Takos", en: "Takos" }, TAKOS),
+  appRow("chat", { ja: "ゆるこみゅ", en: "Yurucommu" }, CHAT),
+  appRow("files", { ja: "ファイル", en: "Files" }, FILES),
+] } };
+
+/** An agreement that is paid again, and the apps that still wait for a resume. */
+async function stoppedApps(page: Page, hostnames: string[], names: Parameters<Route["fulfill"]>[0] | Promise<Parameters<Route["fulfill"]>[0]> = KNOWN_APPS, facts: { dataKeptDays?: number } = {}) {
+  await discovery(page);
+  const host = {
+    listed: hostnames, reads: 0, nameReads: 0, resumes: [] as { review: string; handoff: string }[], open: 0, most: 0,
+    /** Accept, unless a case answers in another way. */
+    answer: async (_hostname: string): Promise<Parameters<Route["fulfill"]>[0] | void> => {},
+  };
+  await page.route(url => url.pathname === "/api/v1/apps" && !url.searchParams.has("projection"), async route => {
+    host.nameReads++;
+    await route.fulfill(await names);
+  });
+  // An empty history reads no names, so every name read is for the resume list.
+  await page.route(url => url.pathname === "/api/v1/usage", route =>
+    route.fulfill({ json: { ...portableUsageResponse(), usageEvents: [] } }));
+  await page.route(url => url.pathname === "/__takosumi/platform/web-billing", async route => {
+    if (route.request().method() === "GET") {
+      host.reads++;
+      return route.fulfill({ json: { kind: "state", plan: plan({
+        state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+        active: { management: true, runtime: true }, available: [],
+        usage: "0.1", reserved: "0", projected: "2.1",
+        cancelReviews: { runtime: "opaque_end" }, ...facts,
+      }) } });
+    }
+    const { kind, ...command } = route.request().postDataJSON();
+    if (kind === "resume-options") return route.fulfill({ json: {
+      kind, handoff: host.listed.length ? "handoff_once" : null,
+      items: host.listed.map(hostname => ({
+        name: hostname.replaceAll(/w-(\w+)\.apps\.example\.test/gu, "app-$1"), hostname, resources: 4,
+        review: `review_${hostname.slice(2, 18)}`,
+      })),
+    } });
+    if (kind !== "resume") return route.fulfill({ status: 400, json: { code: "invalid_command" } });
+    host.resumes.push(command);
+    host.most = Math.max(host.most, ++host.open);
+    const hostname = host.listed.find(item => command.review === `review_${item.slice(2, 18)}`)!;
+    const answer = await host.answer(hostname);
+    if (!answer) host.listed = host.listed.filter(item => item !== hostname);
+    host.open--;
+    await route.fulfill(answer ?? { json: { kind: "accepted", action: "resume" } });
+  });
+  await page.goto("/account/usage");
+  const panel = page.getByTestId("web-billing");
+  const group = (name = "再開できるアプリ") => panel.getByRole("group", { name });
+  return { host, panel, group };
 }
 
 export function registerWebBillingCase(mode: string): void {
@@ -786,39 +849,15 @@ export function registerWebBillingCase(mode: string): void {
 
     test("resuming an app says that it started, and says so when it failed", async ({ page }) => {
       await page.clock.install();
-      await discovery(page);
-      const hostname = "w-0123456789abcdef.apps.example.test";
-      const item = { name: "Example notes", hostname, resources: 4, review: "resume_once" };
-      let listed = true;
-      let resumes = 0;
-      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
-        if (route.request().method() === "GET") return route.fulfill({ json: { kind: "state", plan: plan({
-          state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
-          active: { management: true, runtime: true }, available: [],
-          usage: "0.1", reserved: "0", projected: "2.1",
-        }) } });
-        const command = route.request().postDataJSON();
-        if (command.kind === "resume") {
-          resumes++;
-          listed = false;
-          return route.fulfill({ json: { kind: "accepted", action: "resume" } });
-        }
-        return route.fulfill({ json: listed
-          ? { kind: "resume-options", handoff: "handoff_once", items: [item] }
-          : { kind: "resume-options", handoff: null, items: [] } });
-      });
-      await page.goto("/account/usage");
-      const panel = page.getByTestId("web-billing");
-      const start = async () => {
-        await panel.getByRole("radio", { name: "Example notes" }).check();
-        await panel.getByRole("button", { name: "選んだ対象を再開" }).click();
-      };
-      const started = panel.getByRole("status").filter({ hasText: `${hostname} を再開しています。` });
-      const failed = panel.getByRole("alert").filter({ hasText: `${hostname} を再開できませんでした。` });
+      const { host, panel, group } = await stoppedApps(page, [UNKNOWN]);
+      const started = panel.getByRole("status").filter({ hasText: `${UNKNOWN} を再開しています。` });
+      const failed = panel.getByRole("alert").filter({ hasText: `${UNKNOWN} を再開できませんでした。` });
+      const start = () => group().getByRole("button", { name: "再開", exact: true }).click();
       await start();
       await expect(started).toBeVisible();
+      await expect(group()).toHaveCount(0);
       // The Host puts an app back in the list only after its start failed.
-      listed = true;
+      host.listed = [UNKNOWN];
       await page.clock.runFor(8_500);
       await expect(failed).toBeVisible();
       await expect(started).toHaveCount(0);
@@ -828,7 +867,161 @@ export function registerWebBillingCase(mode: string): void {
       await page.clock.runFor(60_000);
       await expect(started).toBeVisible();
       await expect(failed).toHaveCount(0);
-      expect(resumes).toBe(2);
+      expect(host.resumes).toHaveLength(2);
+    });
+
+    test("stopped apps have their names, and the chosen ones resume one after the other", async ({ page }) => {
+      await page.clock.install();
+      const { host, panel, group } = await stoppedApps(page, [`${TAKOS}, ${CHAT}`, FILES, UNKNOWN]);
+      const rows = group().locator("label");
+      await expect(rows.nth(0).locator("strong")).toHaveText("Takos、ゆるこみゅ");
+      await expect(rows.nth(0).locator("small")).toHaveText(`${TAKOS}, ${CHAT}`);
+      await expect(rows.nth(1).locator("strong")).toHaveText("ファイル");
+      await expect(rows.nth(1).locator("small")).toHaveText(FILES);
+      // Takosumi does not know this one. Its address stands alone, once.
+      expect(await rows.nth(2).innerText()).toBe(UNKNOWN);
+      await expect(group()).not.toContainText("資源");
+      const boxes = group().getByRole("checkbox");
+      await expect(boxes).toHaveCount(3);
+      for (const box of await boxes.all()) await expect(box).toBeChecked();
+      const all = group().getByRole("button", { name: "4個のアプリを再開", exact: true });
+      await expect(all).toBeEnabled();
+      const shots = process.env.TAKOSUMI_WEB_BILLING_SHOTS_DIR;
+      const shoot = async (name: string) => {
+        if (!shots) return;
+        mkdirSync(shots, { recursive: true });
+        for (const width of [1280, 360]) for (const theme of ["light", "dark"]) {
+          await page.setViewportSize({ width, height: 1300 });
+          await page.evaluate(value => {
+            document.documentElement.dataset.theme = value;
+            document.documentElement.style.colorScheme = value;
+          }, theme);
+          await panel.screenshot({ path: join(shots, `resume-${name}-${width}-${theme}.png`) });
+        }
+        await page.setViewportSize({ width: 1280, height: 900 });
+      };
+      await shoot("all");
+      await boxes.nth(0).uncheck();
+      await expect(group().getByRole("button", { name: "2個のアプリを再開", exact: true })).toBeEnabled();
+      await boxes.nth(1).uncheck();
+      await expect(group().getByRole("button", { name: "再開", exact: true })).toBeEnabled();
+      await boxes.nth(2).uncheck();
+      await expect(group().getByRole("button", { name: "再開", exact: true })).toBeDisabled();
+      await boxes.nth(0).check();
+      await expect(group().getByRole("button", { name: "2個のアプリを再開", exact: true })).toBeEnabled();
+      await boxes.nth(2).check();
+
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      host.answer = () => held;
+      await group().getByRole("button", { name: "3個のアプリを再開", exact: true }).click();
+      await expect(group().getByRole("button", { name: "手続き中…", exact: true })).toBeDisabled();
+      await expect(boxes.nth(1)).toBeDisabled();
+      await expect.poll(() => host.resumes.length).toBe(1);
+      expect(host.reads).toBe(1);
+      release();
+      const started = panel.getByRole("status").filter({ hasText: "再開しています" });
+      await expect(started).toHaveText(`Takos、ゆるこみゅ、${UNKNOWN} を再開しています。1分ほどで開けるようになります。`);
+      await expect(started.locator("..")).toBeFocused();
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      expect(host.resumes).toEqual([TAKOS, UNKNOWN].map(item => ({ review: `review_${item.slice(2, 18)}`, handoff: "handoff_once" })));
+      expect(host.most).toBe(1);
+      expect(host.reads).toBe(2);
+      // The app that was left out stays left out.
+      await expect(boxes).toHaveCount(1);
+      await expect(boxes).not.toBeChecked();
+      await boxes.focus();
+      host.listed = [UNKNOWN, FILES];
+      await page.clock.runFor(8_500);
+      await expect(panel.getByRole("alert")).toHaveText(`${UNKNOWN} を再開できませんでした。もう一度お試しください。`);
+      await expect(started).toHaveText("Takos、ゆるこみゅ を再開しています。1分ほどで開けるようになります。");
+      await shoot("result");
+      // A new list neither drops the choice nor the focus of its row.
+      await expect(rows.filter({ hasText: "ファイル" }).getByRole("checkbox")).toBeFocused();
+      await expect(rows.filter({ hasText: "ファイル" }).getByRole("checkbox")).not.toBeChecked();
+      await expect(rows.filter({ hasText: UNKNOWN }).getByRole("checkbox")).toBeChecked();
+      expect(host.nameReads).toBe(1);
+    });
+
+    test("one refused app does not stop the others, and a lost answer is no refusal (en)", async ({ page }) => {
+      const { host, panel, group } = await stoppedApps(page, [TAKOS, CHAT, FILES]);
+      await page.evaluate(() => localStorage.setItem("tg_lang", "en"));
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.reload();
+      const list = group("Apps available to resume");
+      host.answer = async hostname => {
+        if (hostname === CHAT) return { status: 409, json: { code: "changed" } };
+        if (hostname !== FILES) return;
+        // The Host moved this app, and its answer did not arrive.
+        host.listed = host.listed.filter(item => item !== FILES);
+        return { status: 503, json: { code: "unavailable" } };
+      };
+      await page.setViewportSize({ width: 320, height: 680 });
+      await expect(list.locator("strong")).toHaveText(["Takos", "Yurucommu", "Files"]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      const reads = host.reads;
+      await list.getByRole("button", { name: "Resume 3 apps", exact: true }).click();
+      await expect(panel.getByRole("status").filter({ hasText: "Resuming" })).toHaveText("Resuming Takos and Files. This takes about a minute.");
+      await expect(panel.getByRole("alert")).toHaveText("Yurucommu could not be resumed. Please try again.");
+      expect(host.resumes).toHaveLength(3);
+      expect(host.reads).toBe(reads + 1);
+      await expect(list.getByRole("checkbox")).toBeChecked();
+      await expect(list.getByRole("button", { name: "Resume", exact: true })).toBeEnabled();
+    });
+
+    test("the resume list does not wait for the names and works without them", async ({ page }) => {
+      let answer!: (value: { status: number; json: unknown }) => void;
+      const { host, panel, group } = await stoppedApps(page, [`${TAKOS}, ${CHAT} +3`, FILES],
+        new Promise(resolve => { answer = resolve; }));
+      await expect.poll(() => host.nameReads).toBe(1);
+      const check = async () => {
+        expect(await group().locator("label").allInnerTexts()).toEqual([`${TAKOS}、${CHAT} +3`, FILES]);
+        await expect(group().getByRole("button", { name: "6個のアプリを再開", exact: true })).toBeEnabled();
+      };
+      await check();
+      const failed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/apps");
+      answer({ status: 503, json: { error: { code: "unavailable" } } });
+      await (await failed).finished();
+      await check();
+      await group().getByRole("checkbox").first().uncheck();
+      await group().getByRole("button", { name: "再開", exact: true }).click();
+      await expect(panel.getByRole("status").filter({ hasText: `${FILES} を再開しています。` })).toBeVisible();
+      expect(host.resumes).toHaveLength(1);
+    });
+
+    for (const dataKeptDays of [45, undefined]) {
+      test(`before the end of hosting the customer reads what happens to the data (${dataKeptDays ?? "no end"})`, async ({ page }) => {
+        const { panel } = await stoppedApps(page, [], KNOWN_APPS, { dataKeptDays });
+        await panel.getByText("支払い方法・契約・解約").click();
+        await panel.getByRole("button", { name: "アプリの稼働を解約" }).click();
+        await expect(panel.getByText("再開するには、契約し直してアプリを選んでください。", { exact: false })).toBeVisible();
+        await expect(panel.getByText("日間残ります", { exact: false })).toHaveText(
+          dataKeptDays ? ["保存したデータは、少なくとも45日間残ります。その後は削除され、元に戻せません。"] : []);
+      });
+    }
+
+    test("no app is resumed after the customer signs out", async ({ page }) => {
+      const { host, group } = await stoppedApps(page, [TAKOS, CHAT, FILES]);
+      let signedOut = false;
+      await page.route(url => url.pathname === "/api/v1/account/session/me", route => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        signedOut = true;
+        return route.fulfill({ status: 204 });
+      });
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      host.answer = () => held;
+      await group().getByRole("button", { name: "3個のアプリを再開", exact: true }).click();
+      await expect.poll(() => host.resumes.length).toBe(1);
+      const answered = page.waitForResponse(response => response.request().postData()?.includes('"resume"') === true);
+      await page.getByRole("button", { name: "ユーザーメニュー" }).click();
+      await page.getByRole("button", { name: "サインアウト", exact: true }).click();
+      await expect(page).toHaveURL(url => url.pathname === "/sign-in");
+      expect(signedOut).toBe(true);
+      release();
+      await answered;
+      await page.waitForTimeout(500);
+      expect(host.resumes).toHaveLength(1);
     });
 
     test("iPhone Safari shows the quoted renewal, all rates and the shared base fee before accepting", async ({ page }) => {

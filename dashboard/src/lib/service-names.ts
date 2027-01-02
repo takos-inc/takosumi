@@ -1,5 +1,5 @@
 import { batch, createMemo, createSignal } from "solid-js";
-import { listAccessibleAppsPage } from "./control-api.ts";
+import { listAccessibleAppsPage, type AccessibleApp } from "./control-api.ts";
 import { listCapsulesCached } from "./capsule-list.ts";
 import { readableAppTitle } from "./workspace-labels.ts";
 
@@ -37,6 +37,19 @@ export function localizedServiceNames(services: readonly NamedService[], lang: "
     });
   }
   return names;
+}
+
+/** The name of each app under the address of its screens. */
+export function appNamesByHostname(apps: readonly AccessibleApp[], lang: "ja" | "en"): ReadonlyMap<string, string> {
+  const names = localizedServiceNames(apps.map(({ capsuleId: id, name, displayName }) => ({ id, name, displayName })), lang);
+  const byHostname = new Map<string, string>();
+  for (const { capsuleId, screens } of apps) {
+    const name = names.get(capsuleId);
+    for (const { url } of screens ?? []) {
+      if (name && URL.canParse(url)) byHostname.set(new URL(url).hostname, name);
+    }
+  }
+  return byHostname;
 }
 
 // Match the bounded account page traversal used by listAccessibleApps.

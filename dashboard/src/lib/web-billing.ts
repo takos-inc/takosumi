@@ -9,6 +9,8 @@ export type WebBillingPlan = {
   runtimeCap?: { minimumMicros: number; maximumMicros: number };
   /** Offered explicitly by the Account for an amendable agreement. */
   capChange?: { minimumMicros: number; maximumMicros: number | null };
+  /** Days that the Host keeps the data of stopped apps, while apps run. */
+  dataKeptDays?: number;
   previewRates?: WebBillingRate[];
   checkoutOrigin?: string;
   sandbox: boolean; state: WebBillingStatus; baseMicros: number; thresholdMicros: number;
@@ -161,6 +163,7 @@ function validPlan(value: unknown): value is WebBillingPlan {
     !micros(value.baseMicros) || !micros(range.minimumMicros) || !micros(range.maximumMicros) ||
     range.minimumMicros <= value.baseMicros || range.maximumMicros < range.minimumMicros ||
     range.minimumMicros % 10_000 !== 0 || range.maximumMicros % 10_000 !== 0)) return false;
+  if (value.dataKeptDays !== undefined && (!micros(value.dataKeptDays) || value.dataKeptDays === 0)) return false;
   const breakdown = value.breakdown;
   const validBreakdown = breakdown === undefined || (object(breakdown) &&
     decimal(breakdown.management) && decimal(breakdown.runtime) &&

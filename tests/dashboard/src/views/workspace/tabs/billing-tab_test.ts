@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { billingContributionHref, isHostedBillingLink } from "../../../../../../dashboard/src/lib/hosted-billing-link.ts";
-import { localizedServiceNames } from "../../../../../../dashboard/src/lib/service-names.ts";
+import { appNamesByHostname, localizedServiceNames } from "../../../../../../dashboard/src/lib/service-names.ts";
 import {
   ControlApiError,
   ControlReadTransportError,
@@ -272,6 +272,22 @@ test("two installations with the same title stay recognizable without exposing g
   ], "ja");
   expect(fallback.get(first.id)).toBe("personal");
   expect(fallback.get(second.id)).toBe("team");
+});
+
+test("an app name is found by the address of each screen", () => {
+  const app = (capsuleId: string, name: string, ...urls: string[]) => ({
+    capsuleId, name, displayName: { ja: "ノート", en: "Notes" }, role: "owner", ownerDisplayName: "", state: "installed",
+    primaryAction: "open", screens: urls.map((url, index) => ({ interfaceId: `if_${index}`, name, url })),
+  } as const);
+  const apps = [
+    app("cap_one", "personal", "https://one.example/start", "https://admin.one.example/", "not a url"),
+    app("cap_two", "team", "https://two.example/"),
+    { ...app("cap_bare", "cap_bare", "https://bare.example/"), displayName: undefined },
+    { ...app("cap_old", "old"), screens: undefined },
+  ];
+  expect([...appNamesByHostname(apps, "ja")]).toEqual([
+    ["one.example", "ノート · personal"], ["admin.one.example", "ノート · personal"], ["two.example", "ノート · team"],
+  ]);
 });
 
 test("BillingTab preserves loaded usage pages on transient 503 preflight failures during load-more", () => {
