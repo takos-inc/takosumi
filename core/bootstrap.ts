@@ -1931,6 +1931,10 @@ export async function createTakosumiService(
       store: sharedOpenTofuStore,
       activity: activityService,
       observability: context.adapters.observability,
+      drainIntent: (intentId) =>
+        interfaceMaterializationIntentDrainer.drainIntent(intentId, {
+          timeBudgetMs: 10_000,
+        }),
     });
   const legacyOutputInterfaceMigrationService =
     new LegacyOutputInterfaceMigrationService({

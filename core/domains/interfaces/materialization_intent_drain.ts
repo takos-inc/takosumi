@@ -98,7 +98,10 @@ export class InterfaceServiceCapsuleMaterializationTarget
       );
       const candidate = materialized[0];
       if (!candidate) return deadLetter("interface_materialization_missing");
+      // A failed Apply left the Interface Unknown. This one was committed after
+      // it, and the lifecycle guard still reads the run ledger.
       const iface = await this.interfaces.reconcile(candidate.metadata.id, {
+        allowSafetyRecovery: true,
         authorityFence: input.authorityFence,
       });
       if (
