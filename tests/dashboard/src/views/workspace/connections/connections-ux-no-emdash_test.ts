@@ -107,7 +107,7 @@ describe("Em-dash removal across titles and visible dashboard UI", () => {
       resolve(dashboardSrcDir, "views/account/components/auth/Page.tsx"),
       "utf8",
     );
-    expect(authPage).toContain("${props.title} | ${dashboardProductName()}");
+    expect(authPage).toContain("${title()} | ${dashboardProductName()}");
     expect(stripComments(authPage)).not.toContain("\u2014");
 
     expect(formatDateTime(undefined)).toBe("-");
