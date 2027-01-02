@@ -9224,6 +9224,8 @@ function registerPhoneOpenCases() {
             return route.fulfill({ json: { run: planRun(stage === "plan_ready" ? "waiting_approval" : "succeeded") } });
           }
           if (pathname === `/api/v1/runs/${applyId}`) {
+            // The page has nothing of this Run to show until it answers.
+            await new Promise((resolve) => setTimeout(resolve, 400));
             stage = "done";
             return route.fulfill({ json: { run: applyRun("succeeded") } });
           }
@@ -9254,11 +9256,21 @@ function registerPhoneOpenCases() {
         expect(mutations).toEqual([]);
         expect(quotes).toHaveLength(paid ? 1 : 0);
         if (paid) await expect(dialog).toContainText("Removal runs on Takoserver.");
+        await page.evaluate(() => {
+          const steps: string[] = [];
+          (window as unknown as { removalSteps: string[] }).removalSteps = steps;
+          new MutationObserver(() => {
+            const step = document.querySelector("[data-uninstall-step]")?.getAttribute("data-uninstall-step");
+            if (step && steps.at(-1) !== step) steps.push(step);
+          }).observe(document.body, { subtree: true, childList: true, attributes: true });
+        });
         await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
 
         // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.
         await expect(page).toHaveURL(/\/$/u);
         await expect(page.getByTestId("home-uninstall-toast")).toContainText(`Uninstalled “${PORTABLE_EXPECTATIONS.appName}”`);
+        // The progress never goes back a step while the next Run loads.
+        expect(await page.evaluate(() => (window as unknown as { removalSteps: string[] }).removalSteps)).toEqual(["1", "2"]);
         expect(mutations).toEqual([
           `DELETE ${base}?immediate=true`,
           `POST /api/v1/runs/${planId}/approve`,
