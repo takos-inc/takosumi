@@ -175,20 +175,23 @@ const fixtureAccess = {
   TAKOSUMI_AUTH_STAGING_ACCESS_CLIENT_SECRET: "fixture-issuer-access-secret",
 };
 
+/** What a healthy issuer answers on its public paths. */
+const issuerReplies = () => new Map<string, unknown>([
+  ["/healthz", { ok: true }],
+  ["/readyz", { ok: true, accountsSchemaHead: 5 }],
+  ["/.well-known/openid-configuration", {
+    issuer: AUTH_STAGING_ISSUER,
+    authorization_endpoint: `${AUTH_STAGING_ISSUER}/oauth/authorize`,
+    token_endpoint: `${AUTH_STAGING_ISSUER}/oauth/token`,
+    jwks_uri: `${AUTH_STAGING_ISSUER}/oauth/jwks`,
+  }],
+  ["/oauth/jwks", { keys: [publicJwk] }],
+]);
+
 test("issuer Access credentials accompany only its four release readbacks", async () => {
   const target = fixtureTarget();
   const plan = createAuthStagingPlan(target, config, bytes);
-  const replies = new Map<string, unknown>([
-    ["/healthz", { ok: true }],
-    ["/readyz", { ok: true, accountsSchemaHead: 5 }],
-    ["/.well-known/openid-configuration", {
-      issuer: AUTH_STAGING_ISSUER,
-      authorization_endpoint: `${AUTH_STAGING_ISSUER}/oauth/authorize`,
-      token_endpoint: `${AUTH_STAGING_ISSUER}/oauth/token`,
-      jwks_uri: `${AUTH_STAGING_ISSUER}/oauth/jwks`,
-    }],
-    ["/oauth/jwks", { keys: [publicJwk] }],
-  ]);
+  const replies = issuerReplies();
   for (const { variables, accessCookie } of [
     { variables: {}, accessCookie: false },
     { variables: fixtureAccess, accessCookie: false },
@@ -247,9 +250,27 @@ test("issuer readback rejects redirects, other versions and cookies outside its 
     const readback = createAuthStagingPublicReadback(target.jwksSha256, async (url, init) => {
       expect(url).toBe(`${AUTH_STAGING_ISSUER}/healthz`);
       expect(init.redirect).toBe("error");
-      return response;
-    }, variables);
+      return response.clone();
+    }, variables, async () => {});
     await expect(readback(uploadedVersion, plan)).rejects.toThrow("auth_staging_public_readback_failed");
+  }
+});
+
+test("the public check waits for a new Version to reach every edge, and no longer", async () => {
+  const target = fixtureTarget();
+  const plan = createAuthStagingPlan(target, config, bytes);
+  const replies = issuerReplies();
+  for (const { behind, ready } of [{ behind: 3, ready: true }, { behind: Infinity, ready: false }]) {
+    let old = behind;
+    const waits: number[] = [];
+    const readback = createAuthStagingPublicReadback(target.jwksSha256, async (url) => {
+      const { pathname } = new URL(url);
+      const version = pathname === "/healthz" && old-- > 0 ? previousVersion : uploadedVersion;
+      return Response.json(replies.get(pathname), { headers: { "x-takosumi-worker-version": version } });
+    }, {}, async (ms) => { waits.push(ms); });
+    const result = await readback(uploadedVersion, plan).then(() => true, () => false);
+    expect(result).toBe(ready);
+    expect(waits).toEqual(Array(ready ? 3 : 11).fill(5_000));
   }
 });
 
