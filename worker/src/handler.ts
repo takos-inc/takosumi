@@ -1,5 +1,6 @@
 import { INTERNAL_V1_PREFIX } from "takosumi-contract/api-surface";
 import type { ExecutionContext } from "hono";
+import { keepRequestWork } from "../../core/shared/request_work.ts";
 import { PRIVATE_RUN_FILE_HTTP_PATH } from "../../core/api/private_run_file_routes.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import {
@@ -101,7 +102,8 @@ export function createCloudflareWorker(
                 ? { privateRunFiles: options.privateRunFiles }
                 : {},
             );
-        const created = await serviceApp;
+        // Other requests wait for the same start. It goes on if this client leaves.
+        const created = await keepRequestWork(context, serviceApp);
         return created.app.fetch(
           createServiceWorkerRequest(request),
           undefined,

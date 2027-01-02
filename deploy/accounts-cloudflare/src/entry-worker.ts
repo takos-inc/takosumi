@@ -1,3 +1,4 @@
+import { keepRequestWork } from "../../../core/shared/request_work.ts";
 import { createAuthWorker, type AuthWorker } from "./auth-worker.ts";
 import { createAccountsFinancialProofEntrypoint } from "./accounts-financial-proof-entrypoint.ts";
 export { AccountsOwnerAdmission } from "./accounts-owner-admission-entrypoint.ts";
@@ -10,7 +11,8 @@ const authWorker = createAuthWorker();
 // HTTP and cron handlers; the in-process financial source resolver stays on
 // authWorker and is reached solely through AccountsFinancialProof.
 export default Object.freeze({
-  fetch: (...args: Parameters<AuthWorker["fetch"]>) => authWorker.fetch(...args),
+  fetch: (...[request, env, context]: Parameters<AuthWorker["fetch"]>) =>
+    keepRequestWork(context, authWorker.fetch(request, env, context)),
   scheduled: (...args: Parameters<AuthWorker["scheduled"]>) => authWorker.scheduled(...args),
 });
 export const AccountsFinancialProof = createAccountsFinancialProofEntrypoint(authWorker);

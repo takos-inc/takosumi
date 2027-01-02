@@ -26,6 +26,11 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   with a refresh token keep their five minutes.
 - **The sign-in Worker recovers after a slow database check:** one check that
   did not finish made that instance answer 503 until it was replaced.
+- **A client that leaves no longer breaks the requests of others:** requests
+  share start-up work, such as the service composition and schema checks. The
+  Workers runtime drops the work of a client that disconnects, and the requests
+  that waited for it failed until that instance was replaced. A request now goes
+  on until it has its answer.
 - **Platform extensions are decided by account and app (TASK-0118 P9.1-e):**
   an extension route may declare `appContext` and receive the caller's live
   app role (`x-takosumi-platform-app-role`), and sessions and unrestricted

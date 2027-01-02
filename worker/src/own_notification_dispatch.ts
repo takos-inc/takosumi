@@ -56,6 +56,18 @@ export function useInvocationWaitUntil(waitUntil: InvocationWaitUntil): void {
 }
 
 /**
+ * Keeps work that other invocations share alive when the running one ends.
+ * Without the runtime's `waitUntil` the work runs as before.
+ */
+export function keepSharedWork(work: Promise<unknown>): void {
+  try {
+    invocationWaitUntil?.(work.then(() => {}, () => {}));
+  } catch {
+    // Outside an invocation nothing can drop the work.
+  }
+}
+
+/**
  * The same hookup for an entry that Bun tests also import and that therefore
  * cannot import `cloudflare:workers` statically (`deploy/platform/worker.ts`,
  * run by local-substrate and operator deployments). `load` is
