@@ -1017,7 +1017,8 @@ export default function WebBillingPanel(props: {
             <Show when={current().state === "failed" && !paymentReview() && !changingCard()}>
               <div class="web-billing-payment">
                 <strong>{t("billing.web.paymentAttention")}</strong>
-                <p>{t("billing.web.paymentAttentionNote")}</p>
+                <p>{t("billing.web.paymentAttentionNote")}<Show when={current().active.runtime}>
+                  {" "}{t("billing.web.paymentAttentionApps")}</Show></p>
                 <div class="web-billing-actions">
                   <Show when={current().hasPaymentMethod}>
                     <button type="button" class="tg-btn tg-btn-primary" disabled={busy()}
