@@ -130,7 +130,7 @@ export async function handleInstallConfigs(
   segments: readonly string[],
   method: string,
 ): Promise<Response | undefined> {
-  const { request, url, operations, store } = ctx;
+  const { url, operations, store } = ctx;
   // /api/v1/capsule-configs, normalized to the historical handler key.
   if (segments.length === 1 && segments[0] === "capsule-configs") {
     if (method !== "GET") return methodNotAllowed("GET");
@@ -139,37 +139,42 @@ export async function handleInstallConfigs(
   if (segments.length === 2 && segments[0] === "capsule-configs") {
     const installConfigId = decodeURIComponent(segments[1] ?? "");
     const config = await operations.capsules.getInstallConfig(installConfigId);
-    if (config.workspaceId !== undefined) {
-      // A per-install config belongs to the app that uses it; a selectable
-      // Workspace config is a Workspace template and stays Workspace-scoped.
-      const owners = await installConfigOwnerCapsuleIds(operations, config);
-      if (owners.length === 0) {
-        const auth = await requireWorkspaceAccess({
-          operations,
-          store,
-          workspaceId: config.workspaceId,
-          session: ctx.session,
-        });
-        if (!auth.ok) return auth.response;
-      }
-      for (const capsuleId of owners) {
-        const auth = await requireAppAccess({
-          operations,
-          store,
-          session: ctx.session,
-          workspaceId: config.workspaceId,
-          capsuleId,
-          action: "view",
-          ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {}),
-          ...(ctx.diagnostics ? { diagnostics: ctx.diagnostics } : {}),
-        });
-        if (!auth.ok) return auth.response;
-      }
-    }
+    const denied = await installConfigAccessDenial(ctx, config);
+    if (denied) return denied;
     if (method === "GET") {
       return json({ installConfig: publicInstallConfig(config) });
     }
     return methodNotAllowed("GET");
+  }
+  return undefined;
+}
+
+/**
+ * The one rule for who may see or name a config: shared ones are open, a
+ * per-install config belongs to the apps that use it, and a selectable
+ * Workspace config is a template of the Workspace.
+ */
+export async function installConfigAccessDenial(
+  ctx: ControlDispatchContext,
+  config: InstallConfig,
+): Promise<Response | undefined> {
+  if (config.workspaceId === undefined) return undefined;
+  const caller = {
+    operations: ctx.operations,
+    store: ctx.store,
+    session: ctx.session,
+    workspaceId: config.workspaceId,
+    ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {}),
+    ...(ctx.diagnostics ? { diagnostics: ctx.diagnostics } : {}),
+  };
+  const owners = await installConfigOwnerCapsuleIds(ctx.operations, config);
+  if (owners.length === 0) {
+    const auth = await requireWorkspaceAccess(caller);
+    return auth.ok ? undefined : auth.response;
+  }
+  for (const capsuleId of owners) {
+    const auth = await requireAppAccess({ ...caller, capsuleId, action: "view" });
+    if (!auth.ok) return auth.response;
   }
   return undefined;
 }

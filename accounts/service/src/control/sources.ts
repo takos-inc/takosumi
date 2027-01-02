@@ -150,6 +150,7 @@ import {
   workspaceListReads,
 } from "./app-authorization.ts";
 import type { AppAction } from "takosumi-contract/app-access";
+import { installConfigAccessDenial } from "./install-configs.ts";
 
 function sourceWorkspaceId(
   source: Readonly<{ workspaceId?: string }>,
@@ -356,6 +357,19 @@ export async function handleSources(
           return errorJson("app_access_denied", "An installed app can only check its own app's configuration.", 403);
         }
       }
+      if (body.compileInstallUx === true) {
+        // This writes a config for a new app, so access to an app that
+        // already uses the Source is not enough.
+        const workspaceAuth = await requireWorkspaceAccess({
+          operations,
+          store,
+          session: ctx.session,
+          workspaceId,
+          ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {}),
+          ...(ctx.diagnostics ? { diagnostics: ctx.diagnostics } : {}),
+        });
+        if (!workspaceAuth.ok) return workspaceAuth.response;
+      }
       if (capsuleId && !(await sourceCapsuleIds(operations, { id: source.id, workspaceId, ...(sourceOwnerCapsuleId(source) ? { ownerCapsuleId: sourceOwnerCapsuleId(source) } : {}) })).includes(capsuleId)) {
         // A check that targets an existing app also needs that app's update
         // permission, independently of the Source's own authority.
@@ -423,6 +437,13 @@ export async function handleSources(
           {},
           { diagnosticCode: "repository_install_ux_module_path_invalid" },
         );
+      }
+      if (installConfigId) {
+        const denied = await installConfigAccessDenial(
+          ctx,
+          await operations.capsules.getInstallConfig(installConfigId),
+        );
+        if (denied) return denied;
       }
       if (!capturedWorkspaceManagementAuthority.ok) {
         throw capturedWorkspaceManagementAuthority.error;

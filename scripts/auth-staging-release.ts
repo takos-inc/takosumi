@@ -1342,13 +1342,15 @@ function nativeProvider(target: Pick<AuthStagingTarget, "accountId" | "zoneId">,
       const zonePath = `/zones/${target.zoneId}/workers/routes`;
       const prefix = path === zonePath ? "" : `/accounts/${target.accountId}`;
       const url = `https://api.cloudflare.com/client/v4${prefix}${path}`;
+      let status: number | undefined;
       try {
         const response = await fetch(url, { method, redirect: "error", signal: AbortSignal.timeout(20_000), headers: { authorization: `Bearer ${token}`, ...(body && !(body instanceof FormData) ? { "content-type": "application/json" } : {}) }, body });
-        if (response.status === 404 && method === "GET" && path === `/workers/scripts/${AUTH_STAGING_WORKER}/script-settings`) return null;
+        status = response.status;
+        if (status === 404 && method === "GET" && path === `/workers/scripts/${AUTH_STAGING_WORKER}/script-settings`) return null;
         const value = await boundedJson(response);
         if (!response.ok || !record(value) || value.success !== true || !Object.hasOwn(value, "result")) throw new Error();
         return value.result;
-      } catch { throw new Error("auth_staging_provider_request_failed"); }
+      } catch { throw new Error(`auth_staging_provider_request_failed${status === undefined ? "" : `:${status}`}`); }
     },
   };
 }
@@ -1357,6 +1359,7 @@ export function createAuthStagingPublicReadback(
   jwksSha256: string,
   fetcher: (url: string, init: RequestInit) => Promise<Response> = fetch,
   variables: Readonly<Record<string, string | undefined>> = process.env,
+  wait: (ms: number) => Promise<unknown> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): AuthStagingReleaseRuntime["publicReadback"] {
   const headers = new Headers({ "cache-control": "no-cache" });
   const id = variables[ACCESS_CLIENT_ID];
@@ -1369,7 +1372,17 @@ export function createAuthStagingPublicReadback(
     headers.set("CF-Access-Client-Id", id);
     headers.set("CF-Access-Client-Secret", secret);
   }
-  return (version, plan) => verifyPublicAuthStaging(version, plan, jwksSha256, fetcher, headers);
+  return async (version, plan) => {
+    // A new Version takes a few seconds to reach every edge. Reads only.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await verifyPublicAuthStaging(version, plan, jwksSha256, fetcher, headers);
+      } catch (error) {
+        if (attempt === 12) throw error;
+        await wait(5_000);
+      }
+    }
+  };
 }
 
 async function verifyPublicAuthStaging(
