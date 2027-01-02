@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { createEphemeralAccountsHandler, type AccountsHandler } from "../../../../accounts/service/src/mod.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
-import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
+import { ACCOUNT_SESSION_COOKIE_NAME, accountSessionAnchor } from "../../../../accounts/service/src/account-session.ts";
 
 const issuer = "http://localhost:8787";
 const login = "/api/v1/auth/password/login";
@@ -86,6 +86,21 @@ test("OAuth and password sign in to the same account; a change revokes prior ses
   expect((await request(login, { username, password })).status).toBe(401);
   expect(await (await request(login, { username, password: replacement })).json()).toEqual({ subject });
   expect((await request(methods + "/password", { currentPassword: replacement, password }, cookieOf(changed))).status).toBe(200);
+});
+
+test("a password sign-in replaces the session of another person in that browser", async () => {
+  const store = new InMemoryAccountsStore();
+  const request = client(await createEphemeralAccountsHandler({ issuer, store, passwordAuthMode: "login" }));
+  const { cookie } = seed(store);
+  expect((await request(methods + "/password", { password, username }, cookie)).status).toBe(200);
+  const now = Date.now();
+  store.saveAccount({ subject: "tsub_first_person", createdAt: now, updatedAt: now });
+  const first = { subject: "tsub_first_person", sessionId: "sess_first_person", createdAt: now, expiresAt: now + 60_000 } as const;
+  store.saveAccountSession(first);
+  const switched = await request(login, { username, password }, `${ACCOUNT_SESSION_COOKIE_NAME}=sess_first_person`);
+  expect(switched.status).toBe(200);
+  expect(store.findAccountSession("sess_first_person")).toBeUndefined();
+  expect(await store.isHostedOidcSessionRevoked(await accountSessionAnchor("sess_first_person", first))).toBe(true);
 });
 
 test("hosted password login sets a cookie that can outlast the first idle deadline", async () => {

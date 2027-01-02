@@ -36,7 +36,7 @@ import type {
 import { readEnvVar } from "./read-env.ts";
 import { resolveOidcClient, type ResolvedOidcClient } from "./oidc-client-resolution.ts";
 import { authLanguage, authPage, authSignInTitle, escapeAuthHtml, stagingSignInProduct } from "./auth-page.ts";
-import { requireAccountSession } from "./account-session.ts";
+import { accountSessionAnchor, appSignInSessionState, requireAccountSession } from "./account-session.ts";
 export { resolveSharedAccountGrantSession, sharedGrantSubjectReader } from "./account-session.ts";
 import { accountAuthenticationGenerationMatches } from "./account-authentication-generation.ts";
 import { HOSTED_CODE_TTL_MS, HOSTED_TOKEN_TTL_SECONDS, HOSTED_REFRESH_IDLE_MS, HOSTED_REFRESH_ABSOLUTE_MS, HOSTED_OIDC_SCOPES, hostedGrantIsActive, hostedIssuerSessionId, hostedOpaqueId } from "./hosted-oidc-profile.ts";
@@ -102,6 +102,22 @@ const ACCESS_TOKEN_TTL_SECONDS = Math.max(
     readTtlMsEnv("TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS", 5 * 60 * 1000) / 1000,
   ),
 );
+/**
+ * Access-token lifetime of an installed app that only asks who its user is, or
+ * also reads its own install. The app keeps this token with its own browser
+ * session and presents it for each request here. Each use checks the account,
+ * its sign-in generation, the install, the role and the issuer session that
+ * approved it, so a sign-out ends it. With the short lifetime such an app
+ * signed its users out every five minutes. An operator's own access-token
+ * lifetime applies here too.
+ */
+const APP_SIGN_IN_TOKEN_TTL_SECONDS = Math.max(
+  1,
+  Math.floor(
+    readTtlMsEnv("TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS", 12 * 60 * 60 * 1000) / 1000,
+  ),
+);
+const APP_SIGN_IN_SCOPES: ReadonlySet<string> = new Set(["openid", "profile", "email", "capsules:read"]);
 /** Refresh-token lifetime (default 30 days). Deduplicated single source. */
 const REFRESH_TOKEN_TTL_MS = readTtlMsEnv(
   "TAKOSUMI_ACCOUNTS_REFRESH_TOKEN_TTL_MS",
@@ -181,6 +197,7 @@ type OidcTokenDenialStage =
   | "client_authentication_failed"
   | "redirect_uri_mismatch"
   | "pkce_verification_failed"
+  | "session_ended"
   | `live_grant_${OidcLiveGrantFailureReason}`;
 
 function oidcTokenDenial(
@@ -809,6 +826,23 @@ async function handleAuthorizeUncached(input: {
   if (!sessionRecord || sessionRecord.subject !== session.subject) {
     return sharedDecision ? json({ error: "invalid_request" }, 400) : authorizeSignInRedirect(input.url);
   }
+  // The code and the app's token name this session, so that its end is theirs.
+  let appSession: { readonly issuerSessionId: string; readonly familyExpiresAt: number } | undefined;
+  if (client.profile !== "shared-account" && client.capsuleId !== undefined) {
+    const anchor = await accountSessionAnchor(session.sessionId, sessionRecord);
+    const state = await appSignInSessionState(input.store, anchor);
+    if (state === "ended") {
+      // A sign-out was recorded, but the session itself could not be removed.
+      await input.store.deleteAccountSession(session.sessionId);
+      return authorizeSignInRedirect(input.url);
+    }
+    if (state === "live") {
+      appSession = {
+        issuerSessionId: anchor,
+        familyExpiresAt: sessionRecord.absoluteExpiresAt ?? sessionRecord.expiresAt,
+      };
+    }
+  }
   let reauthenticationStartedAt: number | undefined;
   if (client.profile === "shared-account") {
     if (sessionRecord.policy !== "hosted" || !Number.isSafeInteger(sessionRecord.authTime)) {
@@ -1024,6 +1058,7 @@ async function handleAuthorizeUncached(input: {
   return await saveAuthorizeRedirect(input.store, input.url, code, {
     ...hostedMetadata,
     ...(subject.record.capsuleId ? { issuer: input.issuer ?? input.url.origin } : {}),
+    ...(subject.record.capsuleId ? appSession : {}),
     ...(client.profile !== "shared-account" && subject.record.takosumiSubject && (sessionRecord.identityGeneration ?? 0) > 0
       ? { identityGeneration: sessionRecord.identityGeneration } : {}),
     clientId,
@@ -1242,6 +1277,11 @@ async function handleTokenUncached(input: {
       if (!liveGrant.ok) {
         return oidcTokenDenial(`live_grant_${liveGrant.reason}`, "invalid_grant");
       }
+      if (record.oidcProfile !== "shared-account" && record.issuerSessionId !== undefined &&
+        (record.familyExpiresAt === undefined || record.familyExpiresAt <= Date.now() ||
+          await appSignInSessionState(input.store, record.issuerSessionId) !== "live")) {
+        return oidcTokenDenial("session_ended", "invalid_grant");
+      }
       return { record, liveGrant };
     },
   );
@@ -1279,6 +1319,9 @@ async function handleTokenUncached(input: {
 
       return await issueTokenResponse({
         ...hostedRecordMetadata(record),
+        ...(record.issuerSessionId
+          ? { issuerSessionId: record.issuerSessionId, familyExpiresAt: record.familyExpiresAt }
+          : {}),
         issuer: input.issuer,
         store: input.store,
         flow: input.flow,
@@ -1537,7 +1580,16 @@ async function issueTokenResponse(input: {
   authorizationCode?: string;
 }): Promise<Response> {
   const issuedAt = Math.floor(Date.now() / 1000);
-  const expiresIn = input.oidcProfile === "shared-account" ? HOSTED_TOKEN_TTL_SECONDS : ACCESS_TOKEN_TTL_SECONDS;
+  const idTokenExpiresIn = input.oidcProfile === "shared-account" ? HOSTED_TOKEN_TTL_SECONDS : ACCESS_TOKEN_TTL_SECONDS;
+  // Without the session that approved it, a sign-out could not end the token.
+  const appSignIn = input.oidcProfile !== "shared-account" && input.capsuleId !== undefined &&
+    input.refreshToken === undefined && input.chainRefreshToken === undefined &&
+    input.issuerSessionId !== undefined && input.familyExpiresAt !== undefined &&
+    input.scope.split(/\s+/u).filter(Boolean).every((scope) => APP_SIGN_IN_SCOPES.has(scope));
+  // A session that runs out is not recorded as ended, so the token ends with it.
+  const expiresIn = appSignIn
+    ? Math.max(1, Math.min(APP_SIGN_IN_TOKEN_TTL_SECONDS, Math.floor(input.familyExpiresAt! / 1000) - issuedAt))
+    : idTokenExpiresIn;
   const account = input.takosumiSubject
     ? await input.store.findAccount(input.takosumiSubject)
     : undefined;
@@ -1580,11 +1632,12 @@ async function issueTokenResponse(input: {
     ...(input.nonce ? { nonce: input.nonce } : {}),
     ...(input.oidcProfile === "shared-account" ? {auth_time:input.authTime,sid:input.sid} : {}),
     iat: issuedAt,
-    exp: issuedAt + expiresIn,
+    exp: issuedAt + idTokenExpiresIn,
   });
   const accessToken = input.oidcProfile === "shared-account" ? hostedOpaqueId("hat_") : generateAccessToken();
   await input.store.saveAccessToken(accessToken, {
     ...hostedRecordMetadata(input),
+    ...(appSignIn ? { issuerSessionId: input.issuerSessionId } : {}),
     clientId: input.clientId,
     scope: input.scope,
     subject: input.subject,

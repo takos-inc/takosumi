@@ -1,4 +1,5 @@
 import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
+import { keepRequestWork } from "../../core/shared/request_work.ts";
 import { runnerObservationReady } from "../../worker/src/runner-request-observations.ts";
 import { runSourceMaintenanceSchedule } from "../../worker/src/source_maintenance_schedule.ts";
 import { disabledInventoryResponse } from "../../core/api/inventory_response.ts";
@@ -1260,7 +1261,7 @@ export default {
         },
       });
     }
-    const response = await platformWorker.fetch(request, env, context);
+    const response = await keepRequestWork(context, platformWorker.fetch(request, env, context));
     const legacyTags = platformLegacyWorkspaceMetricTags.get(response) ??
       legacyWorkspaceMetricTags(request, response);
     if (legacyTags) {

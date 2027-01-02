@@ -1230,16 +1230,26 @@ test("shared profile supports stored secret verifiers and advertises only its id
   expect(discovery.claims_supported).toContain("auth_time");expect(discovery.claims_supported).toContain("sid");expect(discovery.claims_supported).not.toContain("takosumi");expect(discovery.end_session_endpoint).toBeUndefined();
 });
 
-test("ordinary same-browser A to B rotation retains only the non-replayable session anchor and explicit logout fences every linked grant",async()=>{
+test("an account merge step from A to B retains only the non-replayable session anchor and explicit logout fences every linked grant",async()=>{
   const f=await fixture();const grant=await f.grant();const initial=(await f.store.findAccountSession(f.session.sessionId))!;
   expect(initial.issuerSessionId).toBe(await hostedIssuerSessionId(f.session.sessionId));
   const other="tsub_second_login";await f.store.saveAccount({subject:other,createdAt:Date.now(),updatedAt:Date.now()});
-  const next=await rotateAccountSession({store:f.store,subject:other,oldSessionId:f.session.sessionId,now:Date.now(),ttlMs:60_000,hostedPolicy:true});
+  const next=await rotateAccountSession({store:f.store,subject:other,oldSessionId:f.session.sessionId,now:Date.now(),ttlMs:60_000,hostedPolicy:true,continuesIdentityMerge:true});
   const current=(await f.store.findAccountSession(next.sessionId))!;expect(next.sessionId).not.toBe(f.session.sessionId);expect(current.subject).toBe(other);expect(current.issuerSessionId).toBe(initial.issuerSessionId);expect(current.reauthenticatedAt).toBeUndefined();
   expect(current.issuerSessionId).not.toBe(next.sessionId);expect(current.issuerSessionId).not.toBe(await hostedIssuerSessionId(next.sessionId));expect(await f.store.findAccountSession(f.session.sessionId)).toBeUndefined();
   expect((await f.introspect(grant.access_token)).active).toBe(true);
   const logout=await handleHostedGlobalLogout({request:new Request(`${issuer}/api/v1/account/session/global-logout`,{method:"POST",headers:{origin:issuer,cookie:`${HOSTED_ACCOUNT_SESSION_COOKIE_NAME}=${next.sessionId}`}}),store:f.store,issuer});expect(logout.status).toBe(204);
   expect(await f.store.isHostedOidcSessionHashRevoked!(initial.issuerSessionId!)).toBe(true);expect(await f.introspect(grant.access_token)).toEqual({active:false});
+});
+
+test("another person signing in to the browser ends every grant of the first one",async()=>{
+  const f=await fixture();const grant=await f.grant();const initial=(await f.store.findAccountSession(f.session.sessionId))!;
+  const other="tsub_second_login";await f.store.saveAccount({subject:other,createdAt:Date.now(),updatedAt:Date.now()});
+  expect((await f.introspect(grant.access_token)).active).toBe(true);
+  const next=await rotateAccountSession({store:f.store,subject:other,oldSessionId:f.session.sessionId,now:Date.now(),ttlMs:60_000,hostedPolicy:true});
+  const current=(await f.store.findAccountSession(next.sessionId))!;expect(current.subject).toBe(other);expect(current.issuerSessionId).toBe(await hostedIssuerSessionId(next.sessionId));
+  expect(await f.store.findAccountSession(f.session.sessionId)).toBeUndefined();expect(await f.introspect(grant.access_token)).toEqual({active:false});
+  expect(await f.store.isHostedOidcSessionRevoked!(initial.issuerSessionId!)).toBe(true);expect(await f.store.isHostedOidcSessionRevoked!(current.issuerSessionId!)).toBe(false);
 });
 
 test("ordinary issuer session DELETE invalidates the shared anchor and rotated descendants without a public cookie ID",async()=>{

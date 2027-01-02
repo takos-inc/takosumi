@@ -897,7 +897,7 @@ async function readAppLinks(
   // Home reads only dependency health and never projects management affordances.
   const writeBearer = ctx.session.uninstallRequester?.grant
     && !homeProjection
-    ? await requireAccountsBearer({ request: ctx.request, store: ctx.store, scope: "write", recheck: true })
+    ? await requireAccountsBearer({ request: ctx.request, store: ctx.store, scope: "write", operations: async () => ctx.operations, recheck: true })
     : undefined;
   const mayWrite = writeBearer === undefined ||
     (writeBearer.ok && writeBearer.auth.subject === ctx.session.subject &&

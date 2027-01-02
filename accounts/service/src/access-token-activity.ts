@@ -113,13 +113,18 @@ export async function validateActiveAccessTokenRecord(input: {
     record.role !== "runtime";
   if (active) {
     // Interface credentials use their separate Binding/authority evidence;
-    // ordinary account OAuth access is tied to the issuer session generation.
-    const current = interfaceRuntime || record.oidcProfile === "shared-account" ||
-      (input.authenticationGeneration === undefined
-        ? await accountAuthenticationGenerationMatches(input.store, record.takosumiSubject, record.identityGeneration)
-        : authenticationGenerationMatchesSnapshot(input.authenticationGeneration, record.identityGeneration));
+    // ordinary account OAuth access is tied to the issuer session generation,
+    // and an app's sign-in to the issuer session itself.
+    if (interfaceRuntime || record.oidcProfile === "shared-account") return record;
+    const [current, signedOut] = await Promise.all([
+      input.authenticationGeneration === undefined
+        ? accountAuthenticationGenerationMatches(input.store, record.takosumiSubject, record.identityGeneration)
+        : authenticationGenerationMatchesSnapshot(input.authenticationGeneration, record.identityGeneration),
+      record.issuerSessionId !== undefined &&
+        (input.store.isHostedOidcSessionRevoked?.(record.issuerSessionId) ?? true),
+    ]);
     input.assertActive?.();
-    return current ? record : undefined;
+    return current && !signedOut ? record : undefined;
   }
   if (record) {
     input.assertActive?.();

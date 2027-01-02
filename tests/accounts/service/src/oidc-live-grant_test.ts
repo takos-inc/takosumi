@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import type {
   CapsuleStatus,
   InstallConfig,
@@ -19,7 +19,13 @@ import { validateOidcLiveGrant } from "../../../../accounts/service/src/oidc-liv
 import { oidcClientActivationDigest } from "../../../../accounts/service/src/oidc-activation.ts";
 import { derivePairwiseSubject } from "../../../../accounts/service/src/subject.ts";
 import { createAccountsHandler } from "../../../../accounts/service/src/mod.ts";
-import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
+import {
+  ACCOUNT_SESSION_COOKIE_NAME,
+  endAccountSession,
+  handleAccountSessionMeDelete,
+  requireAccountsBearer,
+  rotateAccountSession,
+} from "../../../../accounts/service/src/account-session.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
 
 const issuer = "https://accounts.example.test";
@@ -162,7 +168,7 @@ async function liveGrantFixture() {
     sessionId: "sess_live_grant",
     subject: accountSubject,
     createdAt: now,
-    expiresAt: now + 60_000,
+    expiresAt: now + 30 * 24 * 60 * 60_000,
   });
   store.saveOidcClient({
     ...client,
@@ -607,6 +613,7 @@ test("a nonmember can sign in to an installed app without management or Workspac
   });
   const verifier = "nonmember-app-sign-in-verifier";
   const { url } = authorizeRequest();
+  url.searchParams.set("scope", "openid profile");
   url.searchParams.set("code_challenge", await pkceChallenge(verifier));
   let idClaims: Record<string, unknown> | undefined;
   const claimFlow = {
@@ -644,8 +651,11 @@ test("a nonmember can sign in to an installed app without management or Workspac
   });
   expect(tokenResponse.status).toBe(200);
   expect(idClaims?.takosumi).toEqual({ capsule_id: capsuleId });
-  const token = await tokenResponse.json() as { access_token: string };
-  const userInfo = await handleUserInfo({
+  const token = await tokenResponse.json() as { access_token: string; expires_in: number };
+  // The app's own browser session lasts as long. The ID token stays short.
+  expect(token.expires_in).toBe(12 * 60 * 60);
+  expect(Number(idClaims?.exp) - Number(idClaims?.iat)).toBe(300);
+  const readUserInfo = () => handleUserInfo({
     request: new Request(`${issuer}/oauth/userinfo`, {
       headers: { authorization: `Bearer ${token.access_token}` },
     }),
@@ -653,10 +663,295 @@ test("a nonmember can sign in to an installed app without management or Workspac
     clients: new Map(),
     operations,
   });
+  const userInfo = await readUserInfo();
   expect(userInfo.status).toBe(200);
   const body = await userInfo.json() as Record<string, unknown>;
   expect(body.takosumi).toEqual({ capsule_id: capsuleId });
   expect(body.workspace_memberships).toBeUndefined();
+
+  const signedInAt = Date.now();
+  try {
+    setSystemTime(signedInAt + 11 * 60 * 60_000);
+    expect((await readUserInfo()).status).toBe(200);
+    // An uninstall ends the session at once, however long the token lasts.
+    state.capsuleStatus = "uninstalled";
+    expect((await readUserInfo()).status).toBe(401);
+    state.capsuleStatus = "active";
+    expect((await readUserInfo()).status).toBe(200);
+    setSystemTime(signedInAt + 13 * 60 * 60_000);
+    expect((await readUserInfo()).status).toBe(401);
+  } finally {
+    setSystemTime();
+  }
+});
+
+interface AppSignInInput {
+  readonly sessionId?: string;
+  readonly scope?: string;
+  readonly routes?: Pick<typeof import("../../../../accounts/service/src/oidc-routes.ts"), "handleAuthorize" | "handleToken">;
+}
+
+/** Opens an app as the person of a session, up to its sign-in callback. */
+async function openApp(
+  fixture: Awaited<ReturnType<typeof liveGrantFixture>>,
+  input: AppSignInInput = {},
+) {
+  const { store, operations } = fixture;
+  const verifier = "app-sign-in-session-verifier";
+  const { url } = authorizeRequest();
+  url.searchParams.set("scope", input.scope ?? "openid profile");
+  url.searchParams.set("code_challenge", await pkceChallenge(verifier));
+  const routes = input.routes ?? { handleAuthorize, handleToken };
+  const authorized = await routes.handleAuthorize({
+    url,
+    request: new Request(url, { headers: { "x-takosumi-account-session": input.sessionId ?? "sess_live_grant" } }),
+    flow, clients: new Map(), store, operations,
+  });
+  const location = new URL(authorized.headers.get("location")!, issuer);
+  const code = location.searchParams.get("code");
+  const exchange = async () => await routes.handleToken({
+    issuer,
+    request: new Request(`${issuer}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code", code: code!, redirect_uri: redirectUri,
+        client_id: clientId, code_verifier: verifier,
+      }),
+    }),
+    store, flow, clients: new Map(), operations,
+  });
+  return { path: location.pathname, exchange };
+}
+
+async function signInToApp(
+  fixture: Awaited<ReturnType<typeof liveGrantFixture>>,
+  input: AppSignInInput = {},
+) {
+  const { store, operations } = fixture;
+  const response = await (await openApp(fixture, input)).exchange();
+  expect(response.status).toBe(200);
+  const token = await response.json() as { access_token: string; refresh_token?: string; expires_in: number };
+  const authorization = { authorization: `Bearer ${token.access_token}` };
+  return {
+    ...token,
+    userInfo: async () => (await handleUserInfo({
+      request: new Request(`${issuer}/oauth/userinfo`, { headers: authorization }),
+      store, clients: new Map(), operations,
+    })).status,
+    control: async (current: ControlPlaneOperations | undefined = operations) => {
+      const decision = await requireAccountsBearer({
+        request: new Request(`${issuer}/api/v1/capsules`, { headers: authorization }),
+        store, scope: "read", operations: async () => current,
+      });
+      return decision.ok ? 200 : decision.response.status;
+    },
+  };
+}
+
+async function allowAppScopes(
+  { store, installConfig }: Awaited<ReturnType<typeof liveGrantFixture>>,
+  scopes: string[],
+): Promise<void> {
+  installConfig.installExperience.projections[0]!.scopes = scopes;
+  store.saveOidcClient({
+    ...store.findOidcClient(clientId)!,
+    allowedScopes: scopes,
+    activationDigest: await oidcClientActivationDigest({
+      scopeRef: workspaceId, capsuleId, executionAuthorityEpoch: 1,
+      installConfig: installConfig as InstallConfig,
+    }),
+  });
+}
+
+test("signing out ends the app sign-ins that session approved, and no others", async () => {
+  const fixture = await liveGrantFixture();
+  const { store } = fixture;
+  const now = Date.now();
+  store.saveAccountSession({ sessionId: "sess_other_browser", subject: accountSubject, createdAt: now, expiresAt: now + 24 * 60 * 60_000 });
+  const here = await signInToApp(fixture);
+  const elsewhere = await signInToApp(fixture, { sessionId: "sess_other_browser" });
+  expect([here.expires_in, elsewhere.expires_in]).toEqual([12 * 60 * 60, 12 * 60 * 60]);
+  expect([await here.userInfo(), await elsewhere.userInfo()]).toEqual([200, 200]);
+
+  const signedOut = await handleAccountSessionMeDelete({
+    request: new Request(`${issuer}/api/v1/account/session/me`, {
+      method: "DELETE", headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_live_grant` },
+    }),
+    store, secureCookie: true,
+  });
+  expect(signedOut.status).toBe(204);
+  expect([await here.userInfo(), await elsewhere.userInfo()]).toEqual([401, 200]);
+});
+
+test("signing in again in the same browser ends the app sign-ins of the replaced session", async () => {
+  const fixture = await liveGrantFixture();
+  const before = await signInToApp(fixture);
+  const next = await rotateAccountSession({
+    store: fixture.store, oldSessionId: "sess_live_grant", subject: accountSubject,
+    now: Date.now(), ttlMs: 60_000,
+  });
+  expect(await before.userInfo()).toBe(401);
+  const after = await signInToApp(fixture, { sessionId: next.sessionId });
+  expect(await after.userInfo()).toBe(200);
+});
+
+for (const hostedPolicy of [false, true]) {
+  test(`another person signing in ends the app sign-ins of the first one (${hostedPolicy ? "hosted" : "ordinary"} sessions)`, async () => {
+    const fixture = await liveGrantFixture();
+    const { store } = fixture;
+    const now = Date.now();
+    const other = "tsub_other_person" as const;
+    store.saveAccount({ subject: other, createdAt: now, updatedAt: now });
+    const signIn = async (subject: typeof other | typeof accountSubject, oldSessionId?: string) =>
+      (await rotateAccountSession({ store, oldSessionId, subject, now: Date.now(), ttlMs: 24 * 60 * 60_000, hostedPolicy })).sessionId;
+
+    const first = await signIn(accountSubject);
+    const app = await signInToApp(fixture, { sessionId: first });
+    expect(app.expires_in).toBe(12 * 60 * 60);
+    expect(await app.userInfo()).toBe(200);
+    const second = await signIn(other, first);
+    expect(await app.userInfo()).toBe(401);
+    // The second person's apps are theirs alone.
+    expect(await (await signInToApp(fixture, { sessionId: second })).userInfo()).toBe(200);
+  });
+}
+
+test("the same person confirming a hosted sign-in keeps the apps signed in", async () => {
+  const fixture = await liveGrantFixture();
+  const { store } = fixture;
+  const signIn = async (oldSessionId?: string) => (await rotateAccountSession({
+    store, oldSessionId, subject: accountSubject, now: Date.now(), ttlMs: 60_000, hostedPolicy: true,
+  })).sessionId;
+  const first = await signIn();
+  const app = await signInToApp(fixture, { sessionId: first });
+  const second = await signIn(first);
+  expect(await app.userInfo()).toBe(200);
+  // Signing out of the later session still ends them.
+  await endAccountSession(store, second);
+  expect(await app.userInfo()).toBe(401);
+});
+
+test("a code from before a sign-out is refused, with or without a refresh token", async () => {
+  for (const scope of ["openid profile", "openid profile offline_access"]) {
+    const fixture = await liveGrantFixture();
+    const opened = await openApp(fixture, { scope });
+    await endAccountSession(fixture.store, "sess_live_grant");
+    const response = await opened.exchange();
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_grant" });
+  }
+});
+
+test("a sign-out that could not remove its session asks for a new sign-in", async () => {
+  const fixture = await liveGrantFixture();
+  const { store } = fixture;
+  const broken = new Proxy(store, {
+    get(target, key) {
+      if (key === "deleteAccountSession") return () => { throw new Error("temporary store failure"); };
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const signedOut = await handleAccountSessionMeDelete({
+    request: new Request(`${issuer}/api/v1/account/session/me`, {
+      method: "DELETE", headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_live_grant` },
+    }),
+    store: broken, secureCookie: true,
+  });
+  expect(signedOut.status).toBe(503);
+  expect(store.findAccountSession("sess_live_grant")).toBeDefined();
+  expect((await openApp(fixture)).path).toBe("/sign-in");
+  expect(store.findAccountSession("sess_live_grant")).toBeUndefined();
+});
+
+test("an app's sign-in and its code end with the session that approved them", async () => {
+  for (const hosted of [false, true]) {
+    const fixture = await liveGrantFixture();
+    const now = Date.now();
+    const sessionId = hosted ? "sess_h_last_hour" : "sess_last_hour";
+    fixture.store.saveAccountSession({
+      sessionId, subject: accountSubject, createdAt: now, expiresAt: now + 60 * 60_000,
+      ...(hosted ? {
+        policy: "hosted", identityGeneration: 0, authTime: Math.floor(now / 1000),
+        absoluteExpiresAt: now + 60 * 60_000,
+      } as const : {}),
+    });
+    const app = await signInToApp(fixture, { sessionId });
+    expect(app.expires_in).toBeLessThanOrEqual(60 * 60);
+    expect(app.expires_in).toBeGreaterThan(59 * 60);
+    try {
+      setSystemTime(now + 59 * 60_000);
+      expect(await app.userInfo()).toBe(200);
+      const late = await openApp(fixture, { sessionId });
+      setSystemTime(now + 60 * 60_000 + 1);
+      expect(await app.userInfo()).toBe(401);
+      expect((await late.exchange()).status).toBe(400);
+      expect((await openApp(fixture, { sessionId })).path).toBe("/sign-in");
+    } finally {
+      setSystemTime();
+    }
+  }
+});
+
+test("only an app sign-in that a sign-out can end lasts for hours", async () => {
+  const fixture = await liveGrantFixture();
+  // A refresh token, and any scope beyond signing in, keep the short lifetime.
+  const refreshable = await signInToApp(fixture, { scope: "openid profile offline_access" });
+  expect(refreshable.refresh_token).toBeString();
+  expect(refreshable.expires_in).toBe(300);
+
+  await allowAppScopes(fixture, ["openid", "profile", "capsules:read", "capsules:write"]);
+  expect((await signInToApp(fixture, { scope: "openid capsules:write" })).expires_in).toBe(300);
+  expect((await signInToApp(fixture, { scope: "openid capsules:read" })).expires_in).toBe(12 * 60 * 60);
+
+  // A store that cannot record a sign-out never issues the long one.
+  const withoutRevocation = new Proxy(fixture.store, {
+    get(target, key) {
+      if (key === "isHostedOidcSessionRevoked") return undefined;
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  expect((await signInToApp({ ...fixture, store: withoutRevocation })).expires_in).toBe(300);
+});
+
+test("an operator's own access-token lifetime applies to app sign-ins", async () => {
+  const name = "TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS";
+  const configured = process.env[name];
+  // Lifetimes are read when the module loads, so load a second copy of it.
+  const copy = "../../../../accounts/service/src/oidc-routes.ts?operator-lifetime";
+  try {
+    process.env[name] = "60000";
+    const routes = await import(copy);
+    expect((await signInToApp(await liveGrantFixture(), { routes })).expires_in).toBe(60);
+  } finally {
+    if (configured === undefined) delete process.env[name];
+    else process.env[name] = configured;
+  }
+});
+
+test("an app's long sign-in reaches the control API only while the app is installed and registered", async () => {
+  const fixture = await liveGrantFixture();
+  const { store } = fixture;
+  await allowAppScopes(fixture, ["openid", "profile", "capsules:read"]);
+  const app = await signInToApp(fixture, { scope: "openid capsules:read" });
+  expect(await app.control()).toBe(200);
+  // A scope the app no longer has, then no registration at all.
+  await allowAppScopes(fixture, ["openid", "profile"]);
+  expect(await app.control()).toBe(401);
+  await allowAppScopes(fixture, ["openid", "profile", "capsules:read"]);
+  expect(await app.control()).toBe(200);
+  // As at UserInfo, an app that is not installed any more has no access.
+  fixture.state.capsuleStatus = "uninstalled";
+  expect(await app.control()).toBe(401);
+  fixture.state.capsuleStatus = "active";
+  fixture.state.capsuleLookupFailure = "transient";
+  expect(await app.control()).toBe(503);
+  fixture.state.capsuleLookupFailure = undefined;
+  expect(await app.control()).toBe(200);
+  await store.revokeOidcClient(clientId);
+  expect(await app.control()).toBe(401);
 });
 
 test("owned app exposes the Workspace compatibility role only with live app access", async () => {

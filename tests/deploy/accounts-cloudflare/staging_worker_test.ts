@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { createAuthStagingWorker } from "../../../deploy/accounts-cloudflare/src/staging-worker.ts";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_COMPATIBILITY_DATE, AUTH_STAGING_ISSUER, AUTH_STAGING_RETRY_CRON, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/staging-target.ts";
 import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
@@ -49,6 +49,31 @@ test("wrong schema fails before account/OIDC routes while local health stays exp
   expect((await worker.fetch(request("/.well-known/openid-configuration"), env)).status).toBe(503);
   expect(accountCalls).toBe(0);
 });
+
+test("a schema check that never ends refuses only the requests that wait for it", async () => {
+  // The runtime drops the I/O of a request that ended, so its check never settles.
+  let checks = 0;
+  const kept: Promise<unknown>[] = [];
+  const context = { waitUntil(promise: Promise<unknown>) { kept.push(promise); } };
+  const worker = createAuthStagingWorker({
+    accounts: { async fetch() { return Response.json({ ok: true }); } },
+    verifySchema: () => (++checks === 1 ? new Promise<void>(() => {}) : Promise.resolve()),
+  });
+  const visit = async () => (await worker.fetch(request("/oauth/userinfo"), env, context)).status;
+  const waiting = Array.from({ length: 12 }, visit);
+  await Promise.resolve();
+  expect(checks).toBe(1);
+  expect(kept).toHaveLength(1);
+  try {
+    setSystemTime(Date.now() + 5_000);
+    expect(await visit()).toBe(200);
+  } finally {
+    setSystemTime();
+  }
+  expect(await Promise.all(waiting)).toEqual(Array(12).fill(503));
+  expect(await visit()).toBe(200);
+  expect(checks).toBe(3);
+}, 15_000);
 
 test("identity and shared Workspace facade use the supplied Accounts handler with version/no-store", async () => {
   const paths: string[] = [];
@@ -173,22 +198,6 @@ test("completed readiness never caches maintenance-inactive across future reques
   fenced = true;
   expect((await worker.fetch(request("/readyz"), env)).status).toBe(503);
 });
-
-test("timed-out readiness callers reuse one rejection until native work settles", async () => {
-  let attempts = 0;
-  let settle: (() => void) | undefined;
-  const worker = createAuthStagingWorker({ verifySchema: () => { attempts++; return new Promise<void>((resolve) => { settle = resolve; }); } });
-  const started = Date.now();
-  const results = await Promise.all(Array.from({ length: 12 }, () => worker.fetch(request("/readyz"), env)));
-  expect(results.every((response) => response.status === 503)).toBe(true);
-  expect(attempts).toBe(1);
-  expect(Date.now() - started).toBeGreaterThanOrEqual(4_500);
-  const nextStarted = Date.now();
-  expect((await worker.fetch(request("/readyz"), env)).status).toBe(503);
-  expect(Date.now() - nextStarted).toBeLessThan(500);
-  expect(attempts).toBe(1);
-  settle?.();
-}, 10_000);
 
 test("actual workerd entry refuses production origin and missing protected schema", async () => {
   const build = await Bun.build({ entrypoints: [resolve(import.meta.dir, "../../../deploy/accounts-cloudflare/src/entry-worker.ts")], target: "browser", format: "esm", external: ["cloudflare:workers"] });

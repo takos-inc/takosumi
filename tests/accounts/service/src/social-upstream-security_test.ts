@@ -319,6 +319,30 @@ test("Google rejects unsupported algorithm, unknown rotated kid and ambiguous ke
   await expect(googleExchange(`${base64UrlEncodeJson({ alg: "RS256", kid: "retired-key" })}.${parts[1]}.${parts[2]}`)).rejects.toThrow("key");
 });
 
+test("a provider sign-in of another person, accepted or refused, ends the session before it", async () => {
+  for (const outcome of ["accepted", "not allowed"] as const) {
+    const store = new InMemoryAccountsStore();
+    const options = hostedOptions(githubFetch({ pages: [[{ email: "second@example.test", primary: true, verified: true }]] }));
+    const signIn = async (cookie?: string) => {
+      const flow = await startHostedFlow(store, options);
+      const url = new URL(`https://auth.example.test/oauth/upstream/callback?provider=${github.id}&state=${flow.authorization!.searchParams.get("state")}&code=fixture-code`);
+      return await handleUpstreamCallbackRequest({
+        request: new Request(url, { headers: { cookie: [flow.cookie, cookie].filter(Boolean).join("; ") } }),
+        url, store, upstreamOAuth: options, secureCookie: true,
+        ...(outcome === "not allowed" ? { loginEmailAllowlist: { emails: ["first@example.test"] } } : {}),
+      });
+    };
+    const first = "tsub_first_person";
+    await store.saveAccount({ subject: first, createdAt: now, updatedAt: now });
+    const { sessionId } = await rotateAccountSession({ store, subject: first, now: Date.now(), ttlMs: 300_000, hostedPolicy: true });
+    const { issuerSessionId } = (await store.findAccountSession(sessionId))!;
+    const response = await signIn(`__Host-takosumi_session=${sessionId}`);
+    expect({ outcome, status: response.status }).toEqual({ outcome, status: outcome === "accepted" ? 200 : 403 });
+    expect(await store.findAccountSession(sessionId)).toBeUndefined();
+    expect(await store.isHostedOidcSessionRevoked(issuerSessionId!)).toBe(true);
+  }
+});
+
 test("upstream HTTP deadline rejects a stalled provider without returning diagnostic detail", async () => {
   const stalled = (() => new Promise<Response>(() => {})) as typeof fetch;
   await expect(githubExchange(stalled)).rejects.toThrow("timed out");
@@ -348,7 +372,7 @@ test("self-host can explicitly choose a verified social adapter without adopting
 });
 
 
-async function operationFixture(withOldLogin = false, fullHandler = false, withRetry = true) {
+async function operationFixture(withOldLogin = false, fullHandler = false, withRetry = true, origin = "https://auth.example.test") {
   let handler: AccountsHandler | undefined;
   let currentFetch = githubFetch({ pages: [[]] });
   const store = new InMemoryAccountsStore();
@@ -371,7 +395,7 @@ async function operationFixture(withOldLogin = false, fullHandler = false, withR
     }
   };
   const cookieHeader = () => [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-  const request = (path: string, body: unknown) => new Request("https://auth.example.test" + path, { method: "POST", headers: { origin: "https://auth.example.test", "content-type": "application/json", cookie: cookieHeader() }, body: JSON.stringify(body) });
+  const request = (path: string, body: unknown) => new Request(origin + path, { method: "POST", headers: { origin: origin, "content-type": "application/json", cookie: cookieHeader() }, body: JSON.stringify(body) });
   const session = () => store.findAccountSession(cookies.get("__Host-takosumi_session")!);
   const reconciler = { ...isolatedContextReconciler(store, () => Date.now()), reconcile: async (operation: {operationId:string;sourceSubject:string;targetSubject:string}) => ({ operationId: operation.operationId, sourceSubject: operation.sourceSubject, targetSubject: operation.targetSubject, externalBindings: "binding-pin", workspaceMembership: "membership-pin", billingLedger: "ledger-pin", consumerIntentCustody: "custody-pin", rpSessions: "sessions-pin", personalWorkspaceId: "workspace-survivor", reconciledAt: Date.now() }) };
   // Test-only owner ports. The actual stage composition uses its mounted,
@@ -379,15 +403,19 @@ async function operationFixture(withOldLogin = false, fullHandler = false, withR
   const retryCapability = withRetry ? {pendingCapacity:100,assertAvailable:async()=>{}} : undefined;
   const merge = async (path: string, body: unknown) => {
     const response = handler ? await handler(request(path, body))
-      : await handleIdentityMergeRequest({ request: request(path, body), store, session: await session(), issuerOrigin: "https://auth.example.test", reconciler: reconciler as never, retryCapability });
+      : await handleIdentityMergeRequest({ request: request(path, body), store, session: await session(), issuerOrigin: origin, reconciler: reconciler as never, retryCapability });
     if (!response) throw new Error("fixture merge route unavailable");
     updateCookies(response);
     return response;
   };
-  const options: UpstreamOAuthOptions = { ...hostedOptions(githubFetch({ pages: [[]] })), providers: [...hostedOptions(githubFetch({ pages: [[]] }), google).providers, ...hostedOptions(githubFetch({ pages: [[]] }), github).providers] };
+  const providers = [google, github].flatMap((provider) => hostedOptions(githubFetch({ pages: [[]] }), provider).providers);
+  const options: UpstreamOAuthOptions = {
+    ...hostedOptions(githubFetch({ pages: [[]] })),
+    providers: providers.map((client) => ({ ...client, redirectUri: `${origin}/oauth/upstream/callback` })),
+  };
   if (fullHandler) {
     handler = await createEphemeralAccountsHandler({
-      issuer: "https://auth.example.test",
+      issuer: origin,
       store,
       hostedSessionPolicy: true,
       allowEphemeralKeyOnHttpsIssuer: true,
@@ -405,7 +433,7 @@ async function operationFixture(withOldLogin = false, fullHandler = false, withR
   const begin = async (role: "source" | "target", providerId: string, extra: Record<string, unknown> = {}) => {
     const beginRequest = request(`/api/v1/account/identity-merges/${operationId}/upstream-proof/begin`, { role, providerId, consent: true, ...extra });
     const response = handler ? await handler(beginRequest)
-      : await handleUpstreamOperationProofBeginRequest({ request: beginRequest, store, upstreamOAuth: options, issuerOrigin: "https://auth.example.test", secureCookie: true });
+      : await handleUpstreamOperationProofBeginRequest({ request: beginRequest, store, upstreamOAuth: options, issuerOrigin: origin, secureCookie: true });
     if (!response) throw new Error("fixture proof route unavailable");
     updateCookies(response);
     return response;
@@ -417,7 +445,7 @@ async function operationFixture(withOldLogin = false, fullHandler = false, withR
     const isGoogle = authorization.hostname === "accounts.google.com";
     const fetch = isGoogle ? await googleFetch(await signedGoogleToken(overrides.googleClaims ?? {}, authorization.searchParams.get("nonce")!), overrides.googleUser)
       : githubFetch({ user: overrides.githubUser, pages: overrides.githubEmails ?? [[{ email: "person@gmail.com", primary: true, verified: true, visibility: null }]] });
-    const url = new URL(`https://auth.example.test/oauth/upstream/callback?state=${state}&code=operation-code`);
+    const url = new URL(`${origin}/oauth/upstream/callback?state=${state}&code=operation-code`);
     currentFetch = fetch;
     const callbackRequest = new Request(url, { headers: { cookie: overrides.cookie ?? cookieHeader() } });
     const response = handler ? await handler(callbackRequest)
@@ -459,6 +487,38 @@ test("owning Accounts HTTP social-only merge completes GitHub private + Gmail pr
   expect((await f.store.findCanonicalAccount(f.b.subject))?.subject).toBe(f.a.subject);
   expect(await f.store.findAccount(f.b.subject)).toBeDefined();
   expect((await f.store.findIdentityMergeOperation(f.operationId))?.acknowledgements).toMatchObject({ externalBindings: "binding-pin", workspaceMembership: "membership-pin", billingLedger: "ledger-pin", consumerIntentCustody: "custody-pin", personalWorkspaceId: "workspace-survivor" });
+});
+
+test("changing accounts on the merge page continues the browser session, and another person's sign-in does not", async () => {
+  const origin = "https://auth-staging.takos.jp";
+  const f = await operationFixture(false, true, true, origin);
+  const started = (await f.session())!.issuerSessionId!;
+  for (const [role, providerId] of [["source", github.id], ["target", google.id]] as const) {
+    const callback = await f.complete(await f.begin(role, providerId));
+    const { proof_receipt: receiptId } = await callback.json() as { proof_receipt: string };
+    expect((await f.merge(`/api/v1/account/identity-merges/${f.operationId}/prove`, { receiptId })).status).toBe(200);
+  }
+  expect((await f.merge(`/api/v1/account/identity-merges/${f.operationId}/context-plan`, {})).status).toBe(200);
+  const signIn = async (providerId: string, returnTo?: string) => {
+    const url = new URL(`${origin}/oauth/upstream/authorize?provider=${providerId}`);
+    if (returnTo) url.searchParams.set("return_to", returnTo);
+    const begun = await handleUpstreamAuthorizeRequest({
+      request: new Request(url, { headers: { cookie: f.cookieHeader() } }), url,
+      store: f.store, upstreamOAuth: f.options, secureCookie: true,
+    });
+    f.updateCookies(begun);
+    return await f.complete(begun);
+  };
+  const mergePage = `/identity-merges/${f.operationId}/contexts`;
+  for (const [providerId, subject] of [[github.id, f.b.subject], [google.id, f.a.subject]] as const) {
+    expect((await signIn(providerId, mergePage)).headers.get("location")).toBe(mergePage);
+    expect(await f.session()).toMatchObject({ subject, issuerSessionId: started });
+  }
+  expect(await f.store.isHostedOidcSessionRevoked(started)).toBe(false);
+  await signIn(github.id);
+  expect((await f.session())?.subject).toBe(f.b.subject);
+  expect((await f.session())?.issuerSessionId).not.toBe(started);
+  expect(await f.store.isHostedOidcSessionRevoked(started)).toBe(true);
 });
 
 test("owning HTTP consent without an actual retry capability retains both usable accounts before any fence",async()=>{

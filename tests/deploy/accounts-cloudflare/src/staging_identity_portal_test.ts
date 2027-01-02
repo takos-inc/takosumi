@@ -42,7 +42,7 @@ async function fixture(options: { sourceProved?: boolean; targetProved?: boolean
   }
   let current: AccountSessionRecord | undefined;
   async function login(subject: typeof source | typeof target) {
-    const next = await rotateAccountSession({ store, subject, oldSessionId: current?.sessionId, now, ttlMs: 300_000, hostedPolicy: true });
+    const next = await rotateAccountSession({ store, subject, oldSessionId: current?.sessionId, now, ttlMs: 300_000, hostedPolicy: true, continuesIdentityMerge: true });
     current = (await store.findAccountSession(next.sessionId))!;
     return current;
   }

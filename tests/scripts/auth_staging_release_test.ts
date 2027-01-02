@@ -260,7 +260,7 @@ test("the readback handler surface is exactly what entry-worker exports", async 
     entrypoints: [resolve(import.meta.dir, "../../deploy/accounts-cloudflare/src/entry-worker.ts")], target: "browser", format: "esm",
     plugins: [{ name: "stub-cloudflare-workers", setup(builder) {
       builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "cloudflare:workers", namespace: "stub" }));
-      builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export class WorkerEntrypoint {}", loader: "js" }));
+      builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export class WorkerEntrypoint {} export const waitUntil = () => {};", loader: "js" }));
     } }],
   });
   expect(build.success).toBe(true);
@@ -279,6 +279,15 @@ test("the readback handler surface is exactly what entry-worker exports", async 
       expect({ name, methods }).toEqual({ name, methods: [...AUTH_STAGING_NAMED_HANDLERS[name]!].sort() });
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("both platform entries let private calls keep the start-up work they share", async () => {
+  // The hookup is silent when it is missing: only a caller that leaves shows it.
+  for (const entry of ["accounts-cloudflare", "platform"]) {
+    const source = await Bun.file(resolve(import.meta.dir, `../../deploy/${entry}/${entry === "platform" ? "entry-worker" : "src/entry-worker"}.ts`)).text();
+    expect(source).toMatch(/^import \{[^}]*\bwaitUntil\b[^}]*\} from "cloudflare:workers";$/mu);
+    expect(source).toMatch(/^useInvocationWaitUntil\(waitUntil\);$/mu);
+  }
 });
 
 test("version readback accepts only the exact provider-reported handler surface of entry-worker", () => {

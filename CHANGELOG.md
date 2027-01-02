@@ -17,6 +17,35 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   real directories of the repository. If `.well-known` is a link, both count as
   invalid. A passkey registration with lengths that its data does not hold is
   refused at once.
+- **Installed apps no longer sign their users out every five minutes:** the
+  access token of an installed app that asks only for `openid`, `profile`,
+  `email` and `capsules:read` now lasts 12 hours, as long as the app's own
+  browser session. Every use still checks the account, the install and the role,
+  and now also the Takosumi session that approved the sign-in. Signing out of
+  Takosumi, or another person signing in to it in the same browser, therefore
+  ends the app's sign-in at its next request, as do a password change, a
+  suspension and an uninstall. The sign-in never outlasts that session. ID
+  tokens, tokens with other scopes and tokens that come with a refresh token
+  keep their five minutes. An app that was granted a refresh token
+  (`offline_access`) can still use it after a sign-out. An operator who sets
+  `TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS` keeps that lifetime for all of them.
+- **Signing out of Takosumi signs the browser out:** with the separate sign-in
+  service, the button ended only Takosumi's own session. The next person at that
+  browser could sign in again without a password. It now ends the sign-in
+  session too, with the access of the products and apps that the session
+  approved. An app that keeps a sign-in of its own without asking Takosumi, such
+  as Takos, stays signed in until its user signs out there. Other browsers of
+  the account stay signed in.
+- **The sign-in service has a sign-out page:** `/sign-out` on the separate sign-in
+  service ends this browser's sign-in session with one button and links back to
+  the product that the person came from.
+- **The sign-in Worker recovers after a slow database check:** one check that
+  did not finish made that instance answer 503 until it was replaced.
+- **A client that leaves no longer breaks the requests of others:** requests
+  share start-up work, such as the service composition and schema checks. The
+  Workers runtime drops the work of a client that disconnects, and the requests
+  that waited for it failed until that instance was replaced. A request now goes
+  on until it has its answer.
 - **Platform extensions are decided by account and app (TASK-0118 P9.1-e):**
   an extension route may declare `appContext` and receive the caller's live
   app role (`x-takosumi-platform-app-role`), and sessions and unrestricted

@@ -1,4 +1,5 @@
 import { registeredCustomerOverride } from "./connection_runner_profiles.ts";
+import { keepSharedWork } from "./own_notification_dispatch.ts";
 import {
   type CreatedTakosumiService,
   type TakosumiOperations,
@@ -496,11 +497,10 @@ function pinDeployControlComposition(env: CloudflareWorkerEnv, composition: Depl
  * attempts. The identity check prevents a late rejection from an older
  * generation from deleting a newer retry. Pending attempts are deliberately
  * retained: request-level deadlines belong to the Accounts caller and must
- * not abort or replace this shared initializer. A genuinely never-resolving
- * initializer therefore remains a pending cache entry. The code does not
- * abort or evict it, but cannot guarantee that the runtime will keep the
- * isolate alive; future cooperative cancellation/generation fencing is
- * required for self-recovery beyond this containment boundary.
+ * not abort or replace this shared initializer. It also goes on when the
+ * invocation that began it ends; otherwise it would never settle for the
+ * invocations that wait for it. A genuinely never-resolving initializer
+ * remains a pending cache entry.
  */
 export function cachedServiceAttempt<TEnvironment extends object, TValue>(
   cache: WeakMap<TEnvironment, Promise<TValue>>,
@@ -512,6 +512,7 @@ export function cachedServiceAttempt<TEnvironment extends object, TValue>(
 
   const attempt = Promise.resolve().then(create);
   cache.set(env, attempt);
+  keepSharedWork(attempt);
   void attempt.catch(() => {
     if (cache.get(env) === attempt) cache.delete(env);
   });

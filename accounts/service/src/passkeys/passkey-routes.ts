@@ -21,6 +21,7 @@ import {
 } from "../http-helpers.ts";
 import {
   clearAccountSessionCookie,
+  endAccountSession,
   extractAccountSessionId,
   requireAccountSession,
   rotateAccountSession,
@@ -422,7 +423,7 @@ export async function handlePasskeyAuthenticateComplete(input: {
     });
     if (result.account.disabledAt !== undefined) {
       if (presentingSessionId?.startsWith("sess_")) {
-        await input.store.deleteAccountSession(presentingSessionId);
+        await endAccountSession(input.store, presentingSessionId);
       }
       return errorJson(
         "account_suspended",
@@ -441,6 +442,9 @@ export async function handlePasskeyAuthenticateComplete(input: {
     if (
       !accountMatchesLoginAllowlist(result.account, input.loginEmailAllowlist)
     ) {
+      if (presentingSessionId?.startsWith("sess_")) {
+        await endAccountSession(input.store, presentingSessionId);
+      }
       return accountLoginNotAllowedResponse(input.request, input.secureCookie);
     }
     const now = Date.now();

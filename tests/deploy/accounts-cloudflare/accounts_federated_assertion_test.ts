@@ -22,8 +22,9 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
     issuerSessionId: "sha256:" + "a".repeat(43), scope: "openid email offline_access", authTime: Math.floor(now / 1000),
     createdAt: now, absoluteExpiresAt: now + 60_000, identityGeneration: 0 });
   const otherSid = `hsid_${"b".repeat(43)}`;
+  const otherBrowser = "sha256:" + "b".repeat(43);
   await store.saveHostedOidcGrant({ sid: otherSid, issuer: AUTH_STAGING_ISSUER, clientId: hostedClientId, subject,
-    issuerSessionId: "sha256:" + "a".repeat(43), scope: "openid email offline_access", authTime: Math.floor(now / 1000),
+    issuerSessionId: otherBrowser, scope: "openid email offline_access", authTime: Math.floor(now / 1000),
     createdAt: now, absoluteExpiresAt: now + 60_000, identityGeneration: 0 });
   const env = {
     TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_AUTH_WORKER_NAME: AUTH_STAGING_WORKER,
@@ -157,6 +158,9 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
   expect(await revokeHostedGrantForSession(noInvite, { subject: "tsub_other", sid })).toBe(false);
   expect(await revokeHostedGrantForSession(noInvite, { subject, sid })).toBe(true);
   expect((await store.findHostedOidcGrant(sid))?.revokedAt).toBeDefined();
+  // The sign-out ends the whole session of this browser, and no other one.
+  expect(await store.isHostedOidcSessionRevoked(grant.issuerSessionId)).toBe(true);
+  expect(await store.isHostedOidcSessionRevoked(otherBrowser)).toBe(false);
   expect(await isHostedGrantCurrent(closed, { subject, sid: otherSid })).toBe(true);
   expect(await revokeHostedGrantForSession(env, { subject: "tsub_other", sid })).toBe(false);
   expect(await revokeHostedGrantForSession(env, { subject, sid })).toBe(true);

@@ -141,7 +141,7 @@ export const jaAccount = {
   "account.section.me": "自分",
   "account.section.usage": "料金と利用量",
   "account.sectionsLabel": "アカウントの項目",
-  "account.signOut.confirm": "サインアウトしますか？",
+  "account.signOut.confirm": "このブラウザからサインアウトします。アプリによっては、アプリ側でもサインアウトが必要です。",
   "account.signOut.cta": "このブラウザからサインアウト",
   "account.signOut.title": "サインアウト",
   "account.theme.title": "表示",

@@ -3,6 +3,7 @@ import { FinancialSourceUnavailable } from "../../../accounts/service/src/financ
 import { createIdentityMergeRetryService, type IdentityMergeRetryService, type IdentityMergeRetryRuntimeContext } from "../../../accounts/service/src/identity-merge-retry.ts";
 import { handleStagingLoginPortal } from "./staging-login-portal.ts";
 import { handleStagingSignInMethods } from "./staging-sign-in-methods.ts";
+import { handleSignOutPage } from "./sign-out-page.ts";
 import { parsePasswordAuthMode } from "../../../accounts/service/src/password-auth-config.ts";
 import { createDerivedWorkspaceBillingEnrollment } from "../../../accounts/service/src/workspace-billing-organization.ts";
 import { createStagingIdentityPortal } from "./staging-identity-portal.ts";
@@ -19,6 +20,7 @@ import { verifyAuthStagingOwnerSchema } from "./auth-owner-bundle.ts";
 import { createRequestPhaseDiagnostics } from "../../../accounts/service/src/request-phase-diagnostics.ts";
 export type { AuthStagingOwnerPorts } from "./auth-owner-bundle.ts";
 type AccountsWorker = ReturnType<typeof createCloudflareWorker<AuthEnv>>;
+type ExecutionScope = { waitUntil(promise: Promise<unknown>): void };
 export type AuthStagingPrivateProofOwner = Readonly<{
   assertReady(env: AuthEnv): Promise<void>;
   resolve(env: AuthEnv): Promise<PrivateAccountsFinancialSourceFacade>;
@@ -35,6 +37,7 @@ const REQUIRED_BINDINGS = [
   "TAKOSUMI_CONTROL_DB",
   "TAKOSUMI_VERSION_METADATA",
 ] as const;
+const SCHEMA_DEADLINE_MS = 5_000;
 const BASE_REQUIRED_SECRETS = [
   "TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK", "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET",
   "TAKOSUMI_ACCOUNT_SESSION_HASH_SALT",
@@ -68,34 +71,34 @@ export function createAuthWorker(dependencies: {
   const sourceObserver = dependencies.financialSourceOrigin?.observe;
   const verifySchema = dependencies.verifySchema ?? verifyAuthStagingOwnerSchema;
   const suppliedAccounts = dependencies.accounts;
-  // D1 work cannot be forcibly cancelled. Keep at most one pending read-only
-  // verification per env; a timed-out caller never starts a parallel attempt.
-  const schemaAttempts = new WeakMap<AuthEnv, Promise<void>>();
+  // D1 work cannot be forcibly cancelled. Concurrent requests share one
+  // read-only verification per env. The runtime drops that work together with
+  // the request that began it, so it may never settle: an old one is replaced.
+  const schemaAttempts = new WeakMap<AuthEnv, { readonly startedAt: number; readonly verification: Promise<void> }>();
   const phaseDiagnostics = new WeakMap<AuthEnv, ReturnType<typeof createRequestPhaseDiagnostics>>();
-  const schemaForRequest = (env: AuthEnv, request: Request): Promise<void> => {
+  const schemaForRequest = (env: AuthEnv, request: Request, context?: ExecutionScope): Promise<void> => {
     let factory = phaseDiagnostics.get(env);
     if (!factory) {
       factory = createRequestPhaseDiagnostics({ environment: env.TAKOSUMI_ENVIRONMENT, enabled: env.TAKOSUMI_REQUEST_PHASE_DIAGNOSTICS });
       phaseDiagnostics.set(env, factory);
     }
-    return factory.forRequest(request).measure("issuer_schema", () => schemaFor(env));
+    return factory.forRequest(request).measure("issuer_schema", () => schemaFor(env, context));
   };
-  const schemaFor = (env: AuthEnv): Promise<void> => {
-    const existing = schemaAttempts.get(env);
-    if (existing) return existing;
-    const verification = Promise.resolve().then(() => verifySchema(env));
-    const attempt = withReadinessDeadline(verification);
-    schemaAttempts.set(env, attempt);
-    // After the shared deadline expires, reuse that rejection until the real
-    // D1 flight settles. New callers neither allocate another timer nor attach
-    // another subscriber to a permanently pending native operation.
-    void attempt.catch(() => {});
-    void verification.then(() => {
-      if (schemaAttempts.get(env) === attempt) schemaAttempts.delete(env);
-    }, () => {
-      if (schemaAttempts.get(env) === attempt) schemaAttempts.delete(env);
-    });
-    return attempt;
+  const schemaFor = (env: AuthEnv, context?: ExecutionScope): Promise<void> => {
+    let attempt = schemaAttempts.get(env);
+    if (!attempt || Date.now() - attempt.startedAt >= SCHEMA_DEADLINE_MS) {
+      const started = { startedAt: Date.now(), verification: Promise.resolve().then(() => verifySchema(env)) };
+      const settled = () => {
+        if (schemaAttempts.get(env) === started) schemaAttempts.delete(env);
+      };
+      schemaAttempts.set(env, started);
+      // Keep the work alive for the requests that join it, also if this one ends.
+      const done = started.verification.then(settled, settled);
+      context?.waitUntil(done);
+      attempt = started;
+    }
+    // Each caller has its own deadline. A timer of another request ends with it.
+    return withReadinessDeadline(attempt.verification);
   };
   const sources = new WeakMap<AuthEnv, AuthStagingOwnerPorts>();
   const ownerBundle = (env: AuthEnv) => {
@@ -175,7 +178,7 @@ export function createAuthWorker(dependencies: {
       if (!owner) throw new FinancialSourceUnavailable("source_unavailable");
       return await owner.resolve(env);
     },
-    async fetch(request: Request, env: AuthEnv, context?: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
+    async fetch(request: Request, env: AuthEnv, context?: ExecutionScope): Promise<Response> {
       const target = resolveAuthTarget(env);
       try {
         assertAuthTargetVariables(env);
@@ -199,14 +202,14 @@ export function createAuthWorker(dependencies: {
       } else if (url.pathname === "/readyz") {
         if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
         try {
-          await schemaFor(env);
+          await schemaFor(env, context);
           response = Response.json({ ok: true, accountsSchemaHead: 5, control: "canonical-predeployed" });
         } catch {
           response = Response.json({ error: "auth_staging_unavailable" }, { status: 503 });
         }
       } else if (/^\/identity-merges\/imrg_[a-f0-9-]{36}\/contexts$/u.test(url.pathname)) {
         try {
-          await schemaFor(env);
+          await schemaFor(env, context);
           response = await createStagingIdentityPortal({
             issuer: target.issuer,
             accountsHandler: (portalRequest) => accounts.fetch(portalRequest, env, context),
@@ -216,14 +219,23 @@ export function createAuthWorker(dependencies: {
         }
       } else if (url.pathname === "/account" && parsePasswordAuthMode(env.TAKOSUMI_ACCOUNTS_PASSWORD_AUTH) !== "disabled") {
         try {
-          await schemaForRequest(env, request);
+          await schemaForRequest(env, request, context);
           response = await handleStagingSignInMethods(request, (accountRequest) => accounts.fetch(accountRequest, env, context));
         } catch {
           response = Response.json({ error: "auth_staging_unavailable" }, { status: 503 });
         }
+      } else if (url.pathname === "/sign-out") {
+        // The page itself says when the sign-out could not be confirmed.
+        response = await handleSignOutPage({
+          request, issuer: target.issuer, clients: target.clients,
+          accountsHandler: async (accountRequest) => {
+            await schemaForRequest(env, request, context);
+            return await accounts.fetch(accountRequest, env, context);
+          },
+        });
       } else if (url.pathname === "/sign-in" || issuerPath(url.pathname)) {
         try {
-          await schemaForRequest(env, request);
+          await schemaForRequest(env, request, context);
           response = url.pathname === "/sign-in"
             ? (await handleStagingLoginPortal({request,issuer:target.issuer,accountsHandler:(providerRequest)=>accounts.fetch(providerRequest,env,context)}))!
             : await accounts.fetch(request, env, context);
@@ -241,7 +253,7 @@ export function createAuthWorker(dependencies: {
       }
       return new Response(request.method === "HEAD" ? null : response.body, { status: response.status, headers });
     },
-    async scheduled(event: {cron:string}, env: AuthEnv): Promise<void> {
+    async scheduled(event: {cron:string}, env: AuthEnv, execution?: ExecutionScope): Promise<void> {
       // A scheduled event has no browser URL; target and environment guards
       // therefore run independently before any schema/store/owner work.
       if (event.cron !== AUTH_STAGING_RETRY_CRON) return;
@@ -250,7 +262,7 @@ export function createAuthWorker(dependencies: {
         assertAuthTargetVariables(env);
         if (REQUIRED_BINDINGS.some((name)=>env[name]===null||env[name]===undefined) ||
           [...BASE_REQUIRED_SECRETS,...target.requiredClientSecrets,...assertAuthTargetUpstreams(env.TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS,target.issuer)].some((name)=>typeof env[name]!=="string"||!(env[name] as string).trim())) return;
-        await schemaFor(env);
+        await schemaFor(env, execution);
         const context = runtimeContext(env);
         // Configuration readback is not an execution heartbeat. Only this
         // guarded, real scheduled closure supplies the trusted invocation.
@@ -291,7 +303,7 @@ async function withReadinessDeadline(operation: Promise<void>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([operation, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("auth_staging_readiness_timeout")), 5_000);
+      timer = setTimeout(() => reject(new Error("auth_staging_readiness_timeout")), SCHEMA_DEADLINE_MS);
     })]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
