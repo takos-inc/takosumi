@@ -194,12 +194,26 @@ export interface InterfaceCredentialIssuer {
   }>;
 }
 
+/**
+ * Says whether the owner of an Interface controls its OAuth2 resource. `true`
+ * and `false` are answers. `undefined` means that nobody here could know, and
+ * a thrown error that somebody could but gave no answer now.
+ */
 export type InterfaceOAuth2ResourceAuthorizer = (input: {
   readonly workspaceId: string;
   readonly interfaceId: string;
   readonly ownerRef: Interface["metadata"]["ownerRef"];
   readonly resource: string;
-}) => boolean | Promise<boolean>;
+}) => boolean | undefined | Promise<boolean | undefined>;
+
+type OAuth2ResourceProof = "proven" | "denied" | "unanswered" | "unknown";
+/** One pass over an Interface asks for each address once. */
+type OAuth2ResourceProofs = Map<string, Promise<OAuth2ResourceProof>>;
+
+/** An authority for the address exists, but it did not answer. Ask it again. */
+export const OAUTH2_RESOURCE_UNANSWERED = "OAuthResourceAuthorityUnanswered";
+/** No authority for the address exists here. */
+const OAUTH2_RESOURCE_UNKNOWN = "OAuthResourceAuthorityUnavailable";
 
 export interface InterfaceBindingDeliveryReadinessInput {
   readonly iface: Interface;
@@ -218,6 +232,11 @@ export type InterfaceBindingDeliveryHandler = (
 ) =>
   | InterfaceBindingDeliveryReadiness
   | Promise<InterfaceBindingDeliveryReadiness>;
+
+type CoreBindingDeliveryHandler = (
+  input: InterfaceBindingDeliveryReadinessInput,
+  proofs: OAuth2ResourceProofs,
+) => ReturnType<InterfaceBindingDeliveryHandler>;
 
 export type InterfaceBindingDeliveryHandlerRegistry = Readonly<
   Record<string, InterfaceBindingDeliveryHandler>
@@ -370,7 +389,7 @@ export class InterfaceService {
   readonly #oauth2ResourceAuthorizer?: InterfaceOAuth2ResourceAuthorizer;
   readonly #bindingDeliveryHandlers: ReadonlyMap<
     string,
-    InterfaceBindingDeliveryHandler
+    CoreBindingDeliveryHandler
   >;
   readonly #ownerExists?: InterfaceServiceOptions["ownerExists"];
   readonly #ownerReady?: InterfaceServiceOptions["ownerReady"];
@@ -1578,13 +1597,8 @@ export class InterfaceService {
       );
     }
     if (
-      !this.#oauth2ResourceAuthorizer ||
-      !(await oauth2ResourceAuthorized(this.#oauth2ResourceAuthorizer, {
-        workspaceId,
-        interfaceId: iface.metadata.id,
-        ownerRef: iface.metadata.ownerRef,
-        resource,
-      }))
+      (await oauth2ResourceProof(this.#oauth2ResourceAuthorizer, iface, resource)) !==
+      "proven"
     ) {
       throw new InterfaceServiceError(
         "failed_precondition",
@@ -1683,13 +1697,11 @@ export class InterfaceService {
     });
     const currentBinding = await this.#stores.bindings.get(binding.metadata.id);
     const resourceStillAuthorized =
-      this.#oauth2ResourceAuthorizer !== undefined &&
-      (await oauth2ResourceAuthorized(this.#oauth2ResourceAuthorizer, {
-        workspaceId,
-        interfaceId: currentInterface.metadata.id,
-        ownerRef: currentInterface.metadata.ownerRef,
+      (await oauth2ResourceProof(
+        this.#oauth2ResourceAuthorizer,
+        currentInterface,
         resource,
-      }));
+      )) === "proven";
     const resourceClaimStillCurrent =
       (await this.#claimOAuth2Resource(currentInterface, resource)) ===
       "claimed";
@@ -1821,17 +1833,20 @@ export class InterfaceService {
         iface.status.phase !== "Resolved" ||
         iface.status.resolvedRevision !== input.interfaceResolvedRevision ||
         resolvedOAuth2Resource(iface) !== resource ||
-        ownerCapsuleId !== input.capsuleId ||
-        !this.#oauth2ResourceAuthorizer ||
-        !(await oauth2ResourceAuthorized(this.#oauth2ResourceAuthorizer, {
-          workspaceId,
-          interfaceId,
-          ownerRef: iface.metadata.ownerRef,
-          resource,
-        }))
+        ownerCapsuleId !== input.capsuleId
       ) {
         return false;
       }
+      // The shared issuer runs in a host of its own, where nobody can ask about
+      // the address. The host that issued this token proved it twice within the
+      // last minute, and everything else is still compared below. A host that
+      // can ask accepts only a proof.
+      const proof = await oauth2ResourceProof(
+        this.#oauth2ResourceAuthorizer,
+        iface,
+        resource,
+      );
+      if (proof !== "proven" && proof !== "unknown") return false;
       const binding = await this.#stores.bindings.get(bindingId);
       const bindingCurrent =
         binding !== undefined &&
@@ -2547,11 +2562,13 @@ export class InterfaceService {
       );
     }
     const now = this.#now();
+    const proofs: OAuth2ResourceProofs = new Map();
     const readiness = await bindingReadiness(
       iface,
       request.delivery,
       request.subjectRef,
       this.#bindingDeliveryHandlers,
+      proofs,
     );
     // The durable owner/resource claim is written only after the Binding row
     // exists. Until #refreshBinding wins that CAS, OAuth delivery is not Ready.
@@ -2632,7 +2649,7 @@ export class InterfaceService {
         deliveryType: record.spec.delivery.type,
       },
     });
-    await this.#refreshBinding(record.metadata.id, authorityFence);
+    await this.#refreshBinding(record.metadata.id, authorityFence, proofs);
     await this.#projectInterface(await this.get(interfaceId));
     return await this.getBinding(interfaceId, record.metadata.id);
   }
@@ -2642,6 +2659,34 @@ export class InterfaceService {
   ): Promise<readonly InterfaceBinding[]> {
     await this.get(interfaceId);
     return this.#stores.bindings.listByInterface(interfaceId);
+  }
+
+  /**
+   * Whether this app offers an Interface that other apps cannot use yet,
+   * because no grant could be made for it, as for an address without a proof.
+   */
+  async capsuleOfferUnavailable(
+    workspaceId: string,
+    capsuleId: string,
+  ): Promise<boolean> {
+    const offered = (
+      await this.#stores.interfaces.list({
+        workspaceId,
+        ownerKind: "Capsule",
+        ownerId: capsuleId,
+        phase: "Resolved",
+      })
+    ).filter((iface) => iface.spec.access.resourceUriInput);
+    const bindings = await Promise.all(
+      offered.map(({ metadata }) =>
+        this.#stores.bindings.listByInterface(metadata.id),
+      ),
+    );
+    return bindings.flat().some(
+      (binding) =>
+        isOAuth2Delivery(binding.spec.delivery.type) &&
+        binding.status.phase === "NotReady",
+    );
   }
 
   /**
@@ -2926,8 +2971,9 @@ export class InterfaceService {
     authorityFence?: InterfaceAuthorityWriteFence,
   ): Promise<void> {
     const bindings = await this.#stores.bindings.listByInterface(interfaceId);
+    const proofs: OAuth2ResourceProofs = new Map();
     for (const binding of bindings) {
-      await this.#refreshBinding(binding.metadata.id, authorityFence);
+      await this.#refreshBinding(binding.metadata.id, authorityFence, proofs);
     }
   }
 
@@ -2971,6 +3017,7 @@ export class InterfaceService {
   async #refreshBinding(
     bindingId: string,
     authorityFence?: InterfaceAuthorityWriteFence,
+    proofs: OAuth2ResourceProofs = new Map(),
   ): Promise<void> {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const current = await this.#stores.bindings.get(bindingId);
@@ -2981,7 +3028,18 @@ export class InterfaceService {
         current.spec.delivery,
         current.spec.subjectRef,
         this.#bindingDeliveryHandlers,
+        proofs,
       );
+      // Without an answer, the last one about this revision stands. Otherwise
+      // a short silence would end a grant that nothing asks about again. Each
+      // token still needs a proof of its own.
+      if (
+        (readiness.reason === OAUTH2_RESOURCE_UNANSWERED ||
+          readiness.reason === OAUTH2_RESOURCE_UNKNOWN) &&
+        current.status.phase === "Ready" &&
+        current.status.observedInterfaceRevision === iface.status.resolvedRevision
+      )
+        return;
       if (readiness.ready && isOAuth2Delivery(current.spec.delivery.type)) {
         const resource = resolvedOAuth2Resource(iface);
         const claim = resource
@@ -3093,8 +3151,6 @@ export class InterfaceService {
     }
     const claimedBy = await this.#stores.interfaces.findOAuth2ResourceClaim({
       workspaceId: iface.metadata.workspaceId,
-      ownerKind: iface.metadata.ownerRef.kind,
-      ownerId: iface.metadata.ownerRef.id,
       resource,
     });
     return claimedBy && claimedBy !== iface.metadata.id
@@ -3406,7 +3462,8 @@ async function bindingReadiness(
   iface: Interface,
   delivery: InterfaceBinding["spec"]["delivery"],
   subjectRef: InterfaceBinding["spec"]["subjectRef"],
-  handlers: ReadonlyMap<string, InterfaceBindingDeliveryHandler>,
+  handlers: ReadonlyMap<string, CoreBindingDeliveryHandler>,
+  proofs: OAuth2ResourceProofs,
 ): Promise<InterfaceBindingDeliveryReadiness> {
   if (iface.status.phase !== "Resolved") {
     return { ready: false, reason: "InterfaceNotReady" };
@@ -3414,7 +3471,7 @@ async function bindingReadiness(
   const handler = handlers.get(delivery.type);
   if (!handler) return { ready: false, reason: "UnsupportedDelivery" };
   try {
-    return await handler({ iface, delivery, subjectRef });
+    return await handler({ iface, delivery, subjectRef }, proofs);
   } catch {
     // A host adapter is outside the durable state machine. Never let a plugin
     // exception accidentally preserve or create a Ready grant.
@@ -3427,8 +3484,8 @@ function createBindingDeliveryHandlerRegistry(input: {
   readonly appDataConfigured?: boolean;
   readonly oauth2ResourceAuthorizer?: InterfaceOAuth2ResourceAuthorizer;
   readonly additional?: InterfaceBindingDeliveryHandlerRegistry;
-}): ReadonlyMap<string, InterfaceBindingDeliveryHandler> {
-  const handlers = new Map<string, InterfaceBindingDeliveryHandler>();
+}): ReadonlyMap<string, CoreBindingDeliveryHandler> {
+  const handlers = new Map<string, CoreBindingDeliveryHandler>();
   // `none` delivers nothing to the subject. A `capability:` reference is
   // therefore still valid here: the host resolves it internally when it
   // materializes the subject's runtime, and the subject never receives it.
@@ -3439,7 +3496,7 @@ function createBindingDeliveryHandlerRegistry(input: {
       ? { ready: true, reason: "Resolved" }
       : { ready: false, reason: "UnsupportedDeliveryConfiguration" },
   );
-  const oauth2Handler: InterfaceBindingDeliveryHandler = async ({ iface, delivery, subjectRef }) => {
+  const oauth2Handler: CoreBindingDeliveryHandler = async ({ iface, delivery, subjectRef }, proofs) => {
     if (
       subjectRef.kind !== "Principal" ||
       delivery.credentialRef !== undefined ||
@@ -3452,24 +3509,25 @@ function createBindingDeliveryHandlerRegistry(input: {
     if (!resource) {
       return { ready: false, reason: "OAuthResourceUnavailable" };
     }
-    if (!input.oauth2ResourceAuthorizer) {
-      return { ready: false, reason: "OAuthResourceAuthorityUnavailable" };
+    let proof = proofs.get(resource);
+    if (!proof) {
+      proof = oauth2ResourceProof(input.oauth2ResourceAuthorizer, iface, resource);
+      proofs.set(resource, proof);
     }
-    if (
-      !(await oauth2ResourceAuthorized(input.oauth2ResourceAuthorizer, {
-        workspaceId: iface.metadata.workspaceId,
-        interfaceId: iface.metadata.id,
-        ownerRef: iface.metadata.ownerRef,
-        resource,
-      }))
-    ) {
-      return { ready: false, reason: "OAuthResourceUnauthorized" };
+    switch (await proof) {
+      case "proven":
+        return { ready: true, reason: "Resolved" };
+      case "denied":
+        return { ready: false, reason: "OAuthResourceUnauthorized" };
+      case "unanswered":
+        return { ready: false, reason: OAUTH2_RESOURCE_UNANSWERED };
+      case "unknown":
+        return { ready: false, reason: OAUTH2_RESOURCE_UNKNOWN };
     }
-    return { ready: true, reason: "Resolved" };
   };
   handlers.set("oauth2", oauth2Handler);
-  handlers.set(INTERFACE_APP_DATA_DELIVERY, (input_) => input.appDataConfigured
-    ? oauth2Handler(input_) : { ready: false, reason: "AppDataAuthorityUnavailable" });
+  handlers.set(INTERFACE_APP_DATA_DELIVERY, (input_, proofs) => input.appDataConfigured
+    ? oauth2Handler(input_, proofs) : { ready: false, reason: "AppDataAuthorityUnavailable" });
   // Final Plan v1alpha1 deliberately reserves this exact public token for a
   // future ServiceAccount workload identity implementation. A generic host
   // handler may add another namespaced delivery token, but it must not make
@@ -3498,14 +3556,23 @@ function createBindingDeliveryHandlerRegistry(input: {
   return handlers;
 }
 
-async function oauth2ResourceAuthorized(
-  authorizer: InterfaceOAuth2ResourceAuthorizer,
-  input: Parameters<InterfaceOAuth2ResourceAuthorizer>[0],
-): Promise<boolean> {
+async function oauth2ResourceProof(
+  authorizer: InterfaceOAuth2ResourceAuthorizer | undefined,
+  iface: Interface,
+  resource: string,
+): Promise<OAuth2ResourceProof> {
+  if (!authorizer) return "unknown";
   try {
-    return (await authorizer(input)) === true;
+    const answer = await authorizer({
+      workspaceId: iface.metadata.workspaceId,
+      interfaceId: iface.metadata.id,
+      ownerRef: iface.metadata.ownerRef,
+      resource,
+    });
+    if (answer === undefined) return "unknown";
+    return answer === true ? "proven" : "denied";
   } catch {
-    return false;
+    return "unanswered";
   }
 }
 
@@ -3728,6 +3795,6 @@ function isMissingInterfaceOwner(error: unknown): boolean {
   return (error instanceof InterfaceServiceError || error instanceof OpenTofuControllerError) && error.code === "not_found";
 }
 
-function isOAuth2Delivery(type: string): boolean {
+export function isOAuth2Delivery(type: string): boolean {
   return type === "oauth2" || type === INTERFACE_APP_DATA_DELIVERY;
 }

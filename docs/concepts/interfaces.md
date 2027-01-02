@@ -214,6 +214,9 @@ The token you get back behaves as follows.
 - **It expires within 60 seconds and has no refresh token.** Ask for a new one when needed
 - Its reach is limited to the permission you requested and the audience the Interface
   names
+- The host issues a token only while it can prove that the address belongs to an app of
+  this app's owner. It asks again for every token. Until then the Binding is `NotReady`:
+  other apps cannot use the Interface yet, and the app itself keeps working
 - The issuing host owns the token string format. The bundled Accounts host uses a
   `taksrv_` prefix, but clients must not branch on that prefix
 

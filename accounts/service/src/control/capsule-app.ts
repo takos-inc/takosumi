@@ -531,7 +531,7 @@ export async function readCapsuleAppView(
       : {}),
     ...(signInRecovery ? { signInRecovery } : {}),
     ...(configuredModulePath ? { configuredModulePath } : {}),
-    links: { uses: overview.view.links.uses.map(enrich), usedBy: overview.view.links.usedBy.map(enrich) },
+    links: { ...overview.view.links, uses: overview.view.links.uses.map(enrich), usedBy: overview.view.links.usedBy.map(enrich) },
     version,
     uninstall: {
       ...uninstall,
@@ -870,9 +870,10 @@ async function readAppLinks(
   const listOutgoing = service.listCapsuleInterfaceLinks.bind(service);
   const listIncoming = service.listProviderCapsuleInterfaceLinks?.bind(service);
   const getInterface = service.get.bind(service);
-  const [outgoing, incoming] = await Promise.all([
+  const [outgoing, incoming, offerUnavailable] = await Promise.all([
     listOutgoing(capsule.id),
     homeProjection ? Promise.resolve([]) : listIncoming!(capsule.id),
+    homeProjection ? undefined : service.capsuleOfferUnavailable?.(capsule.workspaceId, capsule.id),
   ]);
   const latest = new Map<string, InterfaceLink>();
   for (const link of outgoing) {
@@ -993,7 +994,9 @@ async function readAppLinks(
     left.consumerCapsuleId.localeCompare(right.consumerCapsuleId) ||
     left.requirementKey.localeCompare(right.requirementKey);
   const visibleIds = new Set([...uses, ...usedBy].flatMap((link) => link.otherApp ? [link.otherApp.capsuleId] : []));
-  return { links: { uses: uses.sort(sort), usedBy: usedBy.sort(sort) }, apps: new Map(apps.filter((app) => visibleIds.has(app.id)).map((app) => [app.id, app])) };
+  return { links: {
+    uses: uses.sort(sort), usedBy: usedBy.sort(sort), ...(offerUnavailable ? { offerUnavailable } : {}),
+  }, apps: new Map(apps.filter((app) => visibleIds.has(app.id)).map((app) => [app.id, app])) };
 }
 
 function linkHealth(

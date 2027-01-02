@@ -249,6 +249,7 @@ async function commitPendingIntent(
   applyRunId: string,
   generation = 1,
   committedAt = COMMITTED_AT,
+  blueprints: readonly CapsuleInterfaceBlueprint[] = [blueprint()],
 ): Promise<CapsuleInterfaceMaterializationIntent> {
   const state: StateVersion = {
     id: `state_${applyRunId}`,
@@ -301,7 +302,7 @@ async function commitPendingIntent(
   };
   const pinned = await pinCapsuleInterfaceBlueprints({
     installConfigId: capsule.installConfigId,
-    blueprints: [blueprint()],
+    blueprints,
   });
   const intent = createCapsuleInterfaceMaterializationIntent({
     applyRunId,
@@ -1803,7 +1804,7 @@ test("Capsule blueprint Interface and Binding identities are deterministic", asy
   expect(first.bindingId).not.toContain("random");
 });
 
-test("the InterfaceService target distinguishes retryable OAuth readiness from durable revocation", async () => {
+test("the InterfaceService target distinguishes a missing OAuth proof from durable revocation", async () => {
   const materializationAuthority = authorityFixture(
     "workspace_target_oauth",
     "capsule_target_oauth",
@@ -1859,10 +1860,7 @@ test("the InterfaceService target distinguishes retryable OAuth readiness from d
     item: bindingItem,
   } as const;
 
-  expect(await target.materializeItem(input)).toEqual({
-    kind: "retry",
-    code: "oauth_authority_unavailable",
-  });
+  expect(await target.materializeItem(input)).toEqual({ kind: "materialized" });
   const [iface] = await service.list({
     workspaceId: baseInput.workspaceId,
     ownerKind: "Capsule",
@@ -1870,11 +1868,187 @@ test("the InterfaceService target distinguishes retryable OAuth readiness from d
     includeRetired: true,
   });
   const [binding] = await service.listBindings(iface!.metadata.id);
+  expect(binding!.status.phase).toBe("NotReady");
   await service.revokeBinding(iface!.metadata.id, binding!.metadata.id);
   expect(await target.materializeItem(input)).toEqual({
     kind: "dead-letter",
     code: "binding_authority_revoked",
   });
+});
+
+/** An app whose MCP endpoint comes before the screen that opens it. */
+async function appWithScreen(
+  store: OpenTofuControlStore,
+  name: string,
+  authorize: () => boolean | undefined,
+) {
+  const { capsule } = await seedCapsuleModel(store, {
+    workspaceId: `workspace_${name}`,
+    capsuleId: `capsule_${name}`,
+    sourceId: `source_${name}`,
+    snapshotId: `snapshot_${name}`,
+    installConfigId: `config_${name}`,
+  });
+  const screen = blueprint("launcher");
+  const intent = await commitPendingIntent(
+    store,
+    capsule,
+    `apply_${name}`,
+    1,
+    COMMITTED_AT,
+    [
+      {
+        ...blueprint("mcp"),
+        bindings: [
+          {
+            key: "installer",
+            subjectRef: { kind: "Principal", id: "principal_installer" },
+            permissions: ["mcp.invoke"],
+            delivery: { type: "oauth2" },
+          },
+        ],
+      },
+      { ...screen, spec: { ...screen.spec, type: "ui.surface", version: "1" } },
+    ],
+  );
+  const clock = { now: CLAIMED_AT };
+  const actions: string[] = [];
+  const interfaces = new InterfaceService({
+    stores: createInMemoryInterfaceStores({
+      materializationAuthority: {
+        isCapsuleInterfaceMaterializationWriteAuthorityCurrent: () => true,
+      },
+      now: () => clock.now,
+    }),
+    resolver: new OutputBackedInterfaceInputResolver({ opentofu: store }),
+    now: () => clock.now,
+    oauth2ResourceAuthorizer: authorize,
+    credentialIssuer: {
+      issuePrincipalOAuth2Token: () => Promise.reject(new Error("unused")),
+    },
+  });
+  const drainer = new CapsuleInterfaceMaterializationIntentDrainer({
+    store,
+    coordination: new InMemoryCapsuleCoordination({
+      now: () => Date.parse(clock.now),
+    }),
+    target: new InterfaceServiceCapsuleMaterializationTarget(interfaces),
+    now: () => clock.now,
+    activity: {
+      record: (event) => Promise.resolve(void actions.push(event.action)),
+    },
+  });
+  const read = async () => {
+    const listed = await interfaces.list({
+      workspaceId: capsule.workspaceId,
+      ownerKind: "Capsule",
+      ownerId: capsule.id,
+      includeRetired: true,
+    });
+    const mcp = listed.find((item) => item.spec.type === "mcp.server");
+    const [grant] = mcp ? await interfaces.listBindings(mcp.metadata.id) : [];
+    return {
+      screens: listed
+        .filter((item) => item.spec.type === "ui.surface")
+        .map((item) => item.status.phase),
+      grant: grant && [grant.status.phase, grant.status.conditions?.[0]?.reason],
+      intent: (await store.getCapsuleInterfaceMaterializationIntent(intent.id))!,
+    };
+  };
+  return { capsule, intent, clock, actions, interfaces, drainer, read };
+}
+
+test("an address that is not proven leaves the screens of the app alone", async () => {
+  for (const [name, authorize, reason] of [
+    ["denied", () => false, "OAuthResourceUnauthorized"],
+    ["nobody_knows", () => undefined, "OAuthResourceAuthorityUnavailable"],
+  ] as const) {
+    const app = await appWithScreen(new InMemoryOpenTofuControlStore(), name, authorize);
+    expect((await app.drainer.drain()).completed, name).toBe(1);
+    expect(await app.read(), name).toMatchObject({
+      screens: ["Resolved"],
+      grant: ["NotReady", reason],
+      intent: { status: "completed" },
+    });
+    expect(app.actions, name).toEqual(["interface_materialization.completed"]);
+  }
+});
+
+test("a missing answer is asked for again, and never holds the screens back", async () => {
+  let answer: boolean | undefined;
+  const app = await appWithScreen(new InMemoryOpenTofuControlStore(), "silent", () => {
+    if (answer === undefined) throw new Error("no answer");
+    return answer;
+  });
+  expect((await app.drainer.drain()).retried).toBe(1);
+  expect(await app.read()).toMatchObject({
+    screens: ["Resolved"],
+    grant: ["NotReady", "OAuthResourceAuthorityUnanswered"],
+    intent: { status: "pending", error: { code: "oauth_authority_unavailable" } },
+  });
+  answer = true;
+  app.clock.now = (await app.read()).intent.nextRetryAt;
+  expect((await app.drainer.drain()).completed).toBe(1);
+  expect((await app.read()).grant).toEqual(["Ready", "Resolved"]);
+  expect(app.actions).toEqual(["interface_materialization.completed"]);
+});
+
+test("an authority that stays silent ends the wait without a problem of the app", async () => {
+  const app = await appWithScreen(new InMemoryOpenTofuControlStore(), "gone", () => {
+    throw new Error("no answer");
+  });
+  for (let attempt = 0; attempt < MATERIALIZATION_MAX_RETRY_ATTEMPTS; attempt += 1) {
+    expect((await app.drainer.drain()).retried).toBe(1);
+    app.clock.now = (await app.read()).intent.nextRetryAt;
+  }
+  expect((await app.drainer.drain()).completed).toBe(1);
+  expect(await app.read()).toMatchObject({
+    screens: ["Resolved"],
+    grant: ["NotReady", "OAuthResourceAuthorityUnanswered"],
+    intent: { status: "completed" },
+  });
+  expect(app.actions).toEqual(["interface_materialization.completed"]);
+});
+
+test("an app that gave up before the address could be proven recovers by itself", async () => {
+  for (const [label, store] of await stores()) {
+    const app = await appWithScreen(store, `gave_up_${label}`, () => true);
+    const other = await appWithScreen(store, `other_${label}`, () => true);
+    // What earlier versions left behind, and a failure that is really one.
+    for (const [intent, code] of [
+      [app.intent, "oauth_authority_unavailable"],
+      [other.intent, "interface_resolution_failed"],
+    ] as const) {
+      const leaseToken = `lease_gave_up_${intent.id}`;
+      await store.claimCapsuleInterfaceMaterializationIntent({
+        intentId: intent.id,
+        leaseToken,
+        claimedAt: CLAIMED_AT,
+        leaseExpiresAt: LEASE_EXPIRES_AT,
+      });
+      await store.settleCapsuleInterfaceMaterializationIntent({
+        id: intent.id,
+        leaseToken,
+        expectedNextItemIndex: 0,
+        settledAt: SETTLED_AT,
+        outcome: { kind: "dead-letter", code, detailDigest: ERROR_DIGEST },
+      });
+    }
+    app.clock.now = new Date(
+      Date.parse(COMMITTED_AT) + 30 * MATERIALIZATION_MAX_RETRY_AGE_MS,
+    ).toISOString();
+    expect((await app.drainer.drain()).completed, label).toBe(1);
+    expect(await app.read(), label).toMatchObject({
+      screens: ["Resolved"],
+      grant: ["Ready", "Resolved"],
+      intent: { status: "completed" },
+    });
+    expect((await other.read()).intent, label).toMatchObject({
+      status: "dead_letter",
+      error: { code: "interface_resolution_failed" },
+    });
+    expect((await app.drainer.drain()).claimed, label).toBe(0);
+  }
 });
 
 test("Interface terminal observers do not reread InstallConfig or write Capsule blueprints", async () => {

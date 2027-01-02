@@ -80,6 +80,7 @@ export const enAppManage: Record<keyof typeof jaAppManage, string> = {
   "app.links.declined": "Declined",
   "app.links.empty": "No apps are linked.",
   "app.links.noCandidates": "No compatible apps are available. Install a compatible app, then choose it here.",
+  "app.links.offerUnavailable": "Other apps can't use this app's features yet.",
   "app.links.pending_approval": "Awaiting approval",
   "app.links.permissions": "Permissions: {permissions}",
   "app.links.provider_not_ready": "The provider's features are currently unavailable.",

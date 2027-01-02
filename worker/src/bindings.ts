@@ -267,8 +267,11 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN?: string;
   /** Operator-reviewed HTTPS origin for payment setup. Never taken from a browser command. */
   readonly TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN?: string;
-  /** Private, explicit Takoserver Account billing RPC for the current browser RP session. */
-  readonly TAKOSUMI_WEB_BILLING?: {
+  /**
+   * Private, explicit Takoserver Control RPC: account billing for the current
+   * browser RP session, and the proof that an app's owner holds its address.
+   */
+  readonly TAKOSUMI_WEB_BILLING?: import("./takoserver_app_address.ts").TakoserverAppAddress & {
     webBilling(input: {
       v: 1;
       subject: string;

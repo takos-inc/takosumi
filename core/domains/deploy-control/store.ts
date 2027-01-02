@@ -4590,6 +4590,14 @@ export interface OpenTofuControlStore
   retryCapsuleInterfaceMaterializationIntent(
     input: RetryCapsuleInterfaceMaterializationIntentInput,
   ): Promise<RetryCapsuleInterfaceMaterializationIntentResult>;
+  /**
+   * Makes every intent that gave up with exactly this error code due again,
+   * with all its attempts. The next claim still compares the app's state.
+   */
+  reopenDeadLetteredCapsuleInterfaceMaterializationIntents(input: {
+    readonly code: string;
+    readonly reopenedAt: string;
+  }): Promise<void>;
 
   commitRestoredState(
     input: CommitRestoredStateInput,
@@ -8637,6 +8645,28 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     }
     this.#capsuleInterfaceMaterializationIntents.set(retried.id, retried);
     return { kind: "updated", intent: retried };
+  }
+
+  reopenDeadLetteredCapsuleInterfaceMaterializationIntents(input: {
+    readonly code: string;
+    readonly reopenedAt: string;
+  }): Promise<void> {
+    for (const [id, current] of this.#capsuleInterfaceMaterializationIntents) {
+      if (current.status !== "dead_letter" || current.error?.code !== input.code) {
+        continue;
+      }
+      const { error: _error, deadLetteredAt: _deadLetteredAt, ...base } = current;
+      void _error;
+      void _deadLetteredAt;
+      this.#capsuleInterfaceMaterializationIntents.set(id, {
+        ...base,
+        status: "pending",
+        attempts: 0,
+        nextRetryAt: input.reopenedAt,
+        updatedAt: input.reopenedAt,
+      });
+    }
+    return Promise.resolve();
   }
 
   async commitRestoredState(

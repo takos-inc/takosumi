@@ -12348,6 +12348,30 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       : { kind: "not-found" };
   }
 
+  async reopenDeadLetteredCapsuleInterfaceMaterializationIntents(input: {
+    readonly code: string;
+    readonly reopenedAt: string;
+  }): Promise<void> {
+    await this.#ensureSchema();
+    const table = schema.capsuleInterfaceMaterializationIntents;
+    await this.#orm
+      .update(table)
+      .set({
+        status: "pending",
+        attempts: 0,
+        nextRetryAt: input.reopenedAt,
+        errorJson: null,
+        deadLetteredAt: null,
+        updatedAt: input.reopenedAt,
+      })
+      .where(
+        and(
+          eq(table.status, "dead_letter"),
+          sql`json_extract(${table.errorJson}, '$.code') = ${input.code}`,
+        ),
+      );
+  }
+
   async getLatestOutput(capsuleId: string): Promise<Output | undefined> {
     const rows = await this.#drizzleManyJson<Output>(
       schema.outputs,
