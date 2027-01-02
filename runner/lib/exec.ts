@@ -23,6 +23,7 @@ import {
   baseCommandEnv,
   openTofuCommandContext,
 } from "./credentials.ts";
+import { confineOpenTofuCommand } from "./file_boundary.ts";
 import { createPhaseHome } from "./phase_home.ts";
 import { noteRunDeadlineReached, remainingRunBudgetMs } from "./run_deadline.ts";
 import { assertSelectedOpenTofuUnchanged, selectedOpenTofu } from "./version_selection.ts";
@@ -426,7 +427,7 @@ export async function runOpenTofuCommand(
       // and the CLI config are reserved and cannot be credential bindings.
       if (options.context?.env.PATH) env.PATH = options.context.env.PATH;
       if (config) env.TF_CLI_CONFIG_FILE = config;
-      return await runCommand(trustedCommand, {
+      return await runConfinedOpenTofu(trustedCommand, {
         ...options,
         context: {
           env,
@@ -434,17 +435,38 @@ export async function runOpenTofuCommand(
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(redactionValues ? { redactionValues } : {}),
         },
-      });
+      }, options.context?.moduleFilePaths ?? []);
     } finally {
       await home.cleanup();
     }
   }
-  return await runCommand(trustedCommand, {
-    ...options,
-    ...(options.context
-      ? { context: openTofuCommandContext(options.context) }
-      : {}),
+  const context = openTofuCommandContext(options.context ?? { env: baseCommandEnv() });
+  return await runConfinedOpenTofu(trustedCommand, { ...options, context }, [
+    ...(context.moduleFilePaths ?? []),
+    ...(context.credentialDirectory ? [context.credentialDirectory] : []),
+  ]);
+}
+
+/** `paths` are the files of this Run that this phase may read besides `cwd`. */
+async function runConfinedOpenTofu(
+  command: readonly string[],
+  options: Parameters<typeof runCommand>[1] & { readonly context: CommandContext },
+  paths: readonly string[],
+): ReturnType<typeof runCommand> {
+  const confined = await confineOpenTofuCommand(command, {
+    cwd: options.cwd,
+    env: options.context.env,
+    paths,
   });
+  if (!confined) return await runCommand(command, options);
+  try {
+    return await runCommand(confined.command, {
+      ...options,
+      context: { ...options.context, env: confined.env },
+    });
+  } finally {
+    await confined.release();
+  }
 }
 
 /**

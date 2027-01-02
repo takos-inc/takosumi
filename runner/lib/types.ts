@@ -168,6 +168,10 @@ export interface CommandContext {
   readonly privateRunFiles?: readonly PrivateRunFileDispatch[];
   /** Private descriptor-file path; projected only at the trusted OpenTofu spawn seam. */
   readonly privateRunFilesFile?: string;
+  /** Source and provider files outside the working directory. OpenTofu may read them. */
+  readonly moduleFilePaths?: readonly string[];
+  /** This phase's credential files. Only commands that receive credentials see them. */
+  readonly credentialDirectory?: string;
   readonly privateRunFileRefreshOwner?: PrivateRunFileRefreshOwner;
   readonly redactionValues?: readonly string[];
   readonly timeoutMs?: number;
