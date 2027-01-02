@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { portableBillingPlan } from "../../e2e/fixture-data.ts";
 import {
   recordedBillingShare, recordedBillingTotal, readWebBillingUsage, webBillingCapMicros, webBillingMoney,
   webBillingNearCap, webBillingPaymentUrl, webBillingRemaining, webBillingRequest, WebBillingError,
@@ -75,6 +76,21 @@ test("remaining cap uses the larger of posted plus reserved and projected totals
   expect(webBillingNearCap({ ...usage, projected: "9.6" })).toBe(true);
   expect(webBillingNearCap({ ...usage, reserved: "9" })).toBe(true);
   expect(webBillingNearCap({ ...usage, maximumMicros: null })).toBe(false);
+});
+
+test("a limit change during running apps is a raise with a highest amount", async () => {
+  const offered = (change: object, more: object = {}) => webBillingRequest(undefined, (async () => Response.json({
+    kind: "state",
+    plan: { ...portableBillingPlan({ state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+      active: { management: true, runtime: true }, available: [], periodEnd: "2027-02-01T00:00:00.000Z",
+      cancelReviews: { management: "end_execution", runtime: "end_hosting" }, ...more }), capChange: change },
+  })) as unknown as typeof fetch);
+  const change = { minimumMicros: 13_000_000, maximumMicros: 1_002_000_000 };
+  expect(await offered(change)).toMatchObject({ plan: { capChange: change } });
+  for (const invalid of [
+    { ...change, minimumMicros: 12_000_000 }, { ...change, minimumMicros: 2_000_000 }, { ...change, maximumMicros: null },
+  ]) await expect(offered(invalid)).rejects.toMatchObject({ code: "invalid_response" });
+  await expect(offered(change, { state: "due" })).rejects.toMatchObject({ code: "invalid_response" });
 });
 
 test("limit review, apply and read replies cannot be interchanged or change the amount", async () => {

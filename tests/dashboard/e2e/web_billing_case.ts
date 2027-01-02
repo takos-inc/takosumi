@@ -677,14 +677,89 @@ export function registerWebBillingCase(mode: string): void {
       await expect.poll(() => calls).toEqual(["cap-review", "resume-options"]);
     });
 
-    test("a running app near its monthly limit says how to raise it", async ({ page }) => {
+    for (const [lang, words] of [["ja", {
+      hint: "上限に達すると、稼働中のアプリの新しい書込みなどが止まります。アプリを動かしたまま、上限を上げられます。",
+      change: "月間上限を変更", input: "新しい月間上限（USD）", range: "$13.00〜$1,002.00 の範囲で設定できます。",
+      only: "アプリの稼働中は、上限を下げられません。", review: "変更内容を確認", apply: "上限を変更",
+      effect: "今期から毎月適用します。変更するだけでは請求されません。上限で止まったアプリは自動で再開します。",
+      done: "月間上限を上げました。上限で止まったアプリは自動で再開します。",
+    }], ["en", {
+      hint: "At the limit, running apps can no longer save new data and may stop. You can raise the limit while they run.",
+      change: "Change monthly limit", input: "New monthly limit (USD)", range: "Choose an amount from $13.00 to $1,002.00.",
+      only: "You cannot lower the limit while apps are running.", review: "Review change", apply: "Change limit",
+      effect: "This limit applies now and in future months. The change itself costs nothing. Apps that stopped at the limit start again automatically.",
+      done: "Monthly limit raised. Apps that stopped at the limit start again automatically.",
+    }]] as const) test(`a customer raises the monthly limit while the apps run (${lang})`, async ({ page }) => {
+      await discovery(page);
+      await page.addInitScript(value => localStorage.setItem("tg_lang", value), lang);
+      await phone(page, iphoneBrowser);
+      const calls: Record<string, unknown>[] = [];
+      let maximumMicros = 12_000_000;
+      const periodEnd = "2027-02-01T00:00:00.000Z";
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", async route => {
+        const request = route.request();
+        if (request.method() === "GET") return route.fulfill({ json: { kind: "state", plan: plan({
+          state: "current", maximumMicros, periodEnd, basePaidMicros: 2_000_000,
+          active: { management: true, runtime: true }, available: [], usage: "9.99", reserved: "0", projected: "11.99",
+          cancelReviews: { management: "end_execution", runtime: "end_hosting" },
+          capChange: { minimumMicros: maximumMicros + 1_000_000, maximumMicros: 1_002_000_000 },
+        }) } });
+        const command = request.postDataJSON();
+        if (command.kind === "resume-options")
+          return route.fulfill({ json: { kind: "resume-options", handoff: null, items: [] } });
+        calls.push(command);
+        if (command.kind === "cap-review") return route.fulfill({ json: {
+          ...command, previousMaximumMicros: maximumMicros, periodEnd, review: "raise_once",
+        } });
+        maximumMicros = command.maximumMicros;
+        return route.fulfill({ json: { kind: "accepted", action: "cap-apply" } });
+      });
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      const hint = panel.getByTestId("web-billing-near-cap");
+      await expect(hint).toHaveText(words.hint);
+      await panel.getByRole("button", { name: words.change, exact: true }).click();
+      const editor = panel.getByTestId("web-billing-cap-editor");
+      await expect(editor).toContainText(words.range);
+      await expect(editor).toContainText(words.only);
+      const amount = editor.getByLabel(words.input);
+      const review = editor.getByRole("button", { name: words.review });
+      for (const invalid of ["11", "12", "12.99", "1002.01"]) {
+        await amount.fill(invalid);
+        await expect(review).toBeDisabled();
+      }
+      await amount.fill("20");
+      await review.click();
+      await expect(editor.getByText("$12.00", { exact: true })).toBeVisible();
+      await expect(editor.getByText("$20.00", { exact: true })).toBeVisible();
+      await expect(editor.getByText(words.effect, { exact: true })).toBeVisible();
+      const shots = process.env.TAKOSUMI_WEB_BILLING_SHOTS_DIR;
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        await page.screenshot({ path: join(shots, `web-limit-raise-${lang}-390.png`) });
+      }
+      await page.setViewportSize({ width: 320, height: 680 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await editor.getByRole("button", { name: words.apply, exact: true }).click();
+      await expect(panel.getByText(words.done, { exact: true })).toBeVisible();
+      await expect(editor).toHaveCount(0);
+      await expect(hint).toHaveCount(0);
+      await expect(panel.locator(".web-billing-cap-current")).toContainText("$20.00");
+      expect(calls).toEqual([
+        { kind: "cap-review", maximumMicros: 20_000_000 },
+        { kind: "cap-apply", maximumMicros: 20_000_000, review: "raise_once" },
+      ]);
+    });
+
+    test("a running app near its monthly limit says what stops, also while a payment is open", async ({ page }) => {
       await discovery(page);
       let projected = "9.5";
       let runtime = true;
+      let state: "current" | "pending" | "failed" = "current";
       await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route =>
         route.request().method() === "GET"
           ? route.fulfill({ json: { kind: "state", plan: plan({
-            state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+            state, maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
             active: { management: true, runtime }, available: runtime ? [] : ["runtime"],
             usage: (Number(projected) - 2).toFixed(1), reserved: "0", projected,
           }) } })
@@ -696,7 +771,12 @@ export function registerWebBillingCase(mode: string): void {
       await expect(hint).toHaveCount(0);
       projected = "11.5";
       await page.reload();
-      await expect(hint).toContainText("上限を変えて契約し直して");
+      await expect(hint).toHaveText("上限に達すると、稼働中のアプリの新しい書込みなどが止まります。");
+      for (state of ["pending", "failed"] as const) {
+        await page.reload();
+        await expect(hint).toHaveText("支払いが終わると、月間上限を上げられます。");
+      }
+      state = "current";
       // Without running apps the limit has its own edit button.
       runtime = false;
       await page.reload();

@@ -167,6 +167,15 @@ test("monthly limit review has one exact owner and never accepts change fields f
     capChange: { minimumMicros: 2_000_000, maximumMicros: null } };
   const read = (item: object) => handlePlatformWebBillingRequest(f.get(), reply({ kind: "state", plan: item }), f.authenticate);
   expect((await read(current)).status).toBe(200);
+  const running = { ...current, maximumMicros: 12_000_000, active: { management: true, runtime: true },
+    capChange: { minimumMicros: 13_000_000, maximumMicros: 1_002_000_000 } };
+  expect((await read(running)).status).toBe(200);
+  // While apps run only a raise with a highest amount can be offered.
+  for (const item of [{ ...running, state: "pending" },
+    { ...running, capChange: { minimumMicros: 12_000_000, maximumMicros: 1_002_000_000 } },
+    { ...running, capChange: { minimumMicros: 2_000_000, maximumMicros: 1_002_000_000 } },
+    { ...running, capChange: { minimumMicros: 13_000_000, maximumMicros: null } },
+  ]) expect((await read(item)).status).toBe(503);
   for (const item of [{ ...current, state: "pending" }, { ...current, active: { management: true, runtime: true } },
     { ...current, capChange: { minimumMicros: 1_000_000, maximumMicros: null } },
     { ...current, capChange: { minimumMicros: 2_000_000, maximumMicros: 2_000_001 } },

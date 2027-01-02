@@ -119,7 +119,7 @@ function errorKey(error: unknown): string {
 }
 
 /** Shared amounts, without checkout controls or service links. */
-function BillingTotals(props: { usage: WebBillingUsage; runningApps?: boolean; canChangeCap?: boolean; onCapChange?: () => void; capChangeBusy?: boolean }) {
+function BillingTotals(props: { usage: WebBillingUsage; runningApps?: boolean; capOffered?: boolean; canChangeCap?: boolean; onCapChange?: () => void; capChangeBusy?: boolean }) {
   const share = () => recordedBillingShare(props.usage);
   const remaining = () => props.usage.state === "current" ? webBillingRemaining(props.usage) : undefined;
   return (
@@ -153,9 +153,11 @@ function BillingTotals(props: { usage: WebBillingUsage; runningApps?: boolean; c
           )}</Show>
         </div>
       </Show>
-      {/* A running-apps contract fixes its limit, so there is no edit button. */}
-      <Show when={props.usage.state === "current" && props.runningApps && webBillingNearCap(props.usage)}>
-        <p class="web-billing-muted" role="status" data-testid="web-billing-near-cap">{t("billing.web.nearCap")}</p>
+      <Show when={props.runningApps && webBillingNearCap(props.usage)}>
+        <p class="web-billing-muted" role="status" data-testid="web-billing-near-cap">
+          {t(props.usage.state !== "current" ? "billing.web.nearCapPayment"
+            : props.capOffered ? "billing.web.nearCapRaise" : "billing.web.nearCap")}
+        </p>
       </Show>
     </>
   );
@@ -751,7 +753,8 @@ export default function WebBillingPanel(props: {
           <>
             <Show when={!quote() && !isNew(current())}>
               <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
-                <BillingTotals usage={current()} runningApps={current().active.runtime} capChangeBusy={busy()}
+                <BillingTotals usage={current()} runningApps={current().active.runtime}
+                  capOffered={!!current().capChange} capChangeBusy={busy()}
                   canChangeCap={canEditCap() && validCap()}
                   onCapChange={openCapEditor} />
                 <Show when={current().breakdown || current().basePaidMicros > 0 || current().usage !== "0"}>
@@ -798,7 +801,9 @@ export default function WebBillingPanel(props: {
               </div>
             </Show>
             <Show when={capChanged()}>
-              <p class="web-billing-muted" role="status">{t("billing.web.capChanged")}</p>
+              <p class="web-billing-muted" role="status">
+                {t(current().active.runtime ? "billing.web.capRaised" : "billing.web.capChanged")}
+              </p>
             </Show>
             <Show when={capEditorOpen() && current().capChange && current().maximumMicros !== null}>
               <section class="web-billing-cap-editor" aria-label={t("billing.web.capReviewTitle")} data-testid="web-billing-cap-editor">
@@ -815,13 +820,16 @@ export default function WebBillingPanel(props: {
                         })}
                     </p>
                   )}</Show>
+                  <Show when={current().active.runtime}>
+                    <p class="web-billing-muted" id="web-billing-cap-change-up">{t("billing.web.capChangeUpOnly")}</p>
+                  </Show>
                   <label class="web-billing-cap" for="web-billing-cap-change">
                     <span>{t("billing.web.capChangeInput")}</span>
                     <span><b>$</b><input id="web-billing-cap-change" type="text" inputmode="decimal"
                       autocomplete="off" value={capDraft()} disabled={busy()}
                       onInput={event => { setCapDraft(event.currentTarget.value); setCapReview(undefined); setCapChanged(false); }}
                       aria-invalid={!!capDraft() && parsedCapDraft() !== current().maximumMicros && !validCapChange()}
-                      aria-describedby="web-billing-cap-change-range web-billing-cap-change-help" /></span>
+                      aria-describedby={`web-billing-cap-change-range ${current().active.runtime ? "web-billing-cap-change-up " : ""}web-billing-cap-change-help`} /></span>
                   </label>
                   <p id="web-billing-cap-change-help" class="web-billing-muted" classList={{
                     "web-billing-error": !!capDraft() && parsedCapDraft() !== current().maximumMicros && !validCapChange(),
@@ -836,7 +844,9 @@ export default function WebBillingPanel(props: {
                     <div><dt>{t("billing.web.projected")}</dt><dd>{recorded()?.exact ?? t("billing.web.unknown")}</dd></div>
                     <div><dt>{t("billing.web.heldSeparately")}</dt><dd>{money(current().reserved)}</dd></div>
                   </dl>
-                  <p class="web-billing-muted">{t("billing.web.capChangeEffect")}</p>
+                  <p class="web-billing-muted">
+                    {t(current().active.runtime ? "billing.web.capRaiseEffect" : "billing.web.capChangeEffect")}
+                  </p>
                 </>}</Show>
                 <div class="web-billing-actions">
                   <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}

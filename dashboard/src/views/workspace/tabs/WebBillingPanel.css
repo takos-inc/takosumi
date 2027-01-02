@@ -97,6 +97,7 @@
   font-size: var(--tg-fs-sm);
 }
 .web-billing-period span { text-wrap: balance; }
+.web-billing-summary > .web-billing-muted { grid-column: 1 / -1; }
 .web-billing .web-billing-cap-current { text-align: right; }
 .web-billing .web-billing-cap-edit { justify-self: end; margin: -.2rem -.25rem -.55rem; }
 .web-billing-cap-editor {

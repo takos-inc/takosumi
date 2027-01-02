@@ -150,8 +150,11 @@ function validPlan(value: unknown): value is WebBillingPlan {
       change.minimumMicros < value.baseMicros ||
       (change.maximumMicros !== null && (!positiveCents(change.maximumMicros) ||
         change.maximumMicros < change.minimumMicros)) ||
-      !canonicalIsoDate(value.periodEnd) || value.active.runtime !== false ||
+      !canonicalIsoDate(value.periodEnd) ||
       (value.state !== "current" && value.state !== "stopped")) return false;
+    // While apps run the limit can only go up, to a known highest amount.
+    if (value.active.runtime !== false && (value.active.runtime !== true || value.state !== "current" ||
+      change.minimumMicros <= value.maximumMicros || change.maximumMicros === null)) return false;
   }
   const range = value.runtimeCap;
   if (range !== undefined && (!object(range) || Object.keys(range).length !== 2 ||
