@@ -94,8 +94,11 @@ function safePlan(value: unknown): boolean {
       !positiveCents(change.minimumMicros) || change.minimumMicros < value.baseMicros ||
       (change.maximumMicros !== null && (!positiveCents(change.maximumMicros) ||
         change.maximumMicros < change.minimumMicros)) ||
-      !date(value.periodEnd) || !object(value.active) || value.active.runtime !== false ||
+      !date(value.periodEnd) || !object(value.active) ||
       (value.state !== "current" && value.state !== "stopped")) return false;
+    // While apps run the limit can only go up, to a known highest amount.
+    if (value.active.runtime !== false && (value.active.runtime !== true || value.state !== "current" ||
+      change.minimumMicros <= value.maximumMicros || change.maximumMicros === null)) return false;
   }
   if (value.runtimeCap !== undefined) {
     const range = value.runtimeCap;
