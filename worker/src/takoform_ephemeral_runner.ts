@@ -775,6 +775,7 @@ export function createTakoformEphemeralRunnerManager(
             env: {
               PORT: "8080",
               TAKOSUMI_RUNNER_START_SERVER: "1",
+              TAKOSUMI_RUNNER_FILE_BOUNDARY: "required",
               TAKOSUMI_OPENTOFU_RUNNER: "takoform-container",
             },
             requiredSecrets: [RUNNER_AUTH_SECRET_NAME],

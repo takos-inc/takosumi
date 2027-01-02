@@ -2153,6 +2153,7 @@ test("OpenTofu runner Durable Object forwards non-secret performance env to the 
     "/cache/providers",
   );
   assert.equal(runner.envVars.TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL, "1");
+  assert.equal(runner.envVars.TAKOSUMI_RUNNER_FILE_BOUNDARY, "required");
 });
 
 test("OpenTofu runner Durable Object keeps a minimum activity grace while startup is in flight", () => {
