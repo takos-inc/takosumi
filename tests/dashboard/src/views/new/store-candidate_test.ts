@@ -67,12 +67,12 @@ test("published releases with their own resources, repository or path are offere
   const { VITE_TAKOSUMI_STORE_RELEASES: releases, VITE_TAKOSUMI_STORE_CANDIDATES: rehearsals } =
     platformDashboardBuildEnvironment("staging");
   for (const [listingId, repository, root, tag, commit, installerMcp] of [
-    ["tako/yurucommu", "yurucommu", path, "v2.5.12", "8c8271e52505b0092b997db01d1d0538b993c2dc", false],
-    ["tako/yurumeet", "yurumeet", path, "v0.2.9", "c2e2cd058f9a82f7dc610d0ab7365d977e71ca35", false],
-    ["tako/takos", "takos", path, "v0.12.14", "410463788508c64bc66ef23e1d6e115689a094e6", false],
+    ["tako/yurucommu", "yurucommu", path, "v2.5.13", "1a3c882b0f89b0751669576fdd8645f87c31eec4", false],
+    ["tako/yurumeet", "yurumeet", path, "v0.2.10", "83b7e99a9e3df0c0d93c2d8578b7c1e0427fb7aa", false],
+    ["tako/takos", "takos", path, "v0.12.15", "d59ce80192ba6371f4e8bef36928fcc852b50956", false],
     ["tako/takos-storage", "takos-storage", path, "v0.3.5", "a3c2155feb8c0acf888acc6f2ce45fc2f64faf6a", true],
     ["tako/takos-office", "takos-office", path, "v0.3.8", "c528127c39b99775d4a312dbdd8aa6dbd0abe017", false],
-    ["tako/takos-git", "takos-git", path, "v0.7.0", "8b36b8a81adfd53d20797ba8d383a72fa8f83bb0", true],
+    ["tako/takos-git", "takos-git", path, "v0.8.0", "543dcef8463fddc20fedb2c7046ffc2c7ba4c7f2", true],
     ["tako/takos-drop", "takos-drop", path, "v0.3.1", "b431e3a86fe650e8e8c75f22b6c703b70343f63e", true],
     ["tako/takos-notes", "takos-notes", path, "v0.3.1", "f82d3686dc0fc952dbc197f01a9436d1b01f520c", true],
     ["tako/vyline", "vyline", path, "v2.2.1", "87affd48b6df6c11332e2bbb97803877b0494138", false],
