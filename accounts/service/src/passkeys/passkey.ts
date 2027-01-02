@@ -218,41 +218,60 @@ function describeAttestationFormat(fmt: string): string {
 }
 
 /**
- * Read the entry count of a CBOR map at `offset`, honoring the additional-info
- * length encoding (0..23 inline, 24 = uint8 follows, 25 = uint16 follows). The
- * attestationObject top-level map is `{ fmt, authData, attStmt }` (3 keys, so
- * 0xA3 canonically), but be permissive about the count so we don't desync on a
- * conformant authenticator. Larger length encodings (>= 26) are rejected as
- * implausible for this structure.
+ * The head of one CBOR data item: its major type and its argument (RFC 8949,
+ * section 3). Arguments of eight bytes and indefinite lengths do not occur in
+ * an attestationObject. The argument is never negative, and a head that the
+ * input does not hold in full is an error.
  */
-function readCborMapHeader(
+function readCborHead(
   input: Uint8Array,
   offset: number,
-): { length: number; offset: number } {
-  const first = input[offset];
-  // Major type 5 (map) is 0xA0..0xBF.
-  if (first === undefined || (first & 0xe0) !== 0xa0) {
-    throw new TypeError("passkey attestationObject is not a CBOR map");
-  }
-  const additionalInfo = first & 0x1f;
+): { majorType: number; argument: number; offset: number } {
+  const initial = input[offset];
+  if (initial === undefined) throw truncatedAttestation();
+  const majorType = initial >> 5;
+  const additionalInfo = initial & 0x1f;
   offset += 1;
-  if (additionalInfo <= 23) return { length: additionalInfo, offset };
-  if (additionalInfo === 24) {
-    const length = input[offset];
-    if (length === undefined) {
-      throw new TypeError("passkey attestationObject CBOR map is truncated");
-    }
-    return { length, offset: offset + 1 };
+  if (additionalInfo < 24) return { majorType, argument: additionalInfo, offset };
+  const size = { 24: 1, 25: 2, 26: 4 }[additionalInfo];
+  if (size === undefined) {
+    throw new TypeError("passkey attestationObject CBOR length is not supported");
   }
-  if (additionalInfo === 25) {
-    const hi = input[offset];
-    const lo = input[offset + 1];
-    if (hi === undefined || lo === undefined) {
-      throw new TypeError("passkey attestationObject CBOR map is truncated");
-    }
-    return { length: (hi << 8) | lo, offset: offset + 2 };
+  if (size > input.byteLength - offset) throw truncatedAttestation();
+  let argument = 0;
+  for (const byte of input.subarray(offset, offset + size)) {
+    argument = argument * 256 + byte;
   }
-  throw new TypeError("passkey attestationObject CBOR map is too large");
+  return { majorType, argument, offset: offset + size };
+}
+
+function truncatedAttestation(): TypeError {
+  return new TypeError("passkey attestationObject CBOR is truncated");
+}
+
+/** Read a byte string (major type 2) or a text string (major type 3). */
+function readCborString(
+  input: Uint8Array,
+  start: number,
+  majorType: 2 | 3,
+): { value: Uint8Array; offset: number } {
+  const head = readCborHead(input, start);
+  if (head.majorType !== majorType) {
+    throw new TypeError(
+      `passkey attestationObject CBOR item is not a ${majorType === 2 ? "byte" : "text"} string`,
+    );
+  }
+  const end = head.offset + head.argument;
+  if (end > input.byteLength) throw truncatedAttestation();
+  return { value: input.slice(head.offset, end), offset: end };
+}
+
+function readCborText(
+  input: Uint8Array,
+  start: number,
+): { value: string; offset: number } {
+  const { value, offset } = readCborString(input, start, 3);
+  return { value: new TextDecoder().decode(value), offset };
 }
 
 /**
@@ -266,23 +285,26 @@ function decodeAttestationObject(attestationObject: Uint8Array): {
   fmt: string;
   authData?: Uint8Array;
 } {
-  const header = readCborMapHeader(attestationObject, 0);
+  const header = readCborHead(attestationObject, 0);
+  if (header.majorType !== 5) {
+    throw new TypeError("passkey attestationObject is not a CBOR map");
+  }
   let offset = header.offset;
   let fmt: string | undefined;
   let authData: Uint8Array | undefined;
   for (
     let entry = 0;
-    entry < header.length && offset < attestationObject.byteLength;
+    entry < header.argument && offset < attestationObject.byteLength;
     entry += 1
   ) {
-    const keyResult = readCborTstr(attestationObject, offset);
+    const keyResult = readCborText(attestationObject, offset);
     offset = keyResult.offset;
     if (keyResult.value === "fmt") {
-      const valueResult = readCborTstr(attestationObject, offset);
+      const valueResult = readCborText(attestationObject, offset);
       fmt = valueResult.value;
       offset = valueResult.offset;
     } else if (keyResult.value === "authData") {
-      const valueResult = readCborBstr(attestationObject, offset);
+      const valueResult = readCborString(attestationObject, offset, 2);
       authData = valueResult.value;
       offset = valueResult.offset;
     } else {
@@ -295,130 +317,23 @@ function decodeAttestationObject(attestationObject: Uint8Array): {
   return { fmt, authData };
 }
 
-function readCborTstr(
-  input: Uint8Array,
-  offset: number,
-): { value: string; offset: number } {
-  const initial = input[offset];
-  if (initial === undefined) {
-    throw new TypeError("passkey attestationObject CBOR string is truncated");
+/**
+ * The offset after one item with everything inside it. Each item takes at
+ * least one byte, so a count above the bytes that are left ends the walk, and
+ * the work never exceeds the size of the input.
+ */
+function skipCborItem(input: Uint8Array, start: number): number {
+  let offset = start;
+  for (let items = 1; items > 0; items -= 1) {
+    const head = readCborHead(input, offset);
+    offset = head.offset;
+    if (head.majorType === 2 || head.majorType === 3) offset += head.argument;
+    else if (head.majorType === 4) items += head.argument;
+    else if (head.majorType === 5) items += head.argument * 2;
+    else if (head.majorType === 6) items += 1;
+    if (items - 1 > input.byteLength - offset) throw truncatedAttestation();
   }
-  const majorType = initial >> 5;
-  if (majorType !== 3) {
-    throw new TypeError(
-      "passkey attestationObject CBOR key is not a text string",
-    );
-  }
-  const additionalInfo = initial & 0x1f;
-  offset += 1;
-  let length = additionalInfo;
-  if (additionalInfo === 24) {
-    length = input[offset]!;
-    offset += 1;
-  } else if (additionalInfo === 25) {
-    length = (input[offset]! << 8) | input[offset + 1]!;
-    offset += 2;
-  } else if (additionalInfo >= 26) {
-    throw new TypeError("passkey attestationObject CBOR string is too large");
-  }
-  if (offset + length > input.byteLength) {
-    throw new TypeError("passkey attestationObject CBOR string is truncated");
-  }
-  const slice = input.slice(offset, offset + length);
-  return {
-    value: new TextDecoder().decode(slice),
-    offset: offset + length,
-  };
-}
-
-function readCborBstr(
-  input: Uint8Array,
-  offset: number,
-): { value: Uint8Array; offset: number } {
-  const initial = input[offset];
-  if (initial === undefined) {
-    throw new TypeError("passkey attestationObject CBOR bytes are truncated");
-  }
-  const majorType = initial >> 5;
-  if (majorType !== 2) {
-    throw new TypeError(
-      "passkey attestationObject CBOR value is not a byte string",
-    );
-  }
-  const additionalInfo = initial & 0x1f;
-  offset += 1;
-  let length = additionalInfo;
-  if (additionalInfo === 24) {
-    length = input[offset]!;
-    offset += 1;
-  } else if (additionalInfo === 25) {
-    length = (input[offset]! << 8) | input[offset + 1]!;
-    offset += 2;
-  } else if (additionalInfo === 26) {
-    length =
-      input[offset]! * 2 ** 24 +
-      input[offset + 1]! * 2 ** 16 +
-      input[offset + 2]! * 2 ** 8 +
-      input[offset + 3]!;
-    offset += 4;
-  } else if (additionalInfo >= 27) {
-    throw new TypeError("passkey attestationObject CBOR bytes are too large");
-  }
-  if (offset + length > input.byteLength) {
-    throw new TypeError("passkey attestationObject CBOR bytes are truncated");
-  }
-  return {
-    value: input.slice(offset, offset + length),
-    offset: offset + length,
-  };
-}
-
-function skipCborItem(input: Uint8Array, offset: number): number {
-  const initial = input[offset];
-  if (initial === undefined) {
-    throw new TypeError("passkey attestationObject CBOR item is truncated");
-  }
-  const majorType = initial >> 5;
-  const additionalInfo = initial & 0x1f;
-  offset += 1;
-  let length = additionalInfo;
-  if (additionalInfo === 24) {
-    length = input[offset]!;
-    offset += 1;
-  } else if (additionalInfo === 25) {
-    length = (input[offset]! << 8) | input[offset + 1]!;
-    offset += 2;
-  } else if (additionalInfo === 26) {
-    length =
-      (input[offset]! << 24) |
-      (input[offset + 1]! << 16) |
-      (input[offset + 2]! << 8) |
-      input[offset + 3]!;
-    offset += 4;
-  } else if (additionalInfo >= 27) {
-    throw new TypeError("passkey attestationObject CBOR length is too large");
-  }
-  if (majorType === 2 || majorType === 3) {
-    return offset + length;
-  }
-  if (majorType === 0 || majorType === 1 || majorType === 7) {
-    return offset;
-  }
-  if (majorType === 4) {
-    let next = offset;
-    for (let i = 0; i < length; i += 1) next = skipCborItem(input, next);
-    return next;
-  }
-  if (majorType === 5) {
-    let next = offset;
-    for (let i = 0; i < length; i += 1) {
-      next = skipCborItem(input, next);
-      next = skipCborItem(input, next);
-    }
-    return next;
-  }
-  // Major type 6 (tagged) — skip tag, then inner item.
-  return skipCborItem(input, offset);
+  return offset;
 }
 
 export async function verifyPasskeyAssertion(

@@ -296,6 +296,56 @@ test("verifyPasskeyAttestationFormat accepts a none attestation bound to the rpI
   });
 });
 
+const cborBytes = (...bytes: number[]): Uint8Array => new Uint8Array(bytes);
+
+/** `{ "x": item, "fmt": "none" }`, with or without the entry after the item. */
+function attestationWith(item: Uint8Array, complete = true): Uint8Array {
+  const start = concatBytes(concatBytes(cborBytes(0xa2), cborTstr("x")), item);
+  return complete
+    ? concatBytes(start, concatBytes(cborTstr("fmt"), cborTstr("none")))
+    : start;
+}
+
+test("the attestation reader passes over every kind of item", async () => {
+  for (const item of [
+    cborBytes(0x26), // -7
+    cborBytes(0x1a, 0xff, 0xff, 0xff, 0xff), // a large number is not a length
+    cborBytes(0x59, 0x00, 0x02, 1, 2),
+    cborBytes(0x82, 0x41, 1, 0x80), // [h'01', []]
+    cborBytes(0xa2, 0x01, 0x81, 0xf6, 0x02, 0xa0), // {1: [null], 2: {}}
+    cborBytes(0xc1, 0x81, 0x00), // a tag around [0]
+  ]) {
+    await verifyPasskeyAttestationFormat({
+      attestationObject: attestationWith(item),
+      expectedFormat: "none",
+    });
+  }
+});
+
+test("the attestation reader refuses lengths that the input does not hold", async () => {
+  const nested = new Uint8Array(200_000).fill(0x81);
+  for (const item of [
+    cborBytes(0x5a, 0xff, 0xff, 0xff, 0xf0), // once a step backwards
+    cborBytes(0x9a, 0x7f, 0xff, 0xff, 0xff),
+    cborBytes(0xba, 0x7f, 0xff, 0xff, 0xff),
+    cborBytes(0x9a, 0xff, 0xff, 0xff, 0xff),
+    cborBytes(0x5a, 0x00), // the length itself is cut off
+    cborBytes(0x9f, 0xff), // indefinite length
+    nested,
+  ]) {
+    const started = performance.now();
+    await assertRejects(
+      () =>
+        verifyPasskeyAttestationFormat({
+          attestationObject: attestationWith(item, false),
+          expectedFormat: "none",
+        }),
+      TypeError,
+    );
+    expect(performance.now() - started).toBeLessThan(1_000);
+  }
+});
+
 test("verifyPasskeyAttestationFormat rejects a mismatched rpId hash", async () => {
   const authData = await createAuthenticatorData({
     rpId: "evil.example.test",
