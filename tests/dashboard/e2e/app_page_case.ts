@@ -3641,6 +3641,27 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
     }
 
+    test("sets the page's own title at once and the app's name when it is known", async ({ page }) => {
+      const errors = pageErrors(page);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}`, async (route) => {
+        await held;
+        await route.fallback();
+      });
+      try {
+        await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+        await expect(page).toHaveTitle(/^(?:App|アプリ) \| /u);
+        release();
+        await expect(page.getByTestId("app-management")).toBeVisible();
+        const name = await page.locator("#ap-app-title").innerText();
+        await expect(page).toHaveTitle(new RegExp(`^${name} \\| `, "u"));
+        expect(errors).toEqual([]);
+      } finally {
+        release();
+      }
+    });
+
     test("loads management settings on demand and keeps its heading focused while loading", async ({ page }) => {
       const errors = pageErrors(page);
       let release!: () => void;

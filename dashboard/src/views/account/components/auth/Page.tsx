@@ -1,4 +1,4 @@
-import { type Accessor, createEffect, createMemo, type JSX } from "solid-js";
+import { type Accessor, createMemo, createRenderEffect, type JSX } from "solid-js";
 import AuthGuard from "./AuthGuard.tsx";
 import type { SessionRecord } from "../../lib/session.ts";
 import { dashboardProductName } from "../../../../lib/runtime-capabilities.ts";
@@ -25,10 +25,11 @@ interface Props {
  * Ported from takosumi dashboard-ui/src/components/auth/Page.tsx.
  */
 export default function Page(props: Props) {
-  // Texts that load later re-read the same title. Only a new title is set, so
-  // it does not replace the more exact one that the page chose by then.
+  // The page may choose a more exact title later, and this must not replace it.
+  // So it is set at once, because an effect waits until the page has loaded and
+  // can then run last. Texts that load later re-read the same title.
   const title = createMemo(() => props.title);
-  createEffect(() => {
+  createRenderEffect(() => {
     if (title() && typeof document !== "undefined") {
       document.title = `${title()} | ${dashboardProductName()}`;
     }
