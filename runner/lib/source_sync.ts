@@ -566,6 +566,44 @@ async function runSourceSyncInPhase(
   }
 }
 
+type RepositoryDocument =
+  | { readonly status: "absent" }
+  | {
+      readonly status: "invalid";
+      readonly reason: "not_regular_file" | "too_large";
+    }
+  | { readonly status: "present"; readonly bytes: Buffer };
+
+/**
+ * Read one file of the checked-out repository by its fixed path. Git keeps the
+ * links of a commit, so each directory on the way is checked as well: a linked
+ * one would lead out of the repository.
+ */
+async function readRepositoryDocument(
+  repositoryRoot: string,
+  path: string,
+  maxBytes: number,
+): Promise<RepositoryDocument> {
+  const names = path.split("/");
+  let current = repositoryRoot;
+  for (const [index, name] of names.entries()) {
+    current = join(current, name);
+    const info = await lstat(current).catch((error: unknown) => {
+      if (isRecord(error) && error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!info) return { status: "absent" };
+    const last = index === names.length - 1;
+    if (last ? !info.isFile() : !info.isDirectory()) {
+      return { status: "invalid", reason: "not_regular_file" };
+    }
+    if (last && info.size > maxBytes) {
+      return { status: "invalid", reason: "too_large" };
+    }
+  }
+  return { status: "present", bytes: await readFile(current) };
+}
+
 /**
  * Observes repository-root presentation metadata without making it part of
  * the executable OpenTofu module archive. Symlinks and oversized documents are
@@ -575,24 +613,14 @@ async function runSourceSyncInPhase(
 export async function readRepositoryInstallMetadata(
   repositoryRoot: string,
 ): Promise<RepositoryInstallMetadataSnapshot> {
-  const metadataPath = join(repositoryRoot, REPOSITORY_INSTALL_METADATA_PATH);
-  try {
-    const info = await lstat(metadataPath);
-    if (!info.isFile()) {
-      return { status: "invalid", reason: "not_regular_file" };
-    }
-    if (info.size > CAPSULE_COMPATIBILITY_MAX_FILE_BYTES) {
-      return { status: "invalid", reason: "too_large" };
-    }
-    return { status: "present", text: await readFile(metadataPath, "utf8") };
-  } catch (error) {
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? String((error as { readonly code?: unknown }).code)
-        : "";
-    if (code === "ENOENT") return { status: "absent" };
-    throw error;
-  }
+  const document = await readRepositoryDocument(
+    repositoryRoot,
+    REPOSITORY_INSTALL_METADATA_PATH,
+    CAPSULE_COMPATIBILITY_MAX_FILE_BYTES,
+  );
+  return document.status === "present"
+    ? { status: "present", text: document.bytes.toString("utf8") }
+    : document;
 }
 
 /**
@@ -607,44 +635,30 @@ export async function readRepositoryInstallMetadata(
 export async function readRepositoryManifest(
   repositoryRoot: string,
 ): Promise<RepositoryManifestSnapshot> {
-  const manifestPath = join(
+  const document = await readRepositoryDocument(
     repositoryRoot,
     TAKOSUMI_REPOSITORY_MANIFEST_PATH,
+    TAKOSUMI_REPOSITORY_MANIFEST_MAX_BYTES,
   );
+  if (document.status !== "present") return document;
+  const { bytes } = document;
+  const digest = await digestBytes(bytes);
+  let text: string;
   try {
-    const info = await lstat(manifestPath);
-    if (!info.isFile()) {
-      return { status: "invalid", reason: "not_regular_file" };
-    }
-    if (info.size > TAKOSUMI_REPOSITORY_MANIFEST_MAX_BYTES) {
-      return { status: "invalid", reason: "too_large" };
-    }
-    const bytes = await readFile(manifestPath);
-    const digest = await digestBytes(bytes);
-    let text: string;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      return { status: "invalid", reason: "invalid_utf8", digest };
-    }
-    const parsed = parseRepositoryManifestText(text);
-    if (!parsed.ok) {
-      return {
-        status: "invalid",
-        reason: "invalid_document",
-        digest,
-        diagnostic: parsed.error,
-      };
-    }
-    return { status: "present", digest, document: parsed.document };
-  } catch (error) {
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? String((error as { readonly code?: unknown }).code)
-        : "";
-    if (code === "ENOENT") return { status: "absent" };
-    throw error;
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return { status: "invalid", reason: "invalid_utf8", digest };
   }
+  const parsed = parseRepositoryManifestText(text);
+  if (!parsed.ok) {
+    return {
+      status: "invalid",
+      reason: "invalid_document",
+      digest,
+      diagnostic: parsed.error,
+    };
+  }
+  return { status: "present", digest, document: parsed.document };
 }
 
 class RepositoryModuleScanError extends Error {

@@ -12,6 +12,11 @@ This major source release changes uninstall scheduling and Workspace-route autho
 Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before updating.
 
 
+- **Repository documents and passkey registration are read more strictly:**
+  `.well-known/tcs.json` and `.well-known/takosumi.json` are read only from
+  real directories of the repository. If `.well-known` is a link, both count as
+  invalid. A passkey registration with lengths that its data does not hold is
+  refused at once.
 - **Platform extensions are decided by account and app (TASK-0118 P9.1-e):**
   an extension route may declare `appContext` and receive the caller's live
   app role (`x-takosumi-platform-app-role`), and sessions and unrestricted

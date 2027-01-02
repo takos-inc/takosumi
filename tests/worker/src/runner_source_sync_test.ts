@@ -1237,6 +1237,32 @@ test("readRepositoryInstallMetadata records an absent optional document", async 
   }
 });
 
+test("repository documents are not read through a linked directory", async () => {
+  const outside = await mkdtemp(join(tmpdir(), "takosumi-repo-outside-"));
+  const root = await mkdtemp(join(tmpdir(), "takosumi-repo-metadata-"));
+  const linked = { status: "invalid", reason: "not_regular_file" } as const;
+  const readBoth = async () => [
+    await readRepositoryInstallMetadata(root),
+    await readRepositoryManifest(root),
+  ];
+  try {
+    await symlink(outside, join(root, ".well-known"));
+    // The answer must not depend on what is, or is not, behind the link.
+    expect(await readBoth()).toEqual([linked, linked]);
+    await writeFile(join(outside, "tcs.json"), "{}");
+    await writeFile(join(outside, "takosumi.json"), "x".repeat(200 * 1024));
+    expect(await readBoth()).toEqual([linked, linked]);
+
+    // A plain file of that name does not stop an ordinary source.
+    await rm(join(root, ".well-known"));
+    await writeFile(join(root, ".well-known"), "");
+    expect(await readBoth()).toEqual([linked, linked]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
 test("readRepositoryManifest captures a validated document and exact digest", async () => {
   const root = await mkdtemp(join(tmpdir(), "takosumi-repo-install-ux-"));
   try {
