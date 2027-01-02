@@ -192,7 +192,7 @@
 }
 .web-billing-choices label span, .web-billing-resume-options label span { display: grid; gap: .12rem; }
 .web-billing-choices small, .web-billing-resume-options small { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
-.web-billing input[type="checkbox"], .web-billing input[type="radio"] {
+.web-billing input[type="checkbox"] {
   flex: none;
   width: 1rem;
   height: 1rem;
@@ -288,7 +288,7 @@
 .web-billing-quote .web-billing-rates dt { font-size: var(--tg-fs-sm); }
 .web-billing-quote .web-billing-rates dt small { display: inline; white-space: normal; }
 .web-billing-quote .web-billing-rates dd { font-size: var(--tg-fs-sm); }
-.web-billing-resume-options { display: grid; gap: var(--tg-s-2); }
+.web-billing-resume-options, .web-billing-resumed { display: grid; gap: var(--tg-s-2); }
 .web-billing .web-billing-error { color: var(--tg-danger, var(--tg-warn)); font-size: var(--tg-fs-sm); }
 .web-billing-footer:empty { display: none; }
 .web-billing-footer a {
@@ -300,7 +300,7 @@
   color: var(--tg-accent-text);
 }
 .web-billing .web-billing-cap input:focus-visible { outline: none; }
-.web-billing :is(button, input[type="checkbox"], input[type="radio"], summary):focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.web-billing :is(button, input[type="checkbox"], summary):focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .web-billing-management { border-bottom: 1px solid var(--tg-line); }
 .web-billing-management[open] { padding-bottom: var(--tg-s-3); }
 .web-billing-management summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }

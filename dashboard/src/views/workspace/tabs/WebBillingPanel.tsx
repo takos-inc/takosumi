@@ -1,7 +1,9 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { ChevronDown, RefreshCw } from "lucide-solid";
-import { formatDate, formatDateTime, t, type MessageKey } from "../../../i18n/index.ts";
+import { formatDate, formatDateTime, locale, t, type MessageKey } from "../../../i18n/index.ts";
 import { formatUsdMicros } from "../../../lib/billing-format.ts";
+import { listAccessibleApps, type AccessibleApp } from "../../../lib/control-api-core.ts";
+import { appNamesByHostname } from "../../../lib/service-names.ts";
 import {
   readWebBillingUsage, webBillingNearCap, webBillingRemaining, type WebBillingUsage,
   WebBillingError, recordedBillingShare, recordedBillingTotal, webBillingCapInput, webBillingCapMicros, webBillingMoney,
@@ -14,6 +16,8 @@ import "./WebBillingPanel.css";
 
 type Intent = "management" | "runtime" | "both";
 type Payment = NonNullable<WebBillingPlan["breakdown"]>["payments"][number];
+/** After a lost answer `failed` is undefined until the next list. */
+type ResumedApp = { hostname: string; failed: boolean | undefined };
 const contractStatus = {
   unstarted: "billing.web.status.unstarted",
   current: "billing.web.status.current",
@@ -251,10 +255,16 @@ export default function WebBillingPanel(props: {
   const [resumeOptions, setResumeOptions] = createSignal<{
     handoff: string; items: { name: string; hostname: string; resources: number; review: string }[];
   }>();
-  const [resumeChoice, setResumeChoice] = createSignal<number>();
-  /** The app last asked to resume. An accepted app leaves the list, and comes
+  /** Left out by the customer. Kept by address, so a new list keeps the choice. */
+  const [resumeSkipped, setResumeSkipped] = createSignal<readonly string[]>([]);
+  const [resuming, setResuming] = createSignal(false);
+  /** The apps last asked to resume. An accepted app leaves the list, and comes
    * back only when its start failed without a change. */
-  const [resumed, setResumed] = createSignal<{ hostname: string; checks: number; failed: boolean }>();
+  const [resumed, setResumed] = createSignal<{ checks: number; apps: ResumedApp[] }>();
+  let resumeResult: HTMLDivElement | undefined;
+  const [accountApps, setAccountApps] = createSignal<readonly AccessibleApp[]>([]);
+  const appNames = createMemo(() => appNamesByHostname(accountApps(), locale()));
+  let namesRequested = false;
   const [paymentPendingId, setPaymentPendingId] = createSignal<string>();
   const [changingCard, setChangingCard] = createSignal(false);
   const [paymentReview, setPaymentReview] = createSignal<WebPaymentReview & { setupRequestId: string | null }>();
@@ -274,7 +284,7 @@ export default function WebBillingPanel(props: {
   // Only re-read a pending settlement. Hiding the tab or reviewing a change
   // pauses the same bounded series; neither consumes nor resets an attempt.
   const mayPoll = () => visible() && !busy() && plan()?.state === "pending" &&
-    !cancelChoice() && !quote() && !paymentReview() && !capEditorOpen() && resumeChoice() === undefined;
+    !cancelChoice() && !quote() && !paymentReview() && !capEditorOpen();
   createEffect(() => {
     if (!mayPoll()) return;
     const delay = settleDelays[settlementReads];
@@ -288,13 +298,12 @@ export default function WebBillingPanel(props: {
   });
   createEffect(() => {
     const current = resumed();
-    const delay = current && !current.failed ? [8_000, 15_000, 30_000][current.checks] : undefined;
+    const delay = current?.apps.some(app => !app.failed) ? [8_000, 15_000, 30_000][current.checks] : undefined;
     if (delay === undefined) return;
     const timer = setTimeout(() => {
       if (!alive || !stillCurrent()) return;
       setResumed({ ...current!, checks: current!.checks + 1 });
-      // Never clear a choice that the customer is making for another app.
-      if (!busy() && resumeChoice() === undefined) void readResumeOptions();
+      if (!busy()) void readResumeOptions();
     }, delay);
     onCleanup(() => clearTimeout(timer));
   });
@@ -394,7 +403,6 @@ export default function WebBillingPanel(props: {
     // includes hosting and will not request another list of retained apps.
     resumeReadId++;
     setResumeOptions(undefined);
-    setResumeChoice(undefined);
     try {
       const reply = await webBillingRequest();
       if (!alive || !stillCurrent()) return false;
@@ -609,8 +617,6 @@ export default function WebBillingPanel(props: {
     | { kind: "payment-apply"; setupRequestId: string | null; review: string }
     | { kind: "approve"; orderId: string; review: string }
     | { kind: "cancel"; requestId: string; service: WebBillingService; review: string }
-    | { kind: "resume"; review: string; handoff: string },
-    resumedHostname?: string,
   ) {
     if (busy() || !alive || !stillCurrent()) return;
     setResumed(undefined);
@@ -629,8 +635,6 @@ export default function WebBillingPanel(props: {
         if (command.setupRequestId !== null) discardSetup();
         if (changingOnly) setCardUpdated(true);
       }
-      if (resumedHostname && alive && stillCurrent())
-        setResumed({ hostname: resumedHostname, checks: 0, failed: false });
     } catch (reason) {
       if (alive && stillCurrent()) setError(errorKey(reason));
     } finally {
@@ -688,11 +692,70 @@ export default function WebBillingPanel(props: {
         setResumeOptions(reply.handoff && reply.items.length > 0
           ? { handoff: reply.handoff, items: reply.items } : undefined);
         const last = resumed();
-        if (last && !last.failed && reply.items.some((item) => item.hostname === last.hostname))
-          setResumed({ ...last, failed: true });
-        setResumeChoice(undefined);
+        if (last) setResumed({ ...last, apps: last.apps.map(({ hostname, failed }) => ({
+          hostname, failed: failed || reply.items.some(item => item.hostname === hostname),
+        })) });
+        if (resumeOptions()) void readAppNames();
       }
-    } catch { if (alive && stillCurrent() && readId === resumeReadId) setResumeOptions(undefined); }
+    } catch { /* Keep the list that is shown. The next read replaces it. */ }
+  }
+
+  /** Names only label the list, which shows addresses without them. */
+  async function readAppNames() {
+    if (namesRequested) return;
+    namesRequested = true;
+    try {
+      const apps = await listAccessibleApps(undefined, { isCurrent: () => alive && stillCurrent() });
+      if (apps && alive && stillCurrent()) setAccountApps(apps);
+    } catch { namesRequested = false; }
+  }
+
+  /** Apps that return together are one item: "a.example, b.example +2". */
+  const resumeApps = (hostname: string) => {
+    const [more = "", hidden = "0"] = / \+(\d+)$/u.exec(hostname) ?? [];
+    const addresses = hostname.slice(0, hostname.length - more.length).split(", ");
+    const names = [...new Set(addresses.flatMap(address => appNames().get(address) ?? []))];
+    const titles = names.length ? names : addresses;
+    const count = titles.length + Number(hidden);
+    titles.push(titles.pop() + more);
+    return { named: names.length > 0, titles, count };
+  };
+  const resumeTitle = (hostnames: readonly string[]) => new Intl.ListFormat(locale())
+    .format(new Set(hostnames.flatMap(hostname => resumeApps(hostname).titles)));
+  const resumedTitle = (failed: boolean) => resumeTitle(
+    resumed()?.apps.flatMap(app => app.failed === failed ? app.hostname : []) ?? []);
+  const resumeChosen = () => resumeOptions()?.items.filter(item => !resumeSkipped().includes(item.hostname)) ?? [];
+  const resumeCount = () => resumeChosen().reduce((count, item) => count + resumeApps(item.hostname).count, 0);
+
+  async function resumeChosenApps() {
+    const handoff = resumeOptions()?.handoff;
+    const items = resumeChosen();
+    if (!handoff || !items.length || busy() || !alive || !stillCurrent()) return;
+    setSubmitting(true);
+    setResuming(true);
+    setResumed(undefined);
+    setError(undefined);
+    setCardUpdated(false);
+    resumeReadId++;
+    const apps: ResumedApp[] = [];
+    for (const { hostname, review } of items) {
+      try {
+        const reply = await webBillingRequest({ kind: "resume", review, handoff });
+        if (reply.kind !== "accepted" || reply.action !== "resume") throw new WebBillingError(503, "invalid_response");
+        apps.push({ hostname, failed: false });
+      } catch (reason) {
+        apps.push({ hostname, failed: reason instanceof WebBillingError && reason.status < 500 ? true : undefined });
+      }
+      // The rest must not run after the customer left, or in a new session.
+      if (!alive || !stillCurrent()) return;
+    }
+    setResumed({ checks: 0, apps });
+    await readState(false);
+    if (!alive || !stillCurrent()) return;
+    setResuming(false);
+    setSubmitting(false);
+    // The pressed button is gone. Do not take the focus from anything else.
+    if (document.activeElement === document.body) resumeResult?.focus();
   }
 
   const serviceName = (service: WebBillingService) =>
@@ -714,8 +777,6 @@ export default function WebBillingPanel(props: {
     });
   };
   const validDraft = () => selected().length > 0 && validCap();
-  const resumeName = (name: string, hostname: string) =>
-    /^app-[0-9a-z]{8,}$/iu.test(name) ? hostname : name;
   const recorded = () => {
     const current = plan();
     return current && recordedBillingTotal(current);
@@ -879,11 +940,16 @@ export default function WebBillingPanel(props: {
             <Show when={cardUpdated()}>
               <p class="web-billing-muted" role="status">{t("billing.web.changedCard")}</p>
             </Show>
-            <Show when={resumed()}>{app => (
-              <p class={app().failed ? "web-billing-error" : "web-billing-muted"} role={app().failed ? "alert" : "status"}>
-                {t(app().failed ? "billing.web.resumeFailed" : "billing.web.resumeAccepted", { app: app().hostname })}
-              </p>
-            )}</Show>
+            <Show when={resumed()}>
+              <div class="web-billing-resumed" tabindex="-1" ref={resumeResult}>
+                <Show when={resumedTitle(false)}>{app => (
+                  <p class="web-billing-muted" role="status">{t("billing.web.resumeAccepted", { app: app() })}</p>
+                )}</Show>
+                <Show when={resumedTitle(true)}>{app => (
+                  <p class="web-billing-error" role="alert">{t("billing.web.resumeFailed", { app: app() })}</p>
+                )}</Show>
+              </div>
+            </Show>
             <Show when={paymentReview()}>{decision => (
               <div class="web-billing-decision" role="group"
                 aria-label={t(decision().charge ? "billing.web.retryTitle" : "billing.web.replaceTitle")}>
@@ -1091,21 +1157,24 @@ export default function WebBillingPanel(props: {
               </div>
             )}</Show>
             <Show when={!quote() && !paymentReview() && !cancelChoice() && !capEditorOpen() && resumeOptions()}>{options => (
-              <div class="web-billing-resume">
-                <h3>{t("billing.web.resumeTitle")}</h3>
-                  <div class="web-billing-resume-options">
-                    <For each={options().items}>{(item, index) => (
-                      <label><input type="radio" name="web-billing-resume" checked={resumeChoice() === index()} disabled={busy()}
-                        onChange={() => setResumeChoice(index())} />
-                        <span><strong>{resumeName(item.name, item.hostname)}</strong><small>{item.hostname} · {t("billing.web.resources", { count: String(item.resources) })}</small></span>
-                      </label>
-                    )}</For>
-                    <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || resumeChoice() === undefined}
-                      onClick={() => {
-                        const item = options().items[resumeChoice()!];
-                        if (item) void mutate({ kind: "resume", handoff: options().handoff, review: item.review }, item.hostname);
-                      }}>{t("billing.web.resume")}</button>
-                  </div>
+              <div class="web-billing-resume" role="group" aria-labelledby="web-billing-resume">
+                <h3 id="web-billing-resume">{t("billing.web.resumeTitle")}</h3>
+                <div class="web-billing-resume-options">
+                  {/* By address, so a new list does not replace a row in use. */}
+                  <For each={options().items.map(item => item.hostname)}>{hostname => (
+                    <label><input type="checkbox" checked={!resumeSkipped().includes(hostname)} disabled={busy()}
+                      onChange={() => setResumeSkipped(skipped => skipped.includes(hostname)
+                        ? skipped.filter(item => item !== hostname) : [...skipped, hostname])} />
+                      <span><strong>{resumeTitle([hostname])}</strong>
+                        <Show when={resumeApps(hostname).named}><small>{hostname}</small></Show></span>
+                    </label>
+                  )}</For>
+                </div>
+                <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || !resumeCount()}
+                  onClick={() => void resumeChosenApps()}>
+                  <span aria-live="polite">{resuming() ? t("billing.web.submitting") : resumeCount() > 1
+                    ? t("billing.web.resumeMany", { count: String(resumeCount()) }) : t("billing.web.resume")}</span>
+                </button>
               </div>
             )}</Show>
           </>
