@@ -492,6 +492,7 @@ export default function AppLinkedSection(props: {
           <Show when={usesLinks().length > 0}><h3>{t("app.links.uses")}</h3><LinkRows values={usesLinks} incoming={false} /></Show>
           <Show when={usedByLinks().length > 0}><h3>{t("app.links.usedBy")}</h3><LinkRows values={usedByLinks} incoming={true} /></Show>
         </Show>
+        <Show when={props.app.links.offerUnavailable}><p class="ap-detail" data-testid="app-links-offer-unavailable">{t("app.links.offerUnavailable")}</p></Show>
       </Show>
       <Show when={error()}>{(message) => <p class="wa-error" role="alert">{message()}</p>}</Show>
     </AppSection>

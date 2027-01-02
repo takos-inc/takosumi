@@ -229,41 +229,15 @@ test("Takoserver Hosted wrapper keeps Worker variables enumerable", () => {
   expect(composeTakoserverHostedWorkerEnv(env)).toBe(composed);
 });
 
-test("Takoserver Hosted proves only the exact Capsule-scoped OAuth resource", async () => {
-  const calls: unknown[] = [];
+test("Takoserver Hosted keeps the binding that proves the address of an app", () => {
+  const takoserver = { holdsAppAddress: () => Promise.resolve(true) };
   const composed = composeTakoserverHostedWorkerEnv({
-    HOSTED: {
-      async authorizeInterfaceOAuth2Resource(input: unknown) {
-        calls.push(input);
-        return true;
-      },
-    },
+    TAKOSUMI_WEB_BILLING: takoserver,
+    HOSTED: { authorizeInterfaceOAuth2Resource: () => Promise.resolve(true) },
   } as never);
 
-  await expect(
-    composed.TAKOSUMI_INTERFACE_OAUTH2_RESOURCE_AUTHORIZER?.({
-      workspaceId: "workspace_1",
-      interfaceId: "interface_1",
-      ownerRef: { kind: "Capsule", id: "capsule_1" },
-      resource: "https://storage.example.test/mcp",
-    }),
-  ).resolves.toBe(true);
-  expect(calls).toEqual([
-    {
-      workspaceId: "workspace_1",
-      capsuleId: "capsule_1",
-      resource: "https://storage.example.test/mcp",
-    },
-  ]);
-  await expect(
-    composed.TAKOSUMI_INTERFACE_OAUTH2_RESOURCE_AUTHORIZER?.({
-      workspaceId: "workspace_1",
-      interfaceId: "interface_2",
-      ownerRef: { kind: "Workspace", id: "workspace_1" },
-      resource: "https://storage.example.test/mcp",
-    }),
-  ).resolves.toBe(false);
-  expect(calls).toHaveLength(1);
+  expect(composed.TAKOSUMI_WEB_BILLING).toBe(takoserver as never);
+  expect(composed.TAKOSUMI_INTERFACE_OAUTH2_RESOURCE_AUTHORIZER).toBeUndefined();
 });
 
 test("Takoserver Hosted composes only the optional operator MCP declaration", () => {

@@ -871,6 +871,11 @@ export interface CapsuleAppLink {
 export interface CapsuleAppLinks {
   readonly uses: readonly CapsuleAppLink[];
   readonly usedBy: readonly CapsuleAppLink[];
+  /**
+   * This app offers features to other apps, but no access to them can be given
+   * yet. Its own screens are not affected.
+   */
+  readonly offerUnavailable?: true;
 }
 
 /**

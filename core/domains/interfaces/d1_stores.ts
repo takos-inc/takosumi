@@ -283,6 +283,11 @@ class D1InterfaceStore implements InterfaceStore {
       input.record.metadata.generation,
       input.record.status.resolvedRevision,
       JSON.stringify(input.record),
+      // The unique index knows only one app. Another app must not get tokens
+      // for this address either.
+      input.record.metadata.workspaceId,
+      input.resource,
+      input.record.metadata.id,
     ];
     const authorityClause = d1MaterializationAuthorityClause(
       parameters,
@@ -294,7 +299,11 @@ class D1InterfaceStore implements InterfaceStore {
           `update ${this.#table} set oauth_resource_uri=?
            where id=? and workspace_id=? and owner_kind=? and owner_id=?
              and phase='Resolved' and generation=? and resolved_revision=?
-             and record_json=? and ${authorityClause}`,
+             and record_json=? and not exists (
+               select 1 from ${this.#table} held
+                where held.workspace_id=? and held.oauth_resource_uri=?
+                  and held.id<>?
+             ) and ${authorityClause}`,
         )
         .bind(...parameters)
         .run();
@@ -307,17 +316,14 @@ class D1InterfaceStore implements InterfaceStore {
 
   async findOAuth2ResourceClaim(input: {
     readonly workspaceId: string;
-    readonly ownerKind: Interface["metadata"]["ownerRef"]["kind"];
-    readonly ownerId: string;
     readonly resource: string;
   }): Promise<string | undefined> {
     const row = await this.db
       .prepare(
         `select id from ${this.#table}
-         where workspace_id=? and owner_kind=? and owner_id=?
-           and oauth_resource_uri=? limit 1`,
+         where workspace_id=? and oauth_resource_uri=? limit 1`,
       )
-      .bind(input.workspaceId, input.ownerKind, input.ownerId, input.resource)
+      .bind(input.workspaceId, input.resource)
       .first<{ readonly id: string }>();
     return row?.id;
   }

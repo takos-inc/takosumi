@@ -99,8 +99,6 @@ export interface InterfaceStore {
   }, authority?: InterfaceMaterializationWriteAuthority): Promise<boolean>;
   findOAuth2ResourceClaim(input: {
     readonly workspaceId: string;
-    readonly ownerKind: Interface["metadata"]["ownerRef"]["kind"];
-    readonly ownerId: string;
     readonly resource: string;
   }): Promise<string | undefined>;
 }
@@ -426,8 +424,6 @@ export class InMemoryInterfaceStore implements InterfaceStore {
       const nextKey = nextResource
         ? oauthResourceClaimKey({
             workspaceId: record.metadata.workspaceId,
-            ownerKind: record.metadata.ownerRef.kind,
-            ownerId: record.metadata.ownerRef.id,
             resource: nextResource,
           })
         : undefined;
@@ -456,8 +452,6 @@ export class InMemoryInterfaceStore implements InterfaceStore {
     }
     const key = oauthResourceClaimKey({
       workspaceId: current.metadata.workspaceId,
-      ownerKind: current.metadata.ownerRef.kind,
-      ownerId: current.metadata.ownerRef.id,
       resource: input.resource,
     });
     const owner = this.#oauthResourceClaims.get(key);
@@ -485,8 +479,6 @@ export class InMemoryInterfaceStore implements InterfaceStore {
 
   findOAuth2ResourceClaim(input: {
     readonly workspaceId: string;
-    readonly ownerKind: Interface["metadata"]["ownerRef"]["kind"];
-    readonly ownerId: string;
     readonly resource: string;
   }): Promise<string | undefined> {
     return Promise.resolve(
@@ -728,16 +720,9 @@ function sameName(left: Interface, right: Interface): boolean {
 
 function oauthResourceClaimKey(input: {
   readonly workspaceId: string;
-  readonly ownerKind: Interface["metadata"]["ownerRef"]["kind"];
-  readonly ownerId: string;
   readonly resource: string;
 }): string {
-  return JSON.stringify([
-    input.workspaceId,
-    input.ownerKind,
-    input.ownerId,
-    input.resource,
-  ]);
+  return JSON.stringify([input.workspaceId, input.resource]);
 }
 
 function matches(record: Interface, filter: InterfaceListFilter): boolean {

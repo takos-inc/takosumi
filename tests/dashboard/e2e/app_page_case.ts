@@ -3974,6 +3974,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           const screen = (id: string, title: string, url: string) => ({ interfaceId: `if_${id}`, name: `app.${id}`, title, url });
           return route.fulfill({ json: { app: appView(CAPSULE_ID, "internal-office-deployment", {
             displayName: { ja: PORTABLE_EXPECTATIONS.appName, en: PORTABLE_EXPECTATIONS.appName },
+            // Nobody can prove the address that this app offers to others.
+            links: { uses: [], usedBy: [], offerUnavailable: true },
             screens: multipleSurfaces
               // The server returns every screen in its declared order.
               ? [screen("control", "Control panel", "https://apps.example.test/control"), screen("documentation", "Documentation", "https://apps.example.test/documentation")]
@@ -4122,6 +4124,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       await openAppPane(page, "links");
       await expect(app.getByTestId("app-linked")).toContainText("No apps are linked.");
+      await expect(app.getByTestId("app-linked")).toContainText("Other apps can't use this app's features yet.");
       await showAppOverview(page);
 
       await openAppPane(page, "created");

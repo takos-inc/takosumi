@@ -3546,9 +3546,10 @@ export function hasWebBillingEntrypoint(version: unknown, expected: string): boo
   const matches = version.resources.script.named_handlers.filter(entry =>
     record(entry) && entry.name === webBillingService.entrypoint);
   const handler = matches[0];
-  return matches.length === 1 && record(handler) && Array.isArray(handler.handlers) &&
-    (platformWorkerCodeEqual(handler.handlers, ["webBilling"]) ||
-      platformWorkerCodeEqual([...handler.handlers].sort(codePointCompare), ["fetch", "webBilling"]));
+  if (matches.length !== 1 || !record(handler) || !Array.isArray(handler.handlers)) return false;
+  // Takosumi Web runs with a Control that cannot prove the address of an app yet.
+  const optional = ["fetch", "holdsAppAddress"].filter(name => (handler.handlers as unknown[]).includes(name));
+  return platformWorkerCodeEqual([...handler.handlers].sort(codePointCompare), [...optional, "webBilling"]);
 }
 
 /** Control and Compute must serve the same runner the Web asks them to run. */

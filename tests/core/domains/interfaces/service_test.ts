@@ -991,6 +991,120 @@ test("oauth2 delivery never treats an arbitrary resolved URL as resource authori
   expect(issuerCalls).toBe(0);
 });
 
+test("a silent address authority stops tokens and keeps the grant, and a no ends it", async () => {
+  let answer: () => boolean | undefined = () => true;
+  let asked = 0;
+  const stores = createInMemoryInterfaceStores();
+  const host = (authorize: () => boolean | undefined) =>
+    new InterfaceService({
+      stores,
+      now: () => NOW,
+      oauth2ResourceAuthorizer: authorize,
+      credentialIssuer: {
+        issuePrincipalOAuth2Token: () =>
+          Promise.resolve({
+            accessToken: "taksrv_address",
+            expiresAt: "2026-07-13T12:01:00.000Z",
+          }),
+      },
+    });
+  const service = host(() => {
+    asked += 1;
+    return answer();
+  });
+  // The shared issuer has nobody to ask.
+  const issuer = host(() => undefined);
+  const iface = await service.create({
+    workspaceId: "workspace_address",
+    name: "mcp",
+    ownerRef: { kind: "Capsule", id: "capsule_address" },
+    spec: {
+      type: "mcp.server",
+      version: "2025-11-25",
+      document: {},
+      inputs: {
+        endpoint: { source: "literal", value: "https://app.example.test/mcp" },
+      },
+      access: { visibility: "private", resourceUriInput: "endpoint" },
+    },
+  });
+  const bindings = [];
+  for (const id of ["principal_1", "principal_2", "principal_3"]) {
+    bindings.push(
+      await service.createBinding(iface.metadata.id, {
+        subjectRef: { kind: "Principal", id },
+        permissions: ["mcp.invoke"],
+        delivery: { type: "oauth2" },
+      }),
+    );
+  }
+  const grant = async () => {
+    const { status } = await service.getBinding(
+      iface.metadata.id,
+      bindings[0]!.metadata.id,
+    );
+    return [status.phase, status.conditions?.[0]?.reason];
+  };
+  const token = () =>
+    service.issueToken(
+      iface.metadata.id,
+      { permission: "mcp.invoke" },
+      { workspaceId: "workspace_address", subjectId: "principal_1" },
+    );
+  const current = await service.get(iface.metadata.id);
+  const evidence = {
+    workspaceId: "workspace_address",
+    capsuleId: "capsule_address",
+    interfaceId: iface.metadata.id,
+    bindingId: bindings[0]!.metadata.id,
+    interfaceResolvedRevision: current.status.resolvedRevision,
+    subjectId: "principal_1",
+    permission: "mcp.invoke",
+    resource: "https://app.example.test/mcp",
+  };
+  const valid = async () => [
+    await service.validatePrincipalOAuth2TokenEvidence(evidence),
+    await issuer.validatePrincipalOAuth2TokenEvidence(evidence),
+  ];
+
+  // One pass over the grants asks once. A token needs a proof before and after it.
+  asked = 0;
+  await service.reconcile(iface.metadata.id);
+  expect(asked).toBe(1);
+  asked = 0;
+  expect((await token()).access_token).toBe("taksrv_address");
+  expect(asked).toBe(4);
+  expect(await valid()).toEqual([true, true]);
+
+  answer = () => {
+    throw new Error("no answer");
+  };
+  await expect(token()).rejects.toMatchObject({ code: "failed_precondition" });
+  expect(await valid()).toEqual([false, true]);
+  expect(await grant()).toEqual(["Ready", "Resolved"]);
+  answer = () => true;
+  expect((await token()).access_token).toBe("taksrv_address");
+
+  // The app is gone at its host. Every host sees the end of the grant.
+  answer = () => false;
+  await expect(token()).rejects.toMatchObject({ code: "not_found" });
+  expect(await grant()).toEqual(["NotReady", "OAuthResourceUnauthorized"]);
+  expect(await valid()).toEqual([false, false]);
+
+  // A host that knows nobody never issues, whatever the record says.
+  answer = () => true;
+  await service.reconcile(iface.metadata.id);
+  expect(await grant()).toEqual(["Ready", "Resolved"]);
+  await expect(
+    issuer.issueToken(
+      iface.metadata.id,
+      { permission: "mcp.invoke" },
+      { workspaceId: "workspace_address", subjectId: "principal_1" },
+    ),
+  ).rejects.toMatchObject({ code: "failed_precondition" });
+  expect(await grant()).toEqual(["Ready", "Resolved"]);
+});
+
 test("Interface token issuance rechecks the lifecycle fence before calling the host issuer", async () => {
   let unsafe = false;
   let issuerCalls = 0;

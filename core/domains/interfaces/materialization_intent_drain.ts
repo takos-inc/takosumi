@@ -29,6 +29,8 @@ import {
   InterfaceService,
   InterfaceServiceError,
   type InterfaceAuthorityWriteFence,
+  isOAuth2Delivery,
+  OAUTH2_RESOURCE_UNANSWERED,
 } from "./service.ts";
 
 const DEFAULT_INTENT_LEASE_MS = 5 * 60 * 1000;
@@ -63,6 +65,17 @@ export interface CapsuleInterfaceMaterializationTarget {
     readonly item: CapsuleInterfaceMaterializationWorkItem;
     readonly authorityFence: InterfaceAuthorityWriteFence;
   }): Promise<CapsuleInterfaceMaterializationTargetResult>;
+  /**
+   * Whether every OAuth2 grant of the finished items has an answer, after
+   * asking once more for those without one. It is the last step, so that a
+   * silent authority never holds back the other Interfaces of the app.
+   */
+  grantsAnswered?(input: {
+    readonly workspaceId: string;
+    readonly capsuleId: string;
+    readonly blueprints: CapsuleInterfaceMaterializationIntent["blueprints"];
+    readonly authorityFence: InterfaceAuthorityWriteFence;
+  }): Promise<boolean>;
 }
 
 /** Canonical Interface/Binding adapter used by the production drainer. */
@@ -156,11 +169,14 @@ export class InterfaceServiceCapsuleMaterializationTarget
       if (binding.status.phase === "Revoked") {
         return deadLetter("binding_authority_revoked");
       }
-      if (binding.status.phase !== "Ready") {
-        return retryOrDeadLetterForBinding(
-          binding.status.conditions ?? [],
-          binding.spec.delivery.type,
-        );
+      // A grant that cannot be made keeps other apps away from this Interface.
+      // The screens of the app work without it, so it is not a failure. Its
+      // Binding says what is missing.
+      if (
+        binding.status.phase !== "Ready" &&
+        !isOAuth2Delivery(binding.spec.delivery.type)
+      ) {
+        return retry("binding_authority_unavailable");
       }
       return { kind: "materialized" };
     } catch (error) {
@@ -179,6 +195,59 @@ export class InterfaceServiceCapsuleMaterializationTarget
       return retry("interface_materialization_unavailable");
     }
   }
+
+  async grantsAnswered(input: {
+    readonly workspaceId: string;
+    readonly capsuleId: string;
+    readonly blueprints: CapsuleInterfaceMaterializationIntent["blueprints"];
+    readonly authorityFence: InterfaceAuthorityWriteFence;
+  }): Promise<boolean> {
+    const granting = new Set(
+      input.blueprints
+        .filter((blueprint) =>
+          blueprint.bindings?.some((binding) =>
+            isOAuth2Delivery(binding.delivery.type),
+          ),
+        )
+        .map((blueprint) => blueprint.key),
+    );
+    if (granting.size === 0) return true;
+    try {
+      const interfaces = await this.interfaces.list({
+        workspaceId: input.workspaceId,
+        ownerKind: "Capsule",
+        ownerId: input.capsuleId,
+        includeRetired: false,
+      });
+      for (const { metadata } of interfaces) {
+        if (
+          metadata.materializedFrom?.source !== "capsule_blueprint" ||
+          !granting.has(metadata.materializedFrom.key) ||
+          !(await this.#waitsForAnswer(metadata.id))
+        ) {
+          continue;
+        }
+        await this.interfaces.reconcile(metadata.id, {
+          allowSafetyRecovery: true,
+          authorityFence: input.authorityFence,
+        });
+        if (await this.#waitsForAnswer(metadata.id)) return false;
+      }
+      return true;
+    } catch (error) {
+      if (error instanceof CapsuleInterfaceMaterializationFenceError) throw error;
+      return false;
+    }
+  }
+
+  async #waitsForAnswer(interfaceId: string): Promise<boolean> {
+    return (await this.interfaces.listBindings(interfaceId)).some(
+      (binding) =>
+        binding.status.phase === "NotReady" &&
+        readyReason(binding.status.conditions ?? []) ===
+          OAUTH2_RESOURCE_UNANSWERED,
+    );
+  }
 }
 
 export interface CapsuleInterfaceMaterializationDrainResult {
@@ -193,6 +262,8 @@ export interface CapsuleInterfaceMaterializationDrainResult {
 
 export const MATERIALIZATION_MAX_RETRY_ATTEMPTS = 20;
 export const MATERIALIZATION_MAX_RETRY_AGE_MS = 24 * 60 * 60 * 1000;
+/** An intent with this code only waits for an answer about the address of a grant. */
+const OAUTH_AUTHORITY_UNAVAILABLE = "oauth_authority_unavailable";
 
 export interface CapsuleInterfaceMaterializationIntentDrainerOptions {
   readonly store: OpenTofuControlStore;
@@ -306,6 +377,12 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
       "timeBudgetMs",
     );
     const deadline = this.#monotonicNow() + timeBudgetMs;
+    // Earlier versions gave up on the whole app when the address of a grant
+    // could not be proven. Nothing ends with this code any more.
+    await this.#store.reopenDeadLetteredCapsuleInterfaceMaterializationIntents({
+      code: OAUTH_AUTHORITY_UNAVAILABLE,
+      reopenedAt: requiredTimestamp(this.#now(), "now"),
+    });
     const result = {
       claimed: 0,
       completed: 0,
@@ -547,8 +624,28 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
                   workItemsCompleted,
                 };
               }
-              workItemsCompleted += 1;
               const nextItemIndex = cursor.nextItemIndex + 1;
+              if (
+                nextItemIndex === cursor.totalItems &&
+                cursor.attempts < MATERIALIZATION_MAX_RETRY_ATTEMPTS &&
+                (await this.#target.grantsAnswered?.({
+                  workspaceId: cursor.workspaceId,
+                  capsuleId: cursor.capsuleId,
+                  blueprints: cursor.blueprints,
+                  authorityFence,
+                })) === false
+              ) {
+                return {
+                  kind: await this.#settleFailure(
+                    cursor,
+                    leaseToken,
+                    "retry",
+                    OAUTH_AUTHORITY_UNAVAILABLE,
+                  ),
+                  workItemsCompleted,
+                };
+              }
+              workItemsCompleted += 1;
               if (nextItemIndex === cursor.totalItems) {
                 const outcome = {
                   kind: "completed",
@@ -745,9 +842,11 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
     const detailDigest = await stableJsonDigest({ code: normalizedCode });
     const ageMs = Date.parse(settledAt) - Date.parse(intent.createdAt);
     // Dead-letter ceiling: stop infinite background retry loops after 20
-    // attempts or 24h elapsed age since intent creation.
+    // attempts or 24h elapsed age since intent creation. The wait for an
+    // address counts its own attempts, and then completes without the grant.
     const effectiveKind: "retry" | "dead-letter" =
       kind === "retry" &&
+      code !== OAUTH_AUTHORITY_UNAVAILABLE &&
       (intent.attempts >= MATERIALIZATION_MAX_RETRY_ATTEMPTS ||
         (Number.isFinite(ageMs) && ageMs > MATERIALIZATION_MAX_RETRY_AGE_MS))
         ? "dead-letter"
@@ -1004,23 +1103,6 @@ function retryOrDeadLetterForInterface(
     return retry("capsule_authority_unavailable");
   }
   return deadLetter("interface_resolution_failed");
-}
-
-function retryOrDeadLetterForBinding(
-  conditions: readonly {
-    readonly type: string;
-    readonly reason?: string;
-  }[],
-  deliveryType: string,
-): CapsuleInterfaceMaterializationTargetResult {
-  const reason = readyReason(conditions);
-  if (reason === "OAuthResourceConflict") {
-    return deadLetter("binding_authority_conflict");
-  }
-  if (deliveryType === "oauth2") {
-    return retry("oauth_authority_unavailable");
-  }
-  return retry("binding_authority_unavailable");
 }
 
 function readyReason(

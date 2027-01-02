@@ -140,6 +140,7 @@ describe("installed app page", () => {
     expect(linked).toContain('testId="app-linked"');
     expect(linked).toContain('props.app.incomplete?.includes("links")');
     expect(linked).toContain('t("app.links.unreadable")');
+    expect(linked).toContain("props.app.links.offerUnavailable");
   });
 
   test("the provider decides pending links in place and the consumer sees whose approval it waits for", () => {

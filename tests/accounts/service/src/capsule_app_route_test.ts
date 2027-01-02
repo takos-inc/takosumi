@@ -1562,6 +1562,43 @@ test("every authorized screen is listed in display order with only display data 
   expect((await h.request("/app", h.stranger)).status).toBe(403);
 });
 
+test("an app says when other apps cannot use it yet, without a problem of its own", async () => {
+  const h = await fixture();
+  const interfaces = (h.core as unknown as {
+    interfaces: {
+      create(input: unknown): Promise<{ metadata: { id: string } }>;
+      createBinding(id: string, input: unknown): Promise<{ status: { phase: string } }>;
+    };
+  }).interfaces;
+  expect((await h.app()).links).toEqual({ uses: [], usedBy: [] });
+  // No authority of this host can prove that the address belongs to the app.
+  const mcp = await interfaces.create({
+    workspaceId: WORKSPACE,
+    name: "mcp",
+    ownerRef: { kind: "Capsule", id: CAPSULE },
+    spec: {
+      type: "mcp.server",
+      version: "2025-11-25",
+      document: {},
+      inputs: { endpoint: { source: "literal", value: "https://elsewhere.example.test/mcp" } },
+      access: { visibility: "workspace", resourceUriInput: "endpoint" },
+    },
+  });
+  expect((await h.app()).links).toEqual({ uses: [], usedBy: [] });
+  const binding = await interfaces.createBinding(mcp.metadata.id, {
+    subjectRef: { kind: "Principal", id: OWNER },
+    permissions: ["mcp.invoke"],
+    delivery: { type: "oauth2" },
+  });
+  expect(binding.status.phase).toBe("NotReady");
+
+  const app = await h.app();
+  expect(app.links).toEqual({ uses: [], usedBy: [], offerUnavailable: true });
+  expect(app.state).toBe("installed");
+  expect(app.problems).toEqual([]);
+  expect(JSON.stringify(app)).not.toContain("elsewhere.example.test");
+});
+
 test("app display name uses one verified launcher title and stays ambiguous when launchers disagree", async () => {
   const sourceUrl = "https://github.com/example/hello-worker.git";
   const h = await fixture({ sourceUrl });

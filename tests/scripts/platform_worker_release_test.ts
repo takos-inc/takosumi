@@ -2682,10 +2682,15 @@ test("Web billing opt-in changes only the exact service and reviewed checkout or
   expect(() => webBillingPredecessorSource(target,
     previous.replace('[vars]\n', '[vars]\nTAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "https://pay.example.test"\n'),
     checkoutOrigin)).toThrow();
-  expect(hasWebBillingEntrypoint({ id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
-    { name: "TakosumiWebBilling", handlers: ["webBilling"] },
-  ] } } }, STATUS_VERSION_ID)).toBe(true);
-  for (const handlers of [["fetch"], ["webBilling", "other"]]) {
+  // A Control from before and after it could also prove the address of an app.
+  for (const handlers of [["webBilling"], ["fetch", "webBilling"],
+    ["holdsAppAddress", "webBilling"], ["fetch", "holdsAppAddress", "webBilling"]]) {
+    expect(hasWebBillingEntrypoint({ id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
+      { name: "TakosumiWebBilling", handlers },
+    ] } } }, STATUS_VERSION_ID)).toBe(true);
+  }
+  for (const handlers of [["fetch"], ["holdsAppAddress"], ["webBilling", "other"],
+    ["webBilling", "webBilling"]]) {
     expect(hasWebBillingEntrypoint({ id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
       { name: "TakosumiWebBilling", handlers },
     ] } } }, STATUS_VERSION_ID)).toBe(false);

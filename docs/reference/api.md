@@ -829,7 +829,10 @@ the newest snapshot of the same ref (`version.current`, `version.latest`,
 newest Run (`latestRun`) and the uninstall terms (`uninstall.mode`, the
 `graceDays` that apply before anything is scheduled, and
 `scheduled.deleteAfter` once scheduled). `links.uses` lists outgoing links and
-`links.usedBy` lists incoming links. `uninstall.impact.usedBy` identifies consumers
+`links.usedBy` lists incoming links. `links.offerUnavailable: true` means that other
+apps cannot use the features this app offers yet, for example because nothing proves
+that the offered address belongs to the app. The app's own screens still work.
+`uninstall.impact.usedBy` identifies consumers
 affected by removal. Removing a provider leaves consumer apps in place and never
 selects a replacement automatically. The view carries no secret, no Output value
 and no Interface input other than a screen's checked launch URL. Parts that a

@@ -41,6 +41,7 @@ import type {
   OpenTofuRunAction,
   RunnerHostComposition,
 } from "./bindings.ts";
+import { takoserverAppAddressAuthorizer } from "./takoserver_app_address.ts";
 import { workerBillingComposition } from "./billing_rpc.ts";
 import { storedServiceCompositionFromEnv } from "./stored-service-usage.ts";
 import { createBackupStoredOwnerContext } from "./stored-service-owner-context.ts";
@@ -75,7 +76,10 @@ import {
 } from "./release_activator.ts";
 import { CloudflareD1ObservabilitySink } from "./d1_observability.ts";
 import { createD1InterfaceStores } from "../../core/domains/interfaces/d1_stores.ts";
-import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
+import {
+  type AppOwnershipStore,
+  D1AppOwnershipStore,
+} from "../../core/domains/app-ownership/store.ts";
 import { ownNotificationActivityObserver } from "./own_notification_dispatch.ts";
 import {
   TAKOSUMI_OPERATOR_CAPABILITY_KEYS,
@@ -407,12 +411,6 @@ export async function createWorkerServiceApp(
   const interfaceCredentialIssuer = accountsStore
     ? interfaceCredentialIssuerFromAccountsStore(accountsStore)
     : undefined;
-  const interfaceOAuth2ResourceAuthorizer =
-    workerInterfaceOAuth2ResourceAuthorizer(
-      env,
-      opentofuControlStore,
-      options.interfaceOAuth2ResourceAuthorizer,
-    );
   const connectionOAuthHelpers =
     options.connectionOAuthHelpers ??
     createConnectionOAuthHelpers({
@@ -540,6 +538,13 @@ export async function createWorkerServiceApp(
         })
       : undefined;
   const appOwnershipStore = new D1AppOwnershipStore(env.TAKOSUMI_CONTROL_DB, opentofuControlStore);
+  const interfaceOAuth2ResourceAuthorizer =
+    workerInterfaceOAuth2ResourceAuthorizer(
+      env,
+      opentofuControlStore,
+      options.interfaceOAuth2ResourceAuthorizer,
+      appOwnershipStore,
+    );
   const accountResourceReader = d1AccountResourceReader(env.TAKOSUMI_CONTROL_DB);
   const runnerRecipeById = new Map(
     credentialRecipeHost.credentialRecipes.map((recipe) => [recipe.id, recipe]),
@@ -1034,13 +1039,28 @@ export function workerRepositoryOidcMaterializer(
   });
 }
 
+/**
+ * Who can prove that an address belongs to an app, in this order: this host for
+ * its own MCP route, the ledger of public hosts, a host-installed proof, and
+ * Takoserver. A host without the last two knows nobody who could say more.
+ */
 export function workerInterfaceOAuth2ResourceAuthorizer(
   env: CloudflareWorkerEnv,
   store: Pick<OpenTofuControlStore, "getPublicHostReservation">,
   additional?: CreateTakosumiServiceOptions["interfaceOAuth2ResourceAuthorizer"],
+  ownership?: Pick<AppOwnershipStore, "getOwnership">,
+  takoserverAnswerMs?: number,
 ): NonNullable<
   CreateTakosumiServiceOptions["interfaceOAuth2ResourceAuthorizer"]
 > {
+  const takoserver =
+    env.TAKOSUMI_WEB_BILLING && ownership
+      ? takoserverAppAddressAuthorizer(
+          env.TAKOSUMI_WEB_BILLING,
+          ownership,
+          takoserverAnswerMs,
+        )
+      : undefined;
   return async (input) => {
     if (operatorControlMcpResourceAuthorized(env, input)) {
       // The host proves only its own enabled, versioned adapter route. The
@@ -1059,7 +1079,9 @@ export function workerInterfaceOAuth2ResourceAuthorizer(
         return true;
       }
     }
-    return additional ? await additional(input) : false;
+    const installed = additional ? await additional(input) : undefined;
+    if (installed === true || !takoserver) return installed;
+    return await takoserver(input);
   };
 }
 

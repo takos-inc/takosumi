@@ -272,11 +272,17 @@ class SqlInterfaceStore implements InterfaceStore {
       authority,
     );
     try {
+      // The unique index knows only one app. Another app must not get tokens
+      // for this address either.
       const result = await this.client.query(
         `update ${this.#table} set oauth_resource_uri=$1
          where id=$2 and workspace_id=$3 and owner_kind=$4 and owner_id=$5
            and phase='Resolved' and generation=$6 and resolved_revision=$7
-           and record_json=$8::jsonb and ${authorityClause}`,
+           and record_json=$8::jsonb and not exists (
+             select 1 from ${this.#table} held
+              where held.workspace_id=$3 and held.oauth_resource_uri=$1
+                and held.id<>$2
+           ) and ${authorityClause}`,
         parameters,
       );
       return result.rowCount > 0;
@@ -288,15 +294,12 @@ class SqlInterfaceStore implements InterfaceStore {
 
   async findOAuth2ResourceClaim(input: {
     readonly workspaceId: string;
-    readonly ownerKind: Interface["metadata"]["ownerRef"]["kind"];
-    readonly ownerId: string;
     readonly resource: string;
   }): Promise<string | undefined> {
     const result = await this.client.query<{ readonly id: string }>(
       `select id from ${this.#table}
-       where workspace_id=$1 and owner_kind=$2 and owner_id=$3
-         and oauth_resource_uri=$4 limit 1`,
-      [input.workspaceId, input.ownerKind, input.ownerId, input.resource],
+       where workspace_id=$1 and oauth_resource_uri=$2 limit 1`,
+      [input.workspaceId, input.resource],
     );
     return result.rows[0]?.id;
   }

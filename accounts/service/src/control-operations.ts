@@ -194,6 +194,7 @@ export interface ControlPlaneOperations {
     get?(id: string): Promise<Interface>;
     listCapsuleInterfaceLinks?(capsuleId: string): Promise<readonly import("takosumi-contract/interfaces").InterfaceLink[]>;
     listProviderCapsuleInterfaceLinks?(capsuleId: string): Promise<readonly import("takosumi-contract/interfaces").InterfaceLink[]>;
+    capsuleOfferUnavailable?(workspaceId: string, capsuleId: string): Promise<boolean>;
     getLatestCapsuleInterfaceLink?(capsuleId: string, key: string): Promise<import("takosumi-contract/interfaces").InterfaceLink | undefined>;
     getInterfaceLinkRequirement?(capsuleId: string, key: string): Promise<{ readonly capsule: Capsule; readonly requirement: CapsuleRequiredInterface }>;
     listInterfaceLinkCandidateView?(input: { readonly workspaceId: string; readonly capsuleId: string; readonly requirement: CapsuleRequiredInterface; readonly viewer: import("../../../core/domains/interfaces/service.ts").InterfaceLinkProviderViewer }): Promise<{ readonly candidates: readonly { readonly interfaceId: string; readonly providerCapsuleId: string; readonly providerCapsuleName: string; readonly interfaceName: string }[]; readonly generation: number; readonly requirementFingerprint: string }>;

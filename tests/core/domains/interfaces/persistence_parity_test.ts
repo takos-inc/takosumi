@@ -484,8 +484,6 @@ for (const backend of backends) {
       expect(
         await stores.interfaces.findOAuth2ResourceClaim({
           workspaceId: "workspace_oauth_claim",
-          ownerKind: "Capsule",
-          ownerId: "capsule_resource_server",
           resource: "https://resource.example.test/mcp",
         }),
       ).toBe(winnerInterface.metadata.id);
@@ -505,11 +503,71 @@ for (const backend of backends) {
       expect(
         await stores.interfaces.findOAuth2ResourceClaim({
           workspaceId: "workspace_oauth_claim",
-          ownerKind: "Capsule",
-          ownerId: "capsule_resource_server",
           resource: "https://resource.example.test/mcp",
         }),
       ).toBe(loserInterface.metadata.id);
+    } finally {
+      await teardown();
+    }
+  });
+
+  test(`another app of the Workspace cannot claim the address of an app (${backend.label})`, async () => {
+    const { stores, teardown } = await backend.setup();
+    try {
+      let sequence = 0;
+      const service = new InterfaceService({
+        stores,
+        now: () => NOW,
+        newId: (prefix) => `${prefix}_address_${++sequence}`,
+        oauth2ResourceAuthorizer: () => true,
+        credentialIssuer: {
+          issuePrincipalOAuth2Token: () =>
+            Promise.resolve({
+              accessToken: "token_address",
+              expiresAt: "2026-07-13T15:00:30.000Z",
+            }),
+        },
+      });
+      const grant = async (workspaceId: string, capsuleId: string) => {
+        const iface = await service.create({
+          workspaceId,
+          name: `mcp-${capsuleId}`,
+          ownerRef: { kind: "Capsule", id: capsuleId },
+          spec: {
+            type: "mcp.server",
+            version: "2025-11-25",
+            document: {},
+            inputs: {
+              endpoint: { source: "literal", value: "https://app.example.test/mcp" },
+            },
+            access: { visibility: "workspace", resourceUriInput: "endpoint" },
+          },
+        });
+        const { status } = await service.createBinding(iface.metadata.id, {
+          subjectRef: { kind: "Principal", id: "principal_owner" },
+          permissions: ["mcp.invoke"],
+          delivery: { type: "oauth2" },
+        });
+        return { iface, grant: [status.phase, status.conditions?.[0]?.reason] };
+      };
+      const first = await grant("workspace_address", "capsule_first");
+      expect(first.grant).toEqual(["Ready", "Resolved"]);
+      const second = await grant("workspace_address", "capsule_second");
+      expect(second.grant).toEqual(["NotReady", "OAuthResourceConflict"]);
+      expect(
+        (await grant("workspace_elsewhere", "capsule_third")).grant,
+      ).toEqual(["Ready", "Resolved"]);
+
+      // The address is free again when the first app ends.
+      await service.retire(
+        first.iface.metadata.id,
+        first.iface.metadata.generation,
+        undefined,
+        first.iface.status.resolvedRevision,
+      );
+      await service.reconcile(second.iface.metadata.id);
+      const [binding] = await service.listBindings(second.iface.metadata.id);
+      expect(binding?.status.phase).toBe("Ready");
     } finally {
       await teardown();
     }

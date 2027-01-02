@@ -78,6 +78,7 @@ export const jaAppManage = {
   "app.links.declined": "承認されませんでした",
   "app.links.empty": "連携しているアプリはありません。",
   "app.links.noCandidates": "連携できるアプリがありません。対応するアプリをインストールしてから選んでください。",
+  "app.links.offerUnavailable": "このアプリの機能は、まだほかのアプリから使えません。",
   "app.links.pending_approval": "承認待ち",
   "app.links.permissions": "権限: {permissions}",
   "app.links.provider_not_ready": "提供元の機能を現在利用できません。",
