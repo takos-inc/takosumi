@@ -176,6 +176,9 @@ test("monthly limit review has one exact owner and never accepts change fields f
     { ...running, capChange: { minimumMicros: 2_000_000, maximumMicros: 1_002_000_000 } },
     { ...running, capChange: { minimumMicros: 13_000_000, maximumMicros: null } },
   ]) expect((await read(item)).status).toBe(503);
+  expect((await read({ ...running, dataKeptDays: 30 })).status).toBe(200);
+  for (const dataKeptDays of [0, 1.5, "30", null])
+    expect((await read({ ...running, dataKeptDays })).status).toBe(503);
   for (const item of [{ ...current, state: "pending" }, { ...current, active: { management: true, runtime: true } },
     { ...current, capChange: { minimumMicros: 1_000_000, maximumMicros: null } },
     { ...current, capChange: { minimumMicros: 2_000_000, maximumMicros: 2_000_001 } },

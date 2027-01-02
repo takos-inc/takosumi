@@ -714,11 +714,10 @@ export default function WebBillingPanel(props: {
   const resumeApps = (hostname: string) => {
     const [more = "", hidden = "0"] = / \+(\d+)$/u.exec(hostname) ?? [];
     const addresses = hostname.slice(0, hostname.length - more.length).split(", ");
-    const names = [...new Set(addresses.flatMap(address => appNames().get(address) ?? []))];
-    const titles = names.length ? names : addresses;
+    const titles = [...new Set(addresses.map(address => appNames().get(address) ?? address))];
     const count = titles.length + Number(hidden);
     titles.push(titles.pop() + more);
-    return { named: names.length > 0, titles, count };
+    return { named: addresses.some(address => appNames().has(address)), titles, count };
   };
   const resumeTitle = (hostnames: readonly string[]) => new Intl.ListFormat(locale())
     .format(new Set(hostnames.flatMap(hostname => resumeApps(hostname).titles)));
@@ -1035,6 +1034,9 @@ export default function WebBillingPanel(props: {
               <div class="web-billing-decision" role="group" aria-label={t("billing.web.cancelTitle", { name: serviceName(service()) })}>
                 <strong>{t("billing.web.cancelTitle", { name: serviceName(service()) })}</strong>
                 <p>{t(service() === "runtime" ? "billing.web.cancelRuntime" : "billing.web.cancelManagement")}</p>
+                <Show when={service() === "runtime" && current().dataKeptDays}>{days => (
+                  <p>{t("billing.web.cancelData", { days: String(days()) })}</p>
+                )}</Show>
                 <div class="web-billing-actions">
                   <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
                     onClick={() => setCancelChoice(undefined)}>{t("billing.web.keep")}</button>

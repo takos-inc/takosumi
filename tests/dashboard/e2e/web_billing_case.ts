@@ -50,7 +50,7 @@ const KNOWN_APPS = { json: { apps: [
 ] } };
 
 /** An agreement that is paid again, and the apps that still wait for a resume. */
-async function stoppedApps(page: Page, hostnames: string[], names: Parameters<Route["fulfill"]>[0] | Promise<Parameters<Route["fulfill"]>[0]> = KNOWN_APPS) {
+async function stoppedApps(page: Page, hostnames: string[], names: Parameters<Route["fulfill"]>[0] | Promise<Parameters<Route["fulfill"]>[0]> = KNOWN_APPS, facts: { dataKeptDays?: number } = {}) {
   await discovery(page);
   const host = {
     listed: hostnames, reads: 0, nameReads: 0, resumes: [] as { review: string; handoff: string }[], open: 0, most: 0,
@@ -71,6 +71,7 @@ async function stoppedApps(page: Page, hostnames: string[], names: Parameters<Ro
         state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
         active: { management: true, runtime: true }, available: [],
         usage: "0.1", reserved: "0", projected: "2.1",
+        cancelReviews: { runtime: "opaque_end" }, ...facts,
       }) } });
     }
     const { kind, ...command } = route.request().postDataJSON();
@@ -987,6 +988,17 @@ export function registerWebBillingCase(mode: string): void {
       await expect(panel.getByRole("status").filter({ hasText: `${FILES} を再開しています。` })).toBeVisible();
       expect(host.resumes).toHaveLength(1);
     });
+
+    for (const dataKeptDays of [45, undefined]) {
+      test(`before the end of hosting the customer reads what happens to the data (${dataKeptDays ?? "no end"})`, async ({ page }) => {
+        const { panel } = await stoppedApps(page, [], KNOWN_APPS, { dataKeptDays });
+        await panel.getByText("支払い方法・契約・解約").click();
+        await panel.getByRole("button", { name: "アプリの稼働を解約" }).click();
+        await expect(panel.getByText("再開するには、契約し直してアプリを選んでください。", { exact: false })).toBeVisible();
+        await expect(panel.getByText("日間残ります", { exact: false })).toHaveText(
+          dataKeptDays ? ["保存したデータは、少なくとも45日間残ります。その後は削除され、元に戻せません。"] : []);
+      });
+    }
 
     test("no app is resumed after the customer signs out", async ({ page }) => {
       const { host, group } = await stoppedApps(page, [TAKOS, CHAT, FILES]);

@@ -86,7 +86,8 @@ function safeBreakdown(value: unknown): boolean {
 }
 
 function safePlan(value: unknown): boolean {
-  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown", "previewRates", "runtimeCap", "capChange"])) return false;
+  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown", "previewRates", "runtimeCap", "capChange", "dataKeptDays"])) return false;
+  if (value.dataKeptDays !== undefined && (!micros(value.dataKeptDays) || value.dataKeptDays === 0)) return false;
   if (value.capChange !== undefined) {
     const change = value.capChange;
     if (!object(change) || !keys(change, ["minimumMicros", "maximumMicros"]) ||
