@@ -68,7 +68,13 @@ beforeAll(async () => {
   });
   // A direct Fetcher keeps the public HTTPS origin of the request.
   const platform = await runtime.getWorker("platform");
-  fetch = async (path, init) => await platform.fetch(origin + path, init as never) as unknown as Response;
+  // A refusal leaves the body of its request unread, and workerd then ends that
+  // connection. None may be used again for the next request.
+  fetch = async (path, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set("connection", "close");
+    return await platform.fetch(origin + path, { ...init, headers } as never) as unknown as Response;
+  };
   ids = await declareInterfaces(fetch, [OWNER, seeded.appSubject]);
 }, 180_000);
 afterAll(() => runtime?.dispose());
