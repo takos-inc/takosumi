@@ -102,6 +102,15 @@ const ACCESS_TOKEN_TTL_SECONDS = Math.max(
     readTtlMsEnv("TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS", 5 * 60 * 1000) / 1000,
   ),
 );
+/**
+ * Access-token lifetime of an installed app that only asks who its user is, or
+ * also reads its own install. The app keeps this token with its own browser
+ * session and presents it for each request here, where the account, its sign-in
+ * generation, the install and the role are checked again each time. With the
+ * short lifetime such an app signed its users out every five minutes.
+ */
+const APP_SIGN_IN_TOKEN_TTL_SECONDS = 12 * 60 * 60;
+const APP_SIGN_IN_SCOPES: ReadonlySet<string> = new Set(["openid", "profile", "email", "capsules:read"]);
 /** Refresh-token lifetime (default 30 days). Deduplicated single source. */
 const REFRESH_TOKEN_TTL_MS = readTtlMsEnv(
   "TAKOSUMI_ACCOUNTS_REFRESH_TOKEN_TTL_MS",
@@ -1537,7 +1546,11 @@ async function issueTokenResponse(input: {
   authorizationCode?: string;
 }): Promise<Response> {
   const issuedAt = Math.floor(Date.now() / 1000);
-  const expiresIn = input.oidcProfile === "shared-account" ? HOSTED_TOKEN_TTL_SECONDS : ACCESS_TOKEN_TTL_SECONDS;
+  const idTokenExpiresIn = input.oidcProfile === "shared-account" ? HOSTED_TOKEN_TTL_SECONDS : ACCESS_TOKEN_TTL_SECONDS;
+  const appSignIn = input.oidcProfile !== "shared-account" && input.capsuleId !== undefined &&
+    input.refreshToken === undefined &&
+    input.scope.split(/\s+/u).filter(Boolean).every((scope) => APP_SIGN_IN_SCOPES.has(scope));
+  const expiresIn = appSignIn ? Math.max(idTokenExpiresIn, APP_SIGN_IN_TOKEN_TTL_SECONDS) : idTokenExpiresIn;
   const account = input.takosumiSubject
     ? await input.store.findAccount(input.takosumiSubject)
     : undefined;
@@ -1580,7 +1593,7 @@ async function issueTokenResponse(input: {
     ...(input.nonce ? { nonce: input.nonce } : {}),
     ...(input.oidcProfile === "shared-account" ? {auth_time:input.authTime,sid:input.sid} : {}),
     iat: issuedAt,
-    exp: issuedAt + expiresIn,
+    exp: issuedAt + idTokenExpiresIn,
   });
   const accessToken = input.oidcProfile === "shared-account" ? hostedOpaqueId("hat_") : generateAccessToken();
   await input.store.saveAccessToken(accessToken, {

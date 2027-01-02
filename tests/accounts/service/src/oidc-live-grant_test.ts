@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import type {
   CapsuleStatus,
   InstallConfig,
@@ -607,6 +607,7 @@ test("a nonmember can sign in to an installed app without management or Workspac
   });
   const verifier = "nonmember-app-sign-in-verifier";
   const { url } = authorizeRequest();
+  url.searchParams.set("scope", "openid profile");
   url.searchParams.set("code_challenge", await pkceChallenge(verifier));
   let idClaims: Record<string, unknown> | undefined;
   const claimFlow = {
@@ -644,8 +645,11 @@ test("a nonmember can sign in to an installed app without management or Workspac
   });
   expect(tokenResponse.status).toBe(200);
   expect(idClaims?.takosumi).toEqual({ capsule_id: capsuleId });
-  const token = await tokenResponse.json() as { access_token: string };
-  const userInfo = await handleUserInfo({
+  const token = await tokenResponse.json() as { access_token: string; expires_in: number };
+  // The app's own browser session lasts as long. The ID token stays short.
+  expect(token.expires_in).toBe(12 * 60 * 60);
+  expect(Number(idClaims?.exp) - Number(idClaims?.iat)).toBe(300);
+  const readUserInfo = () => handleUserInfo({
     request: new Request(`${issuer}/oauth/userinfo`, {
       headers: { authorization: `Bearer ${token.access_token}` },
     }),
@@ -653,10 +657,26 @@ test("a nonmember can sign in to an installed app without management or Workspac
     clients: new Map(),
     operations,
   });
+  const userInfo = await readUserInfo();
   expect(userInfo.status).toBe(200);
   const body = await userInfo.json() as Record<string, unknown>;
   expect(body.takosumi).toEqual({ capsule_id: capsuleId });
   expect(body.workspace_memberships).toBeUndefined();
+
+  const signedInAt = Date.now();
+  try {
+    setSystemTime(signedInAt + 11 * 60 * 60_000);
+    expect((await readUserInfo()).status).toBe(200);
+    // An uninstall ends the session at once, however long the token lasts.
+    state.capsuleStatus = "uninstalled";
+    expect((await readUserInfo()).status).toBe(401);
+    state.capsuleStatus = "active";
+    expect((await readUserInfo()).status).toBe(200);
+    setSystemTime(signedInAt + 13 * 60 * 60_000);
+    expect((await readUserInfo()).status).toBe(401);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("owned app exposes the Workspace compatibility role only with live app access", async () => {

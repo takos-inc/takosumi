@@ -17,6 +17,15 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   real directories of the repository. If `.well-known` is a link, both count as
   invalid. A passkey registration with lengths that its data does not hold is
   refused at once.
+- **Installed apps no longer sign their users out every five minutes:** the
+  access token of an installed app that asks only for `openid`, `profile`,
+  `email` and `capsules:read` now lasts 12 hours, as long as the app's own
+  browser session. UserInfo still checks the account, the install and the role
+  on every request, so a suspension, an uninstall or a sign-out on all devices
+  takes effect at once. ID tokens, tokens with other scopes and tokens that come
+  with a refresh token keep their five minutes.
+- **The sign-in Worker recovers after a slow database check:** one check that
+  did not finish made that instance answer 503 until it was replaced.
 - **Platform extensions are decided by account and app (TASK-0118 P9.1-e):**
   an extension route may declare `appContext` and receive the caller's live
   app role (`x-takosumi-platform-app-role`), and sessions and unrestricted
