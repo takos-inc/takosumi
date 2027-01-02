@@ -467,6 +467,8 @@ interface FileReview {
   }[];
   readonly moduleLocalFilesystem: readonly string[];
   readonly hostFilesystem: readonly string[];
+  /** File reads whose path or text the expression itself does not show. */
+  readonly unshownFilesystem: readonly string[];
   readonly volatileFunctions: readonly string[];
 }
 
@@ -794,7 +796,7 @@ const MODULE_LOCAL_FILESYSTEM_EXPRESSIONS = [
   "file()", "fileset()", "filesha256()", "templatefile()", "path.module",
 ] as const;
 const HOST_FILESYSTEM_EXPRESSIONS = [
-  "abspath()", "pathexpand()", "path.root",
+  "abspath()", "pathexpand()", "path.cwd", "path.root",
 ] as const;
 
 /**
@@ -828,12 +830,52 @@ function builtinFunctionName(name: string): string {
   return name.startsWith("core::") ? name.slice("core::".length) : name;
 }
 
+type ShownText = Extract<HclExpression, { kind: "string" | "template" }>;
+
+/** The texts that an expression chooses from. `undefined` is any other value. */
+function shownTexts(expression: HclExpression): readonly (ShownText | undefined)[] {
+  switch (expression.kind) {
+    case "string":
+    case "template":
+      return [expression];
+    case "call":
+      return ["coalesce", "try"].includes(builtinFunctionName(expression.name))
+        ? expression.args.flatMap(shownTexts)
+        : [undefined];
+    case "operation": {
+      // `(a)` has one part, and `a ? b : c ? d : e` has five in this order.
+      const { operands } = expression;
+      if (operands.length % 2 === 0) return [undefined];
+      return operands
+        .filter((_, index) => index % 2 === 1 || index === operands.length - 1)
+        .flatMap(shownTexts);
+    }
+    default:
+      return isPathModule(expression) ? [] : [undefined];
+  }
+}
+
+function isPathModule(expression: HclExpression): boolean {
+  return expression.kind === "traversal" && expression.root === "path" &&
+    expression.steps[0] === "module";
+}
+
 function filesystemExpressions(
   text: string,
   body: HclBody,
-): Pick<FileReview, "moduleLocalFilesystem" | "hostFilesystem"> {
+): Pick<FileReview, "moduleLocalFilesystem" | "hostFilesystem" | "unshownFilesystem"> {
   const found = new Set<string>();
+  const unshown = new Set<string>();
   const hostPaths: { readonly at: number; readonly call: string }[] = [];
+  const source = (shown: ShownText) => text.slice(shown.start + 1, shown.end - 1);
+  const label = (argument: HclExpression): string => {
+    if (argument.kind === "string" || argument.kind === "template") {
+      return `"${source(argument).slice(0, 120)}"`;
+    }
+    return argument.kind === "traversal"
+      ? [argument.root, ...argument.steps.filter((step) => typeof step === "string")].join(".")
+      : "...";
+  };
   visitHclBodyExpressions(body, (expression) => {
     if (expression.kind === "traversal" && expression.root === "path") {
       found.add(`path.${String(expression.steps[0])}`);
@@ -841,12 +883,26 @@ function filesystemExpressions(
     if (expression.kind !== "call") return;
     const name = builtinFunctionName(expression.name);
     found.add(`${name}()`);
-    const path = expression.args[0];
-    if (!FILE_READ_FUNCTIONS.has(name) ||
-      (path?.kind !== "string" && path?.kind !== "template")) return;
-    const source = text.slice(path.start + 1, path.end - 1);
-    if (escapesModuleFilesystem(path.kind === "string" ? path.value : source)) {
-      hostPaths.push({ at: path.start, call: `${name}("${source}")` });
+    const [path, pattern] = expression.args;
+    if (!path) return;
+    // A template can read files too, and its text is not part of this review.
+    if (name === "templatestring" || name === "templatefile") {
+      unshown.add(`${name}(${label(path)})`);
+    }
+    if (!FILE_READ_FUNCTIONS.has(name)) return;
+    const review = (argument: HclExpression, before: string, leaves: (value: string) => boolean) => {
+      for (const shown of shownTexts(argument)) {
+        if (shown && leaves(shown.kind === "string" ? shown.value : source(shown))) {
+          hostPaths.push({ at: shown.start, call: `${name}(${before}"${source(shown)}")` });
+        } else if (!shown || shown.kind === "template" && !shown.parts.every(isPathModule)) {
+          unshown.add(`${name}(${before}${label(shown ?? argument)})`);
+        }
+      }
+    };
+    review(path, "", escapesModuleFilesystem);
+    // OpenTofu joins the pattern to the directory, so only `..` leaves it.
+    if (name === "fileset" && pattern) {
+      review(pattern, "..., ", (value) => value.split(/[/{},]/u).includes(".."));
     }
   });
   return {
@@ -856,6 +912,7 @@ function filesystemExpressions(
       ...HOST_FILESYSTEM_EXPRESSIONS.filter((label) => found.has(label)),
       ...new Set(hostPaths.sort((a, b) => a.at - b.at).map(({ call }) => call)),
     ],
+    unshownFilesystem: [...unshown].sort(),
   };
 }
 
@@ -863,7 +920,7 @@ function collectFilesystemSensitiveExpressionFindings(
   reviews: readonly FileReview[],
   findings: CapsuleGateFinding[],
 ): void {
-  for (const { path, moduleLocalFilesystem, hostFilesystem } of reviews) {
+  for (const { path, moduleLocalFilesystem, hostFilesystem, unshownFilesystem } of reviews) {
     if (moduleLocalFilesystem.length > 0) {
       findings.push({
         severity: "warning",
@@ -886,6 +943,18 @@ function collectFilesystemSensitiveExpressionFindings(
         path,
         suggestion:
           "Avoid host-path expansion in reusable Capsules; pass explicit files through the module source or variables.",
+      });
+    }
+    if (unshownFilesystem.length > 0) {
+      findings.push({
+        severity: "warning",
+        compatibilityImpact: "none",
+        code: "filesystem_path_not_shown",
+        message: `This review does not show what these expressions read: ${
+          unshownFilesystem.slice(0, 10).join(", ")
+        }${unshownFilesystem.length > 10 ? ", ..." : ""}. ` +
+          "A Runner with its file boundary keeps files outside the app's own source out of reach.",
+        path,
       });
     }
   }
