@@ -337,7 +337,9 @@ Local sign-out clears the RP session and revokes its refresh family. A global
 sign-out revokes the issuer session and every linked hosted client grant.
 Takosumi's own sign-out ("Sign out of this browser") is a global one: it has no
 separate control for the issuer session, and a browser that only left Takosumi
-would let the next person sign in again without a password. RPs check grant activity at least once per 5 minutes, and before
+would let the next person sign in again without a password. Another product sends
+the browser to the issuer's `/sign-out` page, whose button does the same.
+RPs check grant activity at least once per 5 minutes, and before
 linking, account/security changes or new sensitive authority; inactive grants
 terminate the local session. Current grant-health evidence does not replace
 local role/account checks. Thus global sign-out has a bounded 5-minute delay

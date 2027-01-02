@@ -36,6 +36,9 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   approved. An app that keeps a sign-in of its own without asking Takosumi, such
   as Takos, stays signed in until its user signs out there. Other browsers of
   the account stay signed in.
+- **The sign-in service has a sign-out page:** `/sign-out` on the separate sign-in
+  service ends this browser's sign-in session with one button and links back to
+  the product that the person came from.
 - **The sign-in Worker recovers after a slow database check:** one check that
   did not finish made that instance answer 503 until it was replaced.
 - **A client that leaves no longer breaks the requests of others:** requests

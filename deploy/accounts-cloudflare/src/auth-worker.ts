@@ -3,6 +3,7 @@ import { FinancialSourceUnavailable } from "../../../accounts/service/src/financ
 import { createIdentityMergeRetryService, type IdentityMergeRetryService, type IdentityMergeRetryRuntimeContext } from "../../../accounts/service/src/identity-merge-retry.ts";
 import { handleStagingLoginPortal } from "./staging-login-portal.ts";
 import { handleStagingSignInMethods } from "./staging-sign-in-methods.ts";
+import { handleSignOutPage } from "./sign-out-page.ts";
 import { parsePasswordAuthMode } from "../../../accounts/service/src/password-auth-config.ts";
 import { createDerivedWorkspaceBillingEnrollment } from "../../../accounts/service/src/workspace-billing-organization.ts";
 import { createStagingIdentityPortal } from "./staging-identity-portal.ts";
@@ -223,6 +224,15 @@ export function createAuthWorker(dependencies: {
         } catch {
           response = Response.json({ error: "auth_staging_unavailable" }, { status: 503 });
         }
+      } else if (url.pathname === "/sign-out") {
+        // The page itself says when the sign-out could not be confirmed.
+        response = await handleSignOutPage({
+          request, issuer: target.issuer, clients: target.clients,
+          accountsHandler: async (accountRequest) => {
+            await schemaForRequest(env, request, context);
+            return await accounts.fetch(accountRequest, env, context);
+          },
+        });
       } else if (url.pathname === "/sign-in" || issuerPath(url.pathname)) {
         try {
           await schemaForRequest(env, request, context);
