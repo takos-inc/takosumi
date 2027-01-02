@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { portableBillingPlan } from "../../e2e/fixture-data.ts";
 import {
-  recordedBillingShare, recordedBillingTotal, readWebBillingUsage, webBillingCapMicros, webBillingMoney,
+  recordedBillingShare, recordedBillingTotal, readWebBillingUsage, webBillingCapMicros, webBillingEnded, webBillingMoney,
   webBillingNearCap, webBillingPaymentUrl, webBillingRemaining, webBillingRequest, WebBillingError,
 } from "../../../../dashboard/src/lib/web-billing.ts";
 
@@ -180,6 +180,17 @@ test("a payment review never treats an identity, zero amount or precision below 
   }
   await expect(issue(null)).rejects.toMatchObject({ code: "invalid_response" });
   await expect(issue({ kind: "activation", amount: "2", card: "private" })).rejects.toMatchObject({ code: "invalid_response" });
+});
+
+test("only an agreement without any running service needs its card replaced before the next subscription", () => {
+  const ended = { state: "stopped", maximumMicros: 12_000_000 } as const;
+  expect(webBillingEnded(ended)).toBe(true);
+  expect(webBillingEnded({ ...ended, maximumMicros: null })).toBe(false);
+  expect(webBillingEnded({ state: "unstarted", maximumMicros: null })).toBe(false);
+  for (const state of ["current", "due", "pending", "failed", "action-required"] as const) {
+    expect(webBillingEnded({ ...ended, state })).toBe(false);
+  }
+  expect(webBillingEnded(undefined)).toBe(false);
 });
 
 test("payment destinations are exact Account or Stripe Checkout URLs", () => {

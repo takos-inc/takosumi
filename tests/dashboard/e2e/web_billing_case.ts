@@ -97,6 +97,74 @@ async function stoppedApps(page: Page, hostnames: string[], names: Parameters<Ro
   return { host, panel, group };
 }
 
+/** All services ended. The agreement and its card remain, and the Host pays the
+ * next one with that card until a reviewed change puts another one in its place. */
+async function endedAgreement(page: Page, facts: Record<string, unknown> = {}) {
+  await discovery(page);
+  const host = {
+    calls: [] as Record<string, unknown>[], usable: false, facts,
+    /** Answer as the Host does, unless a case answers in another way. */
+    answer: (_kind: string): Parameters<Route["fulfill"]>[0] | "lost" | void => {},
+  };
+  await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { kind: "state", plan: plan({
+      state: "stopped", maximumMicros: 12_000_000, basePaidMicros: 2_000_000, usage: "0.4", projected: "2.4",
+      canRegisterPayment: true, hasPaymentMethod: host.usable, ...host.facts,
+    }) } });
+    const command = route.request().postDataJSON();
+    host.calls.push(command);
+    const answer = host.answer(command.kind);
+    if (answer && answer !== "lost") return route.fulfill(answer);
+    if (command.kind === "payment-apply") host.usable = true;
+    if (answer === "lost") return route.abort("failed");
+    switch (command.kind) {
+      case "payment": return route.fulfill({ json: {
+        kind: "payment", url: "https://checkout.stripe.com/g/pay/cs_test_fixture#return",
+      } });
+      // The new card is registered, and the agreement still has the old one.
+      case "payment-confirm": case "payment-apply":
+        return route.fulfill({ json: { kind: "accepted", action: command.kind } });
+      case "payment-review": return route.fulfill({ json: { kind: command.kind, review, charge: null } });
+      case "quote": return route.fulfill({ json: { kind: "quote", quote: {
+        orderId: "next_order", review, expiresAt: "2027-02-01T00:00:00.000Z",
+        services: command.services, maximumMicros: command.maximumMicros,
+        baseMicros: 2_000_000, thresholdMicros: 10_000_000, cardMinimumMicros: 2_000_000, basePaid: true, priceVersion: "p1",
+        rates: command.services.map((service: string) => ({ service, label: "料金", unit: "1回", amount: "0.5" })),
+      } } });
+      default: return route.fulfill({ status: 400, json: { code: "invalid_command" } });
+    }
+  });
+  await page.route("https://checkout.stripe.com/**", route => {
+    const back = `${new URL(route.request().headers().referer!).origin}/account/usage?payment=`;
+    return route.fulfill({ contentType: "text/html",
+      body: `<a href="${back}cancelled">Cancel</a><a href="${back}complete">Complete</a>` });
+  });
+  const panel = page.getByTestId("web-billing");
+  return {
+    host, panel, kinds: () => host.calls.map(call => call.kind),
+    button: (name: string) => panel.getByRole("button", { name, exact: true }),
+    hosting: panel.getByRole("checkbox", { name: "アプリの稼働" }),
+    execution: panel.getByRole("checkbox", { name: "実行" }),
+  };
+}
+
+/** Both widths and themes. The pictures are optional, the fit is not. */
+async function fits(page: Page, name: string) {
+  const size = page.viewportSize()!;
+  const dir = process.env.TAKOSUMI_WEB_BILLING_SHOTS_DIR;
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    if (!dir) continue;
+    mkdirSync(dir, { recursive: true });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+      await page.screenshot({ path: join(dir, `${name}-${width}-${theme}.png`), fullPage: true });
+    }
+  }
+  await page.setViewportSize(size);
+}
+
 export function registerWebBillingCase(mode: string): void {
   test.describe("First-party Web billing", () => {
     test.skip(mode !== "portable", "controlled browser fixture; no live payment");
@@ -1283,6 +1351,149 @@ export function registerWebBillingCase(mode: string): void {
       expect(calls).toEqual(Array.from({ length: 3 }, () => [
         { kind: "payment-confirm", requestId: setupRequestId }, { kind: "payment-review", setupRequestId },
       ]).flat());
+    });
+
+    test("a customer who returns after the old card expired uses a new one and goes on to the prices", async ({ page }) => {
+      const { host, panel, kinds, button, hosting, execution } = await endedAgreement(page);
+      await page.goto("/account/usage?intent=runtime");
+      await expect(hosting).toBeChecked();
+      await execution.check();
+      await expect(panel.getByText("前のカードは使えません。新しいカードを登録すると続けられます。", { exact: false })).toBeVisible();
+      await expect(button("料金を確認")).toHaveCount(0);
+      await fits(page, "return-card-unusable");
+      await hosting.uncheck();
+      await button("支払い方法を登録").click();
+      await page.getByRole("link", { name: "Cancel" }).click();
+      await expect(execution).toBeChecked();
+      await expect(hosting).not.toBeChecked();
+      await expect(button("カード登録を確認")).toHaveCount(0);
+      expect(kinds()).toEqual(["payment"]);
+
+      await button("支払い方法を登録").click();
+      await page.getByRole("link", { name: "Complete" }).click();
+      const decision = panel.getByRole("group", { name: "登録したカードに変更しますか？" });
+      await expect(decision.getByText("変更時の請求はありません。", { exact: false })).toBeVisible();
+      await expect(button("支払い方法を登録")).toHaveCount(0);
+      await fits(page, "return-card-review");
+      const setupRequestId = host.calls[1]!.requestId;
+      expect(host.calls.slice(2)).toEqual([
+        { kind: "payment-confirm", requestId: setupRequestId }, { kind: "payment-review", setupRequestId },
+      ]);
+      await button("カードを変更").click();
+      await expect(panel.getByText("支払い方法を変更しました。")).toBeVisible();
+      await expect(panel.getByText("前のカードは使えません。", { exact: false })).toHaveCount(0);
+      await expect(execution).toBeChecked();
+      await expect(hosting).not.toBeChecked();
+      await fits(page, "return-card-changed");
+      await button("料金を確認").click();
+      await expect(panel.getByRole("heading", { name: "契約前の確認" })).toBeVisible();
+      await expect(button("この内容で契約")).toBeEnabled();
+      expect(host.calls.slice(4)).toMatchObject([
+        { kind: "payment-apply", setupRequestId, review },
+        { kind: "quote", services: ["management"], maximumMicros: 12_000_000 },
+      ]);
+    });
+
+    test("an ended agreement with a usable card offers another card, and going back keeps the old one", async ({ page }) => {
+      const { host, panel, kinds, button, hosting } = await endedAgreement(page);
+      host.usable = true;
+      await page.goto("/account/usage?intent=runtime");
+      await expect(button("料金を確認")).toBeEnabled();
+      await expect(panel.getByText("前のカードは使えません。", { exact: false })).toHaveCount(0);
+      await fits(page, "return-card-usable");
+      const change = button("支払い方法を変更");
+      await change.click();
+      await page.getByRole("link", { name: "Complete" }).click();
+      await expect(button("カードを変更")).toBeVisible();
+      // No price review next to an undecided card: it would use the old one.
+      await expect(button("料金を確認")).toHaveCount(0);
+      await button("戻る").click();
+      await expect(button("料金を確認")).toBeEnabled();
+      await expect(hosting).toBeChecked();
+      expect(kinds()).toEqual(["payment", "payment-confirm", "payment-review"]);
+
+      await change.click();
+      await page.getByRole("link", { name: "Complete" }).click();
+      await button("カードを変更").click();
+      await expect(panel.getByText("支払い方法を変更しました。")).toBeVisible();
+      await expect(hosting).toBeChecked();
+      await expect(button("料金を確認")).toBeEnabled();
+      expect(kinds().slice(3)).toEqual(["payment", "payment-confirm", "payment-review", "payment-apply"]);
+      expect(host.calls[6]!.setupRequestId).toBe(host.calls[3]!.requestId);
+      expect(host.calls[3]!.requestId).not.toBe(host.calls[0]!.requestId);
+    });
+
+    test("a failed check of the new card says what to do, and a retry reuses the registration", async ({ page }) => {
+      const { host, panel, kinds, button, hosting } = await endedAgreement(page);
+      await page.goto("/account/usage?intent=runtime");
+      const register = button("支払い方法を登録");
+      const check = button("カード登録を確認");
+      await register.click();
+      host.answer = kind => kind === "payment-review" ? { status: 503, json: { code: "unavailable" } } : undefined;
+      await page.getByRole("link", { name: "Complete" }).click();
+      const alert = panel.getByRole("alert");
+      await expect(alert).toHaveText("カードの登録を確認できませんでした。もう一度確認するか、戻って登録し直してください。");
+      await expect(register).toHaveCount(0);
+      await fits(page, "return-card-failed");
+      await page.reload();
+      await expect(alert).toHaveCount(0);
+      await expect(panel.getByText("カードの変更はまだ終わっていません。")).toBeVisible();
+      await fits(page, "return-card-pending");
+      host.answer = () => {};
+      await check.click();
+      await expect(button("カードを変更")).toBeVisible();
+      expect(kinds()).toEqual(["payment", "payment-confirm", "payment-review", "payment-confirm", "payment-review"]);
+      expect(host.calls[4]!.setupRequestId).toBe(host.calls[0]!.requestId);
+
+      // A registration that the Host no longer accepts gives way to a new one.
+      host.answer = kind => kind === "payment-confirm" ? { status: 409, json: { code: "payment_setup_unavailable" } } : undefined;
+      await page.reload();
+      await check.click();
+      await expect(alert).toContainText("戻って登録し直してください。");
+      await button("戻る").click();
+      await expect(alert).toHaveCount(0);
+      await expect(hosting).toBeChecked();
+      host.answer = () => {};
+      await register.click();
+      await page.getByRole("link", { name: "Complete" }).click();
+      await button("カードを変更").click();
+      await expect(button("料金を確認")).toBeEnabled();
+    });
+
+    test("a lost answer to the card change is settled by the new state, without a second change", async ({ page }) => {
+      const { host, panel, kinds, button } = await endedAgreement(page);
+      await page.goto("/account/usage?intent=management");
+      await button("支払い方法を登録").click();
+      await page.getByRole("link", { name: "Complete" }).click();
+      host.answer = kind => kind === "payment-apply" ? "lost" : undefined;
+      await button("カードを変更").click();
+      await expect(panel.getByText("支払い方法を変更しました。")).toBeVisible();
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      await expect(button("料金を確認")).toBeEnabled();
+      await page.reload();
+      await expect(button("料金を確認")).toBeVisible();
+      await expect(button("カード登録を確認")).toHaveCount(0);
+      expect(kinds().filter(kind => kind === "payment-apply")).toHaveLength(1);
+    });
+
+    test("a limit below the hosting minimum does not stop a new card, and can change after it", async ({ page }) => {
+      const { host, panel, button, hosting } = await endedAgreement(page, {
+        maximumMicros: 2_000_000, runtimeCap: { minimumMicros: 3_000_000, maximumMicros: 1_002_000_000 },
+      });
+      await page.goto("/account/usage?intent=runtime");
+      await expect(hosting).toBeChecked();
+      await expect(panel.getByText("$3.00〜$1,002.00", { exact: false })).toBeVisible();
+      // Another cloud is not the only way on: the limit opens with the card.
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      await expect(panel.getByRole("link", { name: "接続先を開く" })).toHaveCount(0);
+      await button("支払い方法を登録").click();
+      await page.getByRole("link", { name: "Complete" }).click();
+      host.facts.capChange = { minimumMicros: 2_410_000, maximumMicros: null };
+      await button("カードを変更").click();
+      await expect(hosting).toBeChecked();
+      await expect(button("料金を確認")).toBeDisabled();
+      await panel.locator(".web-billing-order").getByRole("button", { name: "月間上限を変更" }).click();
+      await expect(panel.getByTestId("web-billing-cap-editor")).toBeVisible();
     });
 
     test("the current card may retry one exact decline but never an unresolved payment", async ({ page }) => {

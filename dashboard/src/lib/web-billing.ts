@@ -65,6 +65,11 @@ export type WebBillingCommand =
   | { kind: "payment-apply"; setupRequestId: string | null; review: string }
   | { kind: "resume-options" }
   | { kind: "resume"; review: string; handoff: string };
+/** Nothing runs, but the agreement and its card remain. The next subscription
+ * pays with that card, so a new card must replace it, not only be added. */
+export function webBillingEnded(plan: Pick<WebBillingPlan, "state" | "maximumMicros"> | undefined): boolean {
+  return plan?.state === "stopped" && plan.maximumMicros !== null;
+}
 export class WebBillingError extends Error {
   constructor(readonly status: number, readonly code: string) { super(`Web billing ${status}: ${code}`); }
 }
