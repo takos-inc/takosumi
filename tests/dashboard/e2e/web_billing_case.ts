@@ -1507,6 +1507,10 @@ export function registerWebBillingCase(mode: string): void {
             active: { management: true, runtime }, available: [], canRegisterPayment: true }),
         } });
         const command = route.request().postDataJSON();
+        // With running apps the page also asks which stopped apps can return.
+        if (command.kind === "resume-options") return route.fulfill({ json: {
+          kind: "resume-options", handoff: null, items: [],
+        } });
         calls.push(command);
         if (command.kind === "payment-review") return route.fulfill({ json: {
           kind: "payment-review", review, charge: { kind: "threshold", amount: "10" },
