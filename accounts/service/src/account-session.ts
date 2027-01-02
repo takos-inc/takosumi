@@ -25,7 +25,7 @@ import {
   personalAccessTokenAuthorityRecordIsWellFormed,
   personalAccessTokenIsActive,
 } from "./pat-record-policy.ts";
-import { admitPersonalAccessToken } from "./pat-admission.ts";
+import { accountAdmitsCredentials, admitPersonalAccessToken } from "./pat-admission.ts";
 import { sha256Text } from "./encoding.ts";
 import { reportLegacyWorkspaceClaim } from "./legacy-workspace-telemetry.ts";
 import {
@@ -507,6 +507,12 @@ interface AccountsBearerInput {
   /** Shared staging Control accepts an explicit PAT as its only bearer kind. */
   readonly personalAccessTokenOnly?: true;
   /**
+   * The Interface API of a shared sign-in host accepts one more bearer kind:
+   * the access token that this issuer gave an installed app. It is then the
+   * only kind, and the app's install and sign-in are checked every time.
+   */
+  readonly installedAppTokenIssuer?: string;
+  /**
    * True when the same request already authenticated this credential and this
    * call only re-checks it; the Workspace-binding telemetry is then not
    * written a second time.
@@ -522,6 +528,9 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
   const assertActive = input.assertActive;
   assertActive?.();
   if (input.personalAccessTokenOnly) return await requireSharedAccountsPat(input);
+  if (input.installedAppTokenIssuer !== undefined) {
+    return await requireInstalledAppToken(input, input.installedAppTokenIssuer);
+  }
   // Non-session credentials arrive in the Authorization header. Sessions may
   // also arrive in that header, the explicit session header, or the HttpOnly
   // cookie. An explicit header always wins over a cookie so a stale browser
@@ -645,54 +654,9 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
   }
 
   if (oauthAccessTokenCandidate) {
-    const { record, takosumiSubject } = oauthAccessTokenCandidate;
-    const [oauthAccount, grant] = await Promise.all([
-      input.store.findAccount(takosumiSubject),
-      appSignInGrant(input, record),
-    ]);
-    assertActive?.();
-    if (grant === "unavailable") {
-      return { ok: false, response: errorJson("accounts_unavailable", "Accounts could not verify this token. Try again.", 503, undefined, { "cache-control": "no-store" }) };
-    }
-    if (oauthAccount?.disabledAt !== undefined || grant === "ended") {
-      return { ok: false, response: bearerChallenge("invalid_token") };
-    }
-    if (!oauthAccessTokenHasScope(record.scope, input.scope)) {
-      return {
-        ok: false,
-        response: errorJson(
-          "insufficient_scope",
-          "insufficient scope",
-          403,
-          undefined,
-          {
-            "www-authenticate": `Bearer error="insufficient_scope", scope="${oauthScopeForRequiredAccess(input.scope)}"`,
-          },
-        ),
-      };
-    }
-    const tokenHash = await sha256Text(token);
-    assertActive?.();
-    return {
-      ok: true,
-      auth: {
-        subject: takosumiSubject,
-        uninstallRequester: {
-          subject: takosumiSubject,
-          grant: {
-            kind: "oauth-access-token",
-            tokenHash,
-          },
-        },
-        principalSubject: record.subject,
-        credential: "oauth-access-token",
-        oauthClientId: record.clientId,
-        // A Capsule OIDC token is for that installed app, even when its user
-        // has no Workspace membership and the live grant omits workspaceId.
-        ...(record.capsuleId !== undefined ? { appIds: [record.capsuleId] } : {}),
-        ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
-      },
-    };
+    return await authorizeOAuthAccessToken(
+      input, token, oauthAccessTokenCandidate.record, oauthAccessTokenCandidate.takosumiSubject,
+    );
   }
 
   // candidateCount === 1 guarantees this record exists after the two branches
@@ -703,6 +667,62 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
   return await authorizePersonalAccessToken(input, activePersonalAccessTokenRecord, now);
 }
 
+async function authorizeOAuthAccessToken(
+  input: AccountsBearerInput,
+  token: string,
+  record: TokenRecord,
+  takosumiSubject: TakosumiSubject,
+): Promise<AccountsBearerDecision> {
+  const assertActive = input.assertActive;
+  const [oauthAccount, grant] = await Promise.all([
+    input.store.findAccount(takosumiSubject),
+    appSignInGrant(input, record),
+  ]);
+  assertActive?.();
+  if (grant === "unavailable") {
+    return { ok: false, response: errorJson("accounts_unavailable", "Accounts could not verify this token. Try again.", 503, undefined, { "cache-control": "no-store" }) };
+  }
+  if (oauthAccount?.disabledAt !== undefined || grant === "ended") {
+    return { ok: false, response: bearerChallenge("invalid_token") };
+  }
+  if (!oauthAccessTokenHasScope(record.scope, input.scope)) {
+    return {
+      ok: false,
+      response: errorJson(
+        "insufficient_scope",
+        "insufficient scope",
+        403,
+        undefined,
+        {
+          "www-authenticate": `Bearer error="insufficient_scope", scope="${oauthScopeForRequiredAccess(input.scope)}"`,
+        },
+      ),
+    };
+  }
+  const tokenHash = await sha256Text(token);
+  assertActive?.();
+  return {
+    ok: true,
+    auth: {
+      subject: takosumiSubject,
+      uninstallRequester: {
+        subject: takosumiSubject,
+        grant: {
+          kind: "oauth-access-token",
+          tokenHash,
+        },
+      },
+      principalSubject: record.subject,
+      credential: "oauth-access-token",
+      oauthClientId: record.clientId,
+      // A Capsule OIDC token is for that installed app, even when its user
+      // has no Workspace membership and the live grant omits workspaceId.
+      ...(record.capsuleId !== undefined ? { appIds: [record.capsuleId] } : {}),
+      ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+    },
+  };
+}
+
 /**
  * An app's sign-in lasts hours, so here too it needs what UserInfo asks for:
  * the app's current registration, install and scopes.
@@ -711,7 +731,8 @@ async function appSignInGrant(
   input: AccountsBearerInput,
   record: TokenRecord,
 ): Promise<"current" | "ended" | "unavailable"> {
-  if (record.issuerSessionId === undefined || record.capsuleId === undefined) return "current";
+  if (record.capsuleId === undefined ||
+    (record.issuerSessionId === undefined && input.installedAppTokenIssuer === undefined)) return "current";
   const client = await input.store.findOidcClient(record.clientId);
   if (!client) return "ended";
   if (!input.operations) {
@@ -735,15 +756,60 @@ async function appSignInGrant(
   return grant.ok ? "current" : grant.reason === "control_plane_unavailable" ? "unavailable" : "ended";
 }
 
-async function requireSharedAccountsPat(input: AccountsBearerInput): Promise<AccountsBearerDecision> {
+/** A Bearer alone. A browser credential next to it is an unclear request. */
+function soleBearer(request: Request): string | undefined {
+  if (request.headers.has("cookie") || request.headers.has("x-takosumi-account-session")) return undefined;
+  return request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/iu)?.[1];
+}
+
+async function requireInstalledAppToken(
+  input: AccountsBearerInput,
+  issuer: string,
+): Promise<AccountsBearerDecision> {
   const { request, store, assertActive } = input;
-  const token = request.headers.get("authorization")?.match(/^Bearer ([^\s,]+)$/iu)?.[1];
-  if (!token || request.headers.has("cookie") || request.headers.has("x-takosumi-account-session")) {
-    return { ok: false, response: bearerChallenge("invalid_token") };
-  }
+  const token = soleBearer(request);
+  if (!token) return { ok: false, response: bearerChallenge("invalid_token") };
   if (!store.resolveAccountsBearerCandidates ||
     !store.findCanonicalAccount || !store.isAccountAuthenticationFenced) {
-    return sharedAccountsPatUnavailable();
+    return sharedAccountsBearerUnavailable();
+  }
+  try {
+    const candidates = await store.resolveAccountsBearerCandidates(token);
+    assertActive?.();
+    const found = candidates.accessToken;
+    // The kind comes first. The activity check removes a token that is over,
+    // and an Interface token is not over: it is only meant for another app.
+    if (candidates.session || candidates.personalAccessToken ||
+      !found?.takosumiSubject || !found.capsuleId || found.issuer !== issuer ||
+      found.oidcProfile === "shared-account" || isInterfaceOAuthRole(found.role)) {
+      return { ok: false, response: bearerChallenge("invalid_token") };
+    }
+    const record = await validateActiveAccessTokenRecord({
+      store,
+      token,
+      record: found,
+      authenticationGeneration: candidates.accessAuthenticationGeneration,
+      ...(assertActive ? { assertActive } : {}),
+    });
+    if (!record || !await accountAdmitsCredentials({
+      store, subject: found.takosumiSubject, ...(assertActive ? { assertActive } : {}),
+    })) {
+      return { ok: false, response: bearerChallenge("invalid_token") };
+    }
+    return await authorizeOAuthAccessToken(input, token, record, found.takosumiSubject);
+  } catch {
+    assertActive?.();
+    return sharedAccountsBearerUnavailable();
+  }
+}
+
+async function requireSharedAccountsPat(input: AccountsBearerInput): Promise<AccountsBearerDecision> {
+  const { request, store, assertActive } = input;
+  const token = soleBearer(request);
+  if (!token) return { ok: false, response: bearerChallenge("invalid_token") };
+  if (!store.resolveAccountsBearerCandidates ||
+    !store.findCanonicalAccount || !store.isAccountAuthenticationFenced) {
+    return sharedAccountsBearerUnavailable();
   }
   try {
     const now = Date.now();
@@ -758,11 +824,11 @@ async function requireSharedAccountsPat(input: AccountsBearerInput): Promise<Acc
     return await authorizePersonalAccessToken(input, record, now);
   } catch {
     assertActive?.();
-    return sharedAccountsPatUnavailable();
+    return sharedAccountsBearerUnavailable();
   }
 }
 
-function sharedAccountsPatUnavailable(): AccountsBearerDecision {
+function sharedAccountsBearerUnavailable(): AccountsBearerDecision {
   return { ok: false, response: errorJson("authentication_unavailable", "Authentication is unavailable.", 503) };
 }
 

@@ -144,6 +144,7 @@ import { handlePlatformWebBillingRequest, WEB_BILLING_CAPABILITY, WEB_BILLING_PA
 import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
 import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
+import { sharedInterfaceCaller } from "./shared-interface-callers.ts";
 import { createCloudflareD1PatWorkspaceMembershipReader } from "./pat-workspace-membership-reader.ts";
 import type {
   CapsuleExecutionAuthorityResolver,
@@ -1825,8 +1826,16 @@ async function platformInterfaceExternalRequest(
   const session = await measureServerTiming(
     timings,
     "session",
-    () => sessionVerifier(request, env),
+    async () => {
+      const verified = await sessionVerifier(request, env);
+      if (verified.authenticated || verified.unavailable) return verified;
+      // The shared sign-in profile has two more callers on this API alone.
+      return await sharedInterfaceCaller(
+        request, env, () => controlPlaneOperationsFor(env),
+      ) ?? verified;
+    },
   );
+  if (session instanceof Response) return { ok: false, response: session };
   if (session.unavailable) {
     return { ok: false, response: sharedAuthUnavailableResponse() };
   }
@@ -1995,6 +2004,9 @@ async function platformInterfaceAuthorizedRequest(
  * account session or PAT may list one app's Interfaces (`capsuleId`) after
  * Accounts' ordinary per-app `view` decision; the actor is then scoped to
  * that app's internal partition and Core lists only that app's Interfaces.
+ * An API key of the shared sign-in profile names its app the same way on the
+ * other routes it may call: its actor is limited to that app, so Core refuses
+ * an Interface of any other.
  * `undefined` means the request names neither and still needs a Workspace.
  */
 async function platformInterfaceAppScope(
@@ -2021,13 +2033,15 @@ async function platformInterfaceAppScope(
     !capsuleId ||
     (session.authKind !== "session" &&
       session.authKind !== "personal-access-token") ||
-    (request.method !== "GET" && request.method !== "HEAD") ||
-    url.pathname !== "/api/v1/interfaces"
+    (!session.sharedApiKey &&
+      ((request.method !== "GET" && request.method !== "HEAD") ||
+        url.pathname !== "/api/v1/interfaces"))
   ) {
     return undefined;
   }
   const workspaceId = await appPartition(request, env, capsuleId, {
     ...(session.sharedAccount ? { sharedAccount: true } : {}),
+    ...(session.sharedApiKey ? { sharedApiKey: true } : {}),
   });
   return workspaceId
     ? { ok: true, workspaceId }
@@ -2052,6 +2066,8 @@ export type PlatformInterfaceAppPartition = (
     readonly context?: PlatformExecutionContext;
     /** A shared-account (Hosted) session, authenticated by the shared RP. */
     readonly sharedAccount?: true;
+    /** An API key on the shared sign-in profile; Control checks the key itself. */
+    readonly sharedApiKey?: true;
   },
 ) => Promise<string | undefined>;
 
@@ -2067,6 +2083,7 @@ async function platformExtensionSessionAppPartition(
   options: {
     readonly context?: PlatformExecutionContext;
     readonly sharedAccount?: true;
+    readonly sharedApiKey?: true;
   } = {},
 ): Promise<string | undefined> {
   const headers = sessionMirrorHeaders(request);
@@ -2078,11 +2095,12 @@ async function platformExtensionSessionAppPartition(
     );
   try {
     let response: Response | undefined;
-    if (options.sharedAccount) {
+    if (options.sharedAccount || options.sharedApiKey) {
       // A shared-account session is not an Accounts session cookie: ask the
       // same shared-auth control dispatch the dashboard uses, which
-      // authenticates the shared RP identity and applies the per-app view.
-      headers.delete("authorization");
+      // authenticates the shared RP identity (or the API key itself) and
+      // applies the per-app view.
+      if (!options.sharedApiKey) headers.delete("authorization");
       response = await handlePlatformSharedAuthControlRequest(capsuleRequest(headers), env, {
         // Partition lookup is authorization context for an independently
         // billed extension target, not a Takosumi management read.
@@ -3962,6 +3980,8 @@ export interface PlatformExtensionSessionContext {
   readonly authenticated: boolean;
   /** Private composition markers, never accepted from headers or forwarded. */
   readonly sharedAccount?: true;
+  /** An API key on the Interface API; `appIds` is the app the request names. */
+  readonly sharedApiKey?: true;
   readonly unavailable?: true;
   readonly authKind?:
     | "service-token"

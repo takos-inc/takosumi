@@ -194,11 +194,14 @@ curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/interfaces/if_example/bindings" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
+On a platform Worker with the shared sign-in profile, add `?capsuleId=` with the app that owns
+the Interface to both.
+
 ## Tokens for calling
 
-For an authorized Interface, you mint a short-lived token. The only credential that may ask
-for one is the OAuth access token handed to the runtime that calls the Interface. Using
-the control plane token from the examples above returns `403`.
+For an authorized Interface, you mint a short-lived token. The caller must be the Principal
+that a Ready Binding names. For an app, that is the OAuth access token handed to the runtime
+that calls the Interface:
 
 ```bash
 curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/interfaces/if_example/token" \
@@ -206,6 +209,23 @@ curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/interfaces/if_example/token" \
   -H 'content-type: application/json' \
   -d '{ "permission": "example.invoke" }'
 ```
+
+The app is taken from that token, so this request needs no Workspace.
+
+The person who installed an app can hold a Binding as well. On a platform Worker with the
+[shared sign-in profile](https://github.com/takos-inc/takosumi/blob/main/docs/operations/shared-account-authentication.md#interface-api-callers),
+a token that person created with `read` and `write` mints an Interface token for it. Name the
+app that owns the Interface:
+
+```bash
+curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/interfaces/if_example/token?capsuleId=cap_example" \
+  -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{ "permission": "example.invoke" }'
+```
+
+A self-hosted server answers `403` to a token that a person created. The
+[API reference](../reference/api.md) lists what each host accepts.
 
 The token you get back behaves as follows.
 

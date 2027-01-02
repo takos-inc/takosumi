@@ -29,16 +29,28 @@ export async function admitPersonalAccessToken(input: {
   const active = () =>
     record !== undefined && personalAccessTokenIsActive(record, input.now ?? Date.now());
   if (!record || !active()) return undefined;
-  if (store.isAccountAuthenticationFenced) {
-    const fenced = await store.isAccountAuthenticationFenced(record.subject);
-    assertActive?.();
-    if (fenced !== false) return undefined;
-  }
-  const account = store.findCanonicalAccount
-    ? await store.findCanonicalAccount(record.subject)
-    : await store.findAccount(record.subject);
-  assertActive?.();
-  return account?.subject === record.subject && account.disabledAt === undefined && active()
+  return await accountAdmitsCredentials({
+    store, subject: record.subject, ...(assertActive ? { assertActive } : {}),
+  }) && active()
     ? record
     : undefined;
+}
+
+/** The account half of the check above, for any credential that names one. */
+export async function accountAdmitsCredentials(input: {
+  readonly store: AccountsStore;
+  readonly subject: PersonalAccessTokenRecord["subject"];
+  readonly assertActive?: () => void;
+}): Promise<boolean> {
+  const { store, subject, assertActive } = input;
+  if (store.isAccountAuthenticationFenced) {
+    const fenced = await store.isAccountAuthenticationFenced(subject);
+    assertActive?.();
+    if (fenced !== false) return false;
+  }
+  const account = store.findCanonicalAccount
+    ? await store.findCanonicalAccount(subject)
+    : await store.findAccount(subject);
+  assertActive?.();
+  return account?.subject === subject && account.disabledAt === undefined;
 }

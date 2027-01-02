@@ -116,7 +116,9 @@ snapshot.
 The shared-profile public Control facade accepts the RP cookie path. The
 optional personal-access-token path below is its only human Bearer lane.
 Machine protocol and private operator/Run credentials retain their separately
-owned authority.
+owned authority. The Interface API accepts the same personal access tokens and
+the access token of an installed app; see
+[Interface API callers](#interface-api-callers).
 
 Portable tests cover stock OSS opt-out, exact configuration/origin, forged
 context, credential fallback, CSRF, suspended owner membership, viewer writes
@@ -143,9 +145,10 @@ The CLI sends a PAT alone as its Bearer credential to the canonical Control
 API. The Worker checks the stored PAT's activity, current canonical account,
 scope and optional app or Workspace restrictions. Control checks current app
 and Workspace authority for each operation and retains the PAT ID when
-rechecking a Run or uninstall request. Extension and machine protocol admission
-retain their existing credential verifiers. Browser sign-in and ordinary OSS
-PAT paths keep their existing selection.
+rechecking a Run or uninstall request. The Interface API accepts the key as the
+next section describes. Extension and machine protocol admission retain their
+existing credential verifiers and do not accept it. Browser sign-in and ordinary
+OSS PAT paths keep their existing selection.
 
 Changing this option on a served staging Worker is an authentication
 configuration change. Before enabling it, confirm that the product Worker
@@ -176,6 +179,37 @@ dashboard digests, validates the issuer Version again before activation, and
 reuses the existing upload, activation and preservation checks. The predecessor
 Version is the key-disabled rollback point. The option changes route admission
 without issuing or revoking saved keys.
+
+## Interface API callers
+
+On the shared profile, two Bearer credentials may find Interfaces and ask for an
+[Interface token](../concepts/interfaces.md#tokens-for-calling). Both work on the
+exact product Origin, and only as the sole credential of the request.
+
+| Caller | Enabled by | Request | Reaches |
+| --- | --- | --- | --- |
+| Personal access token | `TAKOSUMI_SHARED_AUTH_API_KEYS=enabled` | names its app with `?capsuleId=` | Interfaces owned by that app |
+| OAuth access token of an installed app | always; the issuer is `TAKOSUMI_ACCOUNTS_ISSUER` | names no Workspace, and needs the `capsules:read` scope | Interfaces with a Ready Binding for that app's sign-in |
+
+They may call `GET /api/v1/interfaces`, `GET /api/v1/interfaces/{id}`,
+`GET /api/v1/interfaces/{id}/bindings`, and
+`POST /api/v1/interfaces/{id}/token`. Every other Interface request, including
+each change, answers `401` to them. No other route accepts a credential because
+of this section.
+
+A personal access token is checked as on the Control routes: activity, current
+canonical account, scope, and app limits. Control then decides whether the key
+may view the named app. Reads need `read`; an Interface token needs `read` and
+`write`. A request without `capsuleId` answers `400`, and one that names a
+Workspace answers `403`.
+
+An installed app's token is checked on every request against its account, its
+sign-in session, and the app's current registration and install. A Workspace
+recorded on the token is not used. An Interface that was not granted to the app
+answers `404`.
+
+If the account database or the Control state cannot answer, the response is
+`503`, never `401`, so a caller can retry without signing in again.
 
 ## Existing-account password sign-in
 
