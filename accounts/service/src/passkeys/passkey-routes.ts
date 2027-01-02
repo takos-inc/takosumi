@@ -442,6 +442,9 @@ export async function handlePasskeyAuthenticateComplete(input: {
     if (
       !accountMatchesLoginAllowlist(result.account, input.loginEmailAllowlist)
     ) {
+      if (presentingSessionId?.startsWith("sess_")) {
+        await endAccountSession(input.store, presentingSessionId);
+      }
       return accountLoginNotAllowedResponse(input.request, input.secureCookie);
     }
     const now = Date.now();

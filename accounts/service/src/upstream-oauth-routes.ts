@@ -532,7 +532,7 @@ async function handleUpstreamCallbackRequestUncached(input: {
       hostedPolicy: input.upstreamOAuth.hostedSessionPolicy,
       authenticationTime: exchange.authenticationTime,
       freshlyAuthenticatedAt: exchange.freshlyAuthenticatedAt,
-      // Both were verified above against the merge and this browser.
+      // Both were verified above against the merge and the session that started it.
       continuesIdentityMerge: receipt !== undefined || transaction?.contextContinuation !== undefined,
     });
 

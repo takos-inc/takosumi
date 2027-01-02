@@ -77,8 +77,11 @@ refresh replay revoke the grant across replicas. Current grant, client status,
 issuer, subject, authentication generation, account fences and revocation are
 checked on use. Global logout revokes all grants of the current issuer session.
 Signing out of Takosumi is a global logout, and another person signing in to the
-issuer in the same browser ends the earlier issuer session in the same way. Only
-a verified account-merge step, where one person proves both accounts, continues it.
+issuer in the same browser ends the earlier issuer session in the same way. The
+only exception is a verified step of an account merge: the person who started the
+merge in this browser, signed in to one account, proves the other one, and that
+account continues the issuer session. This holds from the first proof on, also
+when the merge is then abandoned; the next sign-out still ends that session.
 Issuer cookies are host-only, Secure, HttpOnly, SameSite=Lax. New Hosted sessions
 expire after three days idle or 30 days from issuance. The cookie lasts until
 that absolute limit, while the server enforces the idle limit on each use.

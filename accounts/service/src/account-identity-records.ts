@@ -15,6 +15,7 @@ export interface AuthorizationCodeRecord {
   sid?: string;
   issuerSessionId?: string;
   familyStartedAt?: number;
+  /** The latest end of every token issued from this code. */
   familyExpiresAt?: number;
   clientId: string;
   redirectUri: string;

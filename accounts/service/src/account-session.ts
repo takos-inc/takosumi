@@ -105,7 +105,7 @@ export async function requireAccountSession(input: {
     return { ok: false, response: bearerChallenge("invalid_session") };
   }
   if (!session || session.expiresAt <= Date.now() || (session.policy === "hosted" && (!session.absoluteExpiresAt || session.absoluteExpiresAt <= Date.now() || !Number.isSafeInteger(session.authTime)))) {
-    if (session) await dropExpiredSession(input.store, sessionId, session);
+    if (session) await input.store.deleteAccountSession(sessionId);
     return { ok: false, response: bearerChallenge("invalid_session") };
   }
   const account = await input.store.findAccount(session.subject);
@@ -214,8 +214,9 @@ export async function rotateAccountSession(input: {
   authenticationTime?: number;
   freshlyAuthenticatedAt?: number;
   /**
-   * A verified step of an account merge: one person proves both accounts in
-   * one browser session, so the other account continues that session.
+   * A verified step of an account merge. The person who started it here, signed
+   * in to one of the accounts, has now proved the other one, so that account
+   * continues the session.
    */
   continuesIdentityMerge?: boolean;
 }): Promise<{ sessionId: string; expiresAt: number; cookieExpiresAt: number }> {
@@ -431,15 +432,6 @@ async function endAppSignInsOfSession(
   }
 }
 
-/**
- * Remove a session that ran out. A sign-out still finds the apps of a hosted
- * one by its retained anchor. Nothing else can end those of an ordinary one.
- */
-async function dropExpiredSession(store: AccountsStore, sessionId: string, session: AccountSessionRecord): Promise<void> {
-  if (session.policy !== "hosted") await endAppSignInsOfSession(store, sessionId, session);
-  await store.deleteAccountSession(sessionId);
-}
-
 /** End the session a browser presented, with the app sign-ins it approved. */
 export async function endAccountSession(store: AccountsStore, sessionId: string): Promise<void> {
   const session = await store.findAccountSession(sessionId);
@@ -584,7 +576,7 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
   if (sessionRecord) {
     if (sessionRecord.expiresAt <= now || (sessionRecord.policy === "hosted" && (!sessionRecord.absoluteExpiresAt || sessionRecord.absoluteExpiresAt <= now || !Number.isSafeInteger(sessionRecord.authTime)))) {
       assertActive?.();
-      await dropExpiredSession(input.store, token, sessionRecord);
+      await input.store.deleteAccountSession(token);
       assertActive?.();
     } else {
       const account = resolved

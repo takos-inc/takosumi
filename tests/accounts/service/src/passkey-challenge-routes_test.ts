@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createAccountsHandler } from "../../../../accounts/service/src/mod.ts";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
+import { hostedIssuerSessionId } from "../../../../accounts/service/src/hosted-oidc-profile.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import type { PasskeyChallengeAdmissionInput, PasskeyChallengeSweepInput } from "../../../../accounts/service/src/passkeys/passkey-challenge-policy.ts";
 import { legacyPasskeyChallengeKey, passkeyChallengeKey } from "../../../../accounts/service/src/passkeys/passkey-challenge-store.ts";
@@ -241,4 +242,41 @@ test("discoverable registration uses the signed-in account's WebAuthn user handl
     user: { id: encode(new TextEncoder().encode(subject)) },
     authenticatorSelection: { residentKey: "required", userVerification: "required" },
   });
+});
+
+test("a passkey of an account that may not sign in still ends the earlier person's session", async () => {
+  for (const [refusal, disabled, allowlist] of [
+    ["account_suspended", true, undefined],
+    ["login_not_allowed", false, { emails: ["first@example.test"] }],
+  ] as const) {
+    const store = new InMemoryAccountsStore();
+    const at = Date.now();
+    const common = { emailVerified: true, createdAt: at, updatedAt: at };
+    store.saveAccount({ ...common, subject: "tsub_first", email: "first@example.test" });
+    store.saveAccount({
+      ...common, subject, email: "second@example.test", ...(disabled ? { disabledAt: at } : {}),
+    });
+    store.saveAccountSession({ sessionId: "sess_first", subject: "tsub_first", createdAt: at, expiresAt: at + 60_000 });
+    const handler = createAccountsHandler({
+      issuer, passkeys, store, ...(allowlist ? { loginEmailAllowlist: allowlist } : {}),
+    });
+    const send = (suffix: string, body: unknown) => handler(new Request(issuer + path + suffix, {
+      method: "POST",
+      headers: {
+        origin: issuer, "content-type": "application/json", cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_first`,
+      },
+      body: JSON.stringify(body),
+    }));
+    const { challenge } = await (await send("/options", { discoverable: true })).json() as PublicKeyCredentialRequestOptionsJSON;
+    const signed = await signedBody(challenge);
+    store.savePasskeyCredential({ credentialId: signed.body.credentialId, subject,
+      publicKeyJwk: signed.publicKeyJwk, signCount: 0, createdAt: at, updatedAt: at });
+    const refused = await send("/complete", {
+      ...signed.body, discoverable: true, userHandle: encode(new TextEncoder().encode(subject)),
+    });
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain(refusal);
+    expect(store.findAccountSession("sess_first")).toBeUndefined();
+    expect(await store.isHostedOidcSessionRevoked(await hostedIssuerSessionId("sess_first"))).toBe(true);
+  }
 });

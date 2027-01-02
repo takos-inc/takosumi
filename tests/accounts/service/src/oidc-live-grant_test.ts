@@ -168,7 +168,7 @@ async function liveGrantFixture() {
     sessionId: "sess_live_grant",
     subject: accountSubject,
     createdAt: now,
-    expiresAt: now + 60_000,
+    expiresAt: now + 30 * 24 * 60 * 60_000,
   });
   store.saveOidcClient({
     ...client,
@@ -768,7 +768,7 @@ test("signing out ends the app sign-ins that session approved, and no others", a
   const fixture = await liveGrantFixture();
   const { store } = fixture;
   const now = Date.now();
-  store.saveAccountSession({ sessionId: "sess_other_browser", subject: accountSubject, createdAt: now, expiresAt: now + 60_000 });
+  store.saveAccountSession({ sessionId: "sess_other_browser", subject: accountSubject, createdAt: now, expiresAt: now + 24 * 60 * 60_000 });
   const here = await signInToApp(fixture);
   const elsewhere = await signInToApp(fixture, { sessionId: "sess_other_browser" });
   expect([here.expires_in, elsewhere.expires_in]).toEqual([12 * 60 * 60, 12 * 60 * 60]);
@@ -804,7 +804,7 @@ for (const hostedPolicy of [false, true]) {
     const other = "tsub_other_person" as const;
     store.saveAccount({ subject: other, createdAt: now, updatedAt: now });
     const signIn = async (subject: typeof other | typeof accountSubject, oldSessionId?: string) =>
-      (await rotateAccountSession({ store, oldSessionId, subject, now: Date.now(), ttlMs: 60_000, hostedPolicy })).sessionId;
+      (await rotateAccountSession({ store, oldSessionId, subject, now: Date.now(), ttlMs: 24 * 60 * 60_000, hostedPolicy })).sessionId;
 
     const first = await signIn(accountSubject);
     const app = await signInToApp(fixture, { sessionId: first });
@@ -865,24 +865,29 @@ test("a sign-out that could not remove its session asks for a new sign-in", asyn
   expect(store.findAccountSession("sess_live_grant")).toBeUndefined();
 });
 
-test("a session that ran out takes its app sign-ins along", async () => {
-  const reads = {
-    "an app's sign-in": async (fixture: Awaited<ReturnType<typeof liveGrantFixture>>) =>
-      (await openApp(fixture)).path === "/sign-in",
-    "the control API": async ({ store }: Awaited<ReturnType<typeof liveGrantFixture>>) => !(await requireAccountsBearer({
-      request: new Request(`${issuer}/api/v1/capsules`, { headers: { "x-takosumi-account-session": "sess_live_grant" } }),
-      store, scope: "read",
-    })).ok,
-  };
-  for (const [name, refuses] of Object.entries(reads)) {
+test("an app's sign-in and its code end with the session that approved them", async () => {
+  for (const hosted of [false, true]) {
     const fixture = await liveGrantFixture();
-    const app = await signInToApp(fixture);
     const now = Date.now();
+    const sessionId = hosted ? "sess_h_last_hour" : "sess_last_hour";
+    fixture.store.saveAccountSession({
+      sessionId, subject: accountSubject, createdAt: now, expiresAt: now + 60 * 60_000,
+      ...(hosted ? {
+        policy: "hosted", identityGeneration: 0, authTime: Math.floor(now / 1000),
+        absoluteExpiresAt: now + 60 * 60_000,
+      } as const : {}),
+    });
+    const app = await signInToApp(fixture, { sessionId });
+    expect(app.expires_in).toBeLessThanOrEqual(60 * 60);
+    expect(app.expires_in).toBeGreaterThan(59 * 60);
     try {
-      setSystemTime(now + 120_000);
+      setSystemTime(now + 59 * 60_000);
       expect(await app.userInfo()).toBe(200);
-      expect({ name, refused: await refuses(fixture) }).toEqual({ name, refused: true });
-      expect({ name, status: await app.userInfo() }).toEqual({ name, status: 401 });
+      const late = await openApp(fixture, { sessionId });
+      setSystemTime(now + 60 * 60_000 + 1);
+      expect(await app.userInfo()).toBe(401);
+      expect((await late.exchange()).status).toBe(400);
+      expect((await openApp(fixture, { sessionId })).path).toBe("/sign-in");
     } finally {
       setSystemTime();
     }

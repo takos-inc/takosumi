@@ -827,7 +827,7 @@ async function handleAuthorizeUncached(input: {
     return sharedDecision ? json({ error: "invalid_request" }, 400) : authorizeSignInRedirect(input.url);
   }
   // The code and the app's token name this session, so that its end is theirs.
-  let appSessionAnchor: string | undefined;
+  let appSession: { readonly issuerSessionId: string; readonly familyExpiresAt: number } | undefined;
   if (client.profile !== "shared-account" && client.capsuleId !== undefined) {
     const anchor = await accountSessionAnchor(session.sessionId, sessionRecord);
     const state = await appSignInSessionState(input.store, anchor);
@@ -836,7 +836,12 @@ async function handleAuthorizeUncached(input: {
       await input.store.deleteAccountSession(session.sessionId);
       return authorizeSignInRedirect(input.url);
     }
-    if (state === "live") appSessionAnchor = anchor;
+    if (state === "live") {
+      appSession = {
+        issuerSessionId: anchor,
+        familyExpiresAt: sessionRecord.absoluteExpiresAt ?? sessionRecord.expiresAt,
+      };
+    }
   }
   let reauthenticationStartedAt: number | undefined;
   if (client.profile === "shared-account") {
@@ -1053,7 +1058,7 @@ async function handleAuthorizeUncached(input: {
   return await saveAuthorizeRedirect(input.store, input.url, code, {
     ...hostedMetadata,
     ...(subject.record.capsuleId ? { issuer: input.issuer ?? input.url.origin } : {}),
-    ...(appSessionAnchor !== undefined && subject.record.capsuleId ? { issuerSessionId: appSessionAnchor } : {}),
+    ...(subject.record.capsuleId ? appSession : {}),
     ...(client.profile !== "shared-account" && subject.record.takosumiSubject && (sessionRecord.identityGeneration ?? 0) > 0
       ? { identityGeneration: sessionRecord.identityGeneration } : {}),
     clientId,
@@ -1273,7 +1278,8 @@ async function handleTokenUncached(input: {
         return oidcTokenDenial(`live_grant_${liveGrant.reason}`, "invalid_grant");
       }
       if (record.oidcProfile !== "shared-account" && record.issuerSessionId !== undefined &&
-        await appSignInSessionState(input.store, record.issuerSessionId) !== "live") {
+        (record.familyExpiresAt === undefined || record.familyExpiresAt <= Date.now() ||
+          await appSignInSessionState(input.store, record.issuerSessionId) !== "live")) {
         return oidcTokenDenial("session_ended", "invalid_grant");
       }
       return { record, liveGrant };
@@ -1313,7 +1319,9 @@ async function handleTokenUncached(input: {
 
       return await issueTokenResponse({
         ...hostedRecordMetadata(record),
-        ...(record.issuerSessionId ? { issuerSessionId: record.issuerSessionId } : {}),
+        ...(record.issuerSessionId
+          ? { issuerSessionId: record.issuerSessionId, familyExpiresAt: record.familyExpiresAt }
+          : {}),
         issuer: input.issuer,
         store: input.store,
         flow: input.flow,
@@ -1576,9 +1584,12 @@ async function issueTokenResponse(input: {
   // Without the session that approved it, a sign-out could not end the token.
   const appSignIn = input.oidcProfile !== "shared-account" && input.capsuleId !== undefined &&
     input.refreshToken === undefined && input.chainRefreshToken === undefined &&
-    input.issuerSessionId !== undefined &&
+    input.issuerSessionId !== undefined && input.familyExpiresAt !== undefined &&
     input.scope.split(/\s+/u).filter(Boolean).every((scope) => APP_SIGN_IN_SCOPES.has(scope));
-  const expiresIn = appSignIn ? APP_SIGN_IN_TOKEN_TTL_SECONDS : idTokenExpiresIn;
+  // A session that runs out is not recorded as ended, so the token ends with it.
+  const expiresIn = appSignIn
+    ? Math.max(1, Math.min(APP_SIGN_IN_TOKEN_TTL_SECONDS, Math.floor(input.familyExpiresAt! / 1000) - issuedAt))
+    : idTokenExpiresIn;
   const account = input.takosumiSubject
     ? await input.store.findAccount(input.takosumiSubject)
     : undefined;
