@@ -1452,6 +1452,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   // failure that change resolved. Only a newer view may report it again.
   const [viewBeforeDone, setViewBeforeDone] = createSignal<CapsuleAppView>();
   const runFailuresResolved = (view: CapsuleAppView) => viewBeforeDone() === view;
+  // Until then it also offers the version that the change has just installed.
+  const rereadingAfterDone = (view: CapsuleAppView) => appView.loading && viewBeforeDone() === view;
   const attentionResolved = (view: CapsuleAppView) =>
     runFailuresResolved(view) && view.problems.some((problem) => problem.code === "run_failed") &&
     view.problems.every((problem) => problem.code === "run_failed" || problem.severity === "info");
@@ -3218,7 +3220,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   reviewBusy={reviewBusy() || versionChangeBusy(view()) || Boolean(view().progress.revisionPlanId) ||
                     revisionReadback()?.capsuleId === capsuleId()}
                   existingChange={Boolean(view().progress.run || view().progress.review || view().progress.revisionPreparing ||
-                    view().progress.revisionPlanId || review() || revisionReadback()?.capsuleId === capsuleId())}
+                    view().progress.revisionPlanId || review() || revisionReadback()?.capsuleId === capsuleId() ||
+                    rereadingAfterDone(view()))}
                   starting={startingIn("version")}
                   startingTarget={startingIn("version") ? starting()?.target : undefined}
                   revisionStatus={(() => {

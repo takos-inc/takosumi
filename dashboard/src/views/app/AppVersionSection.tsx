@@ -106,6 +106,11 @@ export default function AppVersionSection(props: {
       (props.startingTarget === "update" && requestedAction() === "pin"));
   const updateBusy = () =>
     props.starting && props.startingTarget === "update" && requestedAction() !== "pin";
+  const preparingNote = () => (
+    <p class="ap-muted" role="status" data-testid="app-update-preparing">
+      {t("app.version.preparing")}
+    </p>
+  );
   createEffect(on(() => props.stateVersionsFailed, (failed, wasFailed) => {
     if (wasFailed !== true || failed || !retryPreviousPending) return;
     retryPreviousPending = false;
@@ -325,11 +330,7 @@ export default function AppVersionSection(props: {
               : saved() || updateAvailable() ? t("app.version.reviewUpdate")
               : t("app.version.check")}
           </Button>
-          <Show when={updateBusy()}>
-            <p class="ap-muted" role="status" data-testid="app-update-preparing">
-              {t("app.version.preparing")}
-            </p>
-          </Show>
+          <Show when={updateBusy()}>{preparingNote()}</Show>
         </Show>
       </div>
       </Show>
@@ -483,6 +484,7 @@ export default function AppVersionSection(props: {
                         >
                           {t("app.version.rollback")}
                         </Button>
+                        <Show when={rollbackBusy(version.id)}>{preparingNote()}</Show>
                       </li>
                     );
                   }}
@@ -539,6 +541,7 @@ export default function AppVersionSection(props: {
             >
               {t("app.version.reviewPublishedTag", { tag: choice().tag })}
             </Button>
+            <Show when={updateBusy()}>{preparingNote()}</Show>
           </div>
         )}</Show>
         <Show when={!manualTag()}>
@@ -579,6 +582,7 @@ export default function AppVersionSection(props: {
                 {t("app.version.pinReview")}
               </Button>
             </div>
+            <Show when={pinBusy()}>{preparingNote()}</Show>
           </Show>
         </form>
       </details>

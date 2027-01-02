@@ -174,6 +174,8 @@ interface Props {
   readonly onRestart?: () => Promise<void>;
   readonly onReviewAfterBilling?: (plan: Run) => Promise<void>;
   readonly restartLabel?: string;
+  /** Said while a new Plan is prepared, which can take a minute or two. */
+  readonly restartingNote?: string;
   /** Discards a never-applied attempt; omitted where the app is already installed. */
   readonly onDiscard?: () => Promise<void>;
   /** Defaults to the first install. */
@@ -2118,6 +2120,9 @@ export default function InstallExecution(props: Props) {
                   </Show>
                   {closeButton()}
                 </div>
+                <Show when={restarting() && props.restartingNote}>
+                  {(note) => <p role="status" data-testid="app-update-preparing">{note()}</p>}
+                </Show>
               </div>)}
               <Show when={!applyRequiresRecovery() && current().status === "failed" && isAppRemovalRun(current().type) && current().id} keyed>
                 {(runId) => props.uninstallConnectionRecovery?.(runId, "failed")}
