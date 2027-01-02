@@ -3667,6 +3667,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         release();
         await expect(form).toBeVisible();
         await expect(heading).toBeFocused();
+        // The texts of a pane arrive later and must not take the title back.
+        await expect(page).toHaveTitle(new RegExp(`^${await page.locator("#ap-app-title").innerText()} \\| `, "u"));
         await showAppOverview(page);
         await expect(appOverviewRow(page, "settings")).toBeFocused();
         await openAppPane(page, "settings");
