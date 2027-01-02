@@ -3436,6 +3436,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         screenAvailable = true;
         await notice.getByRole("button", { name: "Refresh", exact: true }).click();
         await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", screenUrl);
+        await expect(notice).toHaveCount(0);
         expect(readbacks).toBe(2);
         expect(writes).toEqual([{ path: retryPath, body: {
           failureDigest: failure.failureDigest, stateVersionId: failure.stateVersionId, stateGeneration: failure.stateGeneration,

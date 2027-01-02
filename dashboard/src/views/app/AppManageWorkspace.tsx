@@ -2932,7 +2932,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         const view = () => loaded().view;
         return (
           <>
-            <Show when={!destroyed() && screenRetryMessage()}>
+            <Show when={!destroyed() && view().primaryAction !== "open" && screenRetryMessage()}>
               {(message) => (
                 <div data-testid="screen-retry-result">
                   <Toast tone="neutral" onDismiss={() => setScreenRetryMessage(undefined)}>
