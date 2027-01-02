@@ -15,6 +15,7 @@ import {
   InMemoryAccountsStore,
   type OidcClientRecord,
 } from "../../../../accounts/service/src/store.ts";
+import { validateOidcLiveGrant } from "../../../../accounts/service/src/oidc-live-grant.ts";
 import { oidcClientActivationDigest } from "../../../../accounts/service/src/oidc-activation.ts";
 import { derivePairwiseSubject } from "../../../../accounts/service/src/subject.ts";
 import { createAccountsHandler } from "../../../../accounts/service/src/mod.ts";
@@ -537,6 +538,54 @@ test("refresh waits for the current application grant without rotating or revoki
   // The successfully rotated grant retains normal replay protection.
   expect((await refresh()).status).toBe(400);
   expect(revoke).toHaveBeenCalledTimes(1);
+});
+
+test("the live grant check waits for few storage round trips, and reads ownership last", async () => {
+  const { store, operations } = await liveGrantFixture();
+  let rounds = 0;
+  let waiting: { name: string; run: () => void }[] = [];
+  const order: string[][] = [];
+  // Every read that starts before the current round ends shares that round.
+  const slow = <T extends object>(target: T, names: readonly string[]): T =>
+    new Proxy(target, {
+      get(inner, name) {
+        const value = Reflect.get(inner, name);
+        if (typeof value !== "function") return value;
+        if (!names.includes(String(name))) return value.bind(inner);
+        return async (...input: unknown[]) => {
+          await new Promise<void>((run) => {
+            if (!waiting.length) setTimeout(() => {
+              rounds += 1;
+              const round = waiting;
+              waiting = [];
+              order.push(round.map((read) => read.name).sort());
+              for (const read of round) read.run();
+            }, 0);
+            waiting.push({ name: String(name), run });
+          });
+          return await value.apply(inner, input);
+        };
+      },
+    });
+  const o = operations as unknown as Record<string, object>;
+  const result = await validateOidcLiveGrant({
+    store: slow(store, ["findAccount", "findOidcClient"]),
+    operations: {
+      ...o,
+      capsules: slow(o.capsules!, ["getCapsule", "getInstallConfig", "getCapsuleExecutionAuthorityEpoch"]),
+      workspaces: slow(o.workspaces!, ["getWorkspace"]),
+      members: slow(o.members!, ["listMembers"]),
+      appOwnership: slow(o.appOwnership!, ["getOwnership"]),
+      appAccess: slow(o.appAccess!, ["resolveAppAccess"]),
+    } as unknown as ControlPlaneOperations,
+    client: { clientId, capsuleId },
+    issuer, capsuleId, workspaceId,
+    scope: "openid profile",
+    takosumiSubject: accountSubject,
+  });
+  expect(result).toMatchObject({ ok: true, workspaceId, role: "member", appRole: "member" });
+  expect(rounds).toBe(5);
+  expect(order.at(-1)).toEqual(["getOwnership"]);
 });
 
 test("a nonmember can sign in to an installed app without management or Workspace claims", async () => {
