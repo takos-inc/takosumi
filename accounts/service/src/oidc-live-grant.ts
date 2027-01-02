@@ -290,7 +290,7 @@ export function oidcAllowedScopes(
       ];
 }
 
-function oidcScopeIsAllowed(
+export function oidcScopeIsAllowed(
   requestedScope: string,
   allowedScopes: readonly string[],
 ): boolean {

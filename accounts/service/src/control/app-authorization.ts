@@ -254,7 +254,9 @@ async function decideOwnedApp(
     // roster still identify who may read the destroyed app's history.
     capsule ??= await operations.capsules.getCapsule(input.capsuleId);
     input.assertActive?.();
-    if (capsule.id === input.capsuleId && capsule.status === "destroyed") {
+    // They are people: the removed app's own token does not.
+    if (capsule.id === input.capsuleId && capsule.status === "destroyed" &&
+      !(isInstalledAppToken(session) && session.appIds.includes(input.capsuleId))) {
       access = await retainedDestroyedAppAccess(operations, session.subject, ownership);
       input.assertActive?.();
     }

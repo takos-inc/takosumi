@@ -19,7 +19,12 @@ import { validateOidcLiveGrant } from "../../../../accounts/service/src/oidc-liv
 import { oidcClientActivationDigest } from "../../../../accounts/service/src/oidc-activation.ts";
 import { derivePairwiseSubject } from "../../../../accounts/service/src/subject.ts";
 import { createAccountsHandler } from "../../../../accounts/service/src/mod.ts";
-import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
+import {
+  ACCOUNT_SESSION_COOKIE_NAME,
+  handleAccountSessionMeDelete,
+  requireAccountsBearer,
+  rotateAccountSession,
+} from "../../../../accounts/service/src/account-session.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
 
 const issuer = "https://accounts.example.test";
@@ -677,6 +682,156 @@ test("a nonmember can sign in to an installed app without management or Workspac
   } finally {
     setSystemTime();
   }
+});
+
+async function signInToApp(
+  fixture: Awaited<ReturnType<typeof liveGrantFixture>>,
+  input: {
+    readonly sessionId?: string;
+    readonly scope?: string;
+    readonly routes?: Pick<typeof import("../../../../accounts/service/src/oidc-routes.ts"), "handleAuthorize" | "handleToken">;
+  } = {},
+) {
+  const { store, operations } = fixture;
+  const verifier = "app-sign-in-session-verifier";
+  const { url } = authorizeRequest();
+  url.searchParams.set("scope", input.scope ?? "openid profile");
+  url.searchParams.set("code_challenge", await pkceChallenge(verifier));
+  const routes = input.routes ?? { handleAuthorize, handleToken };
+  const authorized = await routes.handleAuthorize({
+    url,
+    request: new Request(url, { headers: { "x-takosumi-account-session": input.sessionId ?? "sess_live_grant" } }),
+    flow, clients: new Map(), store, operations,
+  });
+  const code = new URL(authorized.headers.get("location")!).searchParams.get("code");
+  const response = await routes.handleToken({
+    issuer,
+    request: new Request(`${issuer}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code", code: code!, redirect_uri: redirectUri,
+        client_id: clientId, code_verifier: verifier,
+      }),
+    }),
+    store, flow, clients: new Map(), operations,
+  });
+  expect(response.status).toBe(200);
+  const token = await response.json() as { access_token: string; refresh_token?: string; expires_in: number };
+  const authorization = { authorization: `Bearer ${token.access_token}` };
+  return {
+    ...token,
+    userInfo: async () => (await handleUserInfo({
+      request: new Request(`${issuer}/oauth/userinfo`, { headers: authorization }),
+      store, clients: new Map(), operations,
+    })).status,
+    control: async () => {
+      const decision = await requireAccountsBearer({
+        request: new Request(`${issuer}/api/v1/capsules`, { headers: authorization }),
+        store, scope: "read",
+      });
+      return decision.ok ? 200 : decision.response.status;
+    },
+  };
+}
+
+async function allowAppScopes(
+  { store, installConfig }: Awaited<ReturnType<typeof liveGrantFixture>>,
+  scopes: string[],
+): Promise<void> {
+  installConfig.installExperience.projections[0]!.scopes = scopes;
+  store.saveOidcClient({
+    ...store.findOidcClient(clientId)!,
+    allowedScopes: scopes,
+    activationDigest: await oidcClientActivationDigest({
+      scopeRef: workspaceId, capsuleId, executionAuthorityEpoch: 1,
+      installConfig: installConfig as InstallConfig,
+    }),
+  });
+}
+
+test("signing out ends the app sign-ins that session approved, and no others", async () => {
+  const fixture = await liveGrantFixture();
+  const { store } = fixture;
+  const now = Date.now();
+  store.saveAccountSession({ sessionId: "sess_other_browser", subject: accountSubject, createdAt: now, expiresAt: now + 60_000 });
+  const here = await signInToApp(fixture);
+  const elsewhere = await signInToApp(fixture, { sessionId: "sess_other_browser" });
+  expect([here.expires_in, elsewhere.expires_in]).toEqual([12 * 60 * 60, 12 * 60 * 60]);
+  expect([await here.userInfo(), await elsewhere.userInfo()]).toEqual([200, 200]);
+
+  const signedOut = await handleAccountSessionMeDelete({
+    request: new Request(`${issuer}/api/v1/account/session/me`, {
+      method: "DELETE", headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_live_grant` },
+    }),
+    store, secureCookie: true,
+  });
+  expect(signedOut.status).toBe(204);
+  expect([await here.userInfo(), await elsewhere.userInfo()]).toEqual([401, 200]);
+});
+
+test("signing in again in the same browser ends the app sign-ins of the replaced session", async () => {
+  const fixture = await liveGrantFixture();
+  const before = await signInToApp(fixture);
+  const next = await rotateAccountSession({
+    store: fixture.store, oldSessionId: "sess_live_grant", subject: accountSubject,
+    now: Date.now(), ttlMs: 60_000,
+  });
+  expect(await before.userInfo()).toBe(401);
+  const after = await signInToApp(fixture, { sessionId: next.sessionId });
+  expect(await after.userInfo()).toBe(200);
+});
+
+test("only an app sign-in that a sign-out can end lasts for hours", async () => {
+  const fixture = await liveGrantFixture();
+  // A refresh token, and any scope beyond signing in, keep the short lifetime.
+  const refreshable = await signInToApp(fixture, { scope: "openid profile offline_access" });
+  expect(refreshable.refresh_token).toBeString();
+  expect(refreshable.expires_in).toBe(300);
+
+  await allowAppScopes(fixture, ["openid", "profile", "capsules:read", "capsules:write"]);
+  expect((await signInToApp(fixture, { scope: "openid capsules:write" })).expires_in).toBe(300);
+  expect((await signInToApp(fixture, { scope: "openid capsules:read" })).expires_in).toBe(12 * 60 * 60);
+
+  // A store that cannot record a sign-out never issues the long one.
+  const withoutRevocation = new Proxy(fixture.store, {
+    get(target, key) {
+      if (key === "isHostedOidcSessionRevoked") return undefined;
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  expect((await signInToApp({ ...fixture, store: withoutRevocation })).expires_in).toBe(300);
+});
+
+test("an operator's own access-token lifetime applies to app sign-ins", async () => {
+  const name = "TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS";
+  const configured = process.env[name];
+  // Lifetimes are read when the module loads, so load a second copy of it.
+  const copy = "../../../../accounts/service/src/oidc-routes.ts?operator-lifetime";
+  try {
+    process.env[name] = "60000";
+    const routes = await import(copy);
+    expect((await signInToApp(await liveGrantFixture(), { routes })).expires_in).toBe(60);
+  } finally {
+    if (configured === undefined) delete process.env[name];
+    else process.env[name] = configured;
+  }
+});
+
+test("an app's long sign-in reaches the control API only while the app is registered", async () => {
+  const fixture = await liveGrantFixture();
+  const { store } = fixture;
+  await allowAppScopes(fixture, ["openid", "profile", "capsules:read"]);
+  const app = await signInToApp(fixture, { scope: "openid capsules:read" });
+  expect(await app.control()).toBe(200);
+  // A scope the app no longer has, then no registration at all.
+  await allowAppScopes(fixture, ["openid", "profile"]);
+  expect(await app.control()).toBe(401);
+  await allowAppScopes(fixture, ["openid", "profile", "capsules:read"]);
+  expect(await app.control()).toBe(200);
+  await store.revokeOidcClient(clientId);
+  expect(await app.control()).toBe(401);
 });
 
 test("owned app exposes the Workspace compatibility role only with live app access", async () => {

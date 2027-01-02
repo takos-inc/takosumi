@@ -105,11 +105,18 @@ const ACCESS_TOKEN_TTL_SECONDS = Math.max(
 /**
  * Access-token lifetime of an installed app that only asks who its user is, or
  * also reads its own install. The app keeps this token with its own browser
- * session and presents it for each request here, where the account, its sign-in
- * generation, the install and the role are checked again each time. With the
- * short lifetime such an app signed its users out every five minutes.
+ * session and presents it for each request here. Each use checks the account,
+ * its sign-in generation, the install, the role and the issuer session that
+ * approved it, so a sign-out ends it. With the short lifetime such an app
+ * signed its users out every five minutes. An operator's own access-token
+ * lifetime applies here too.
  */
-const APP_SIGN_IN_TOKEN_TTL_SECONDS = 12 * 60 * 60;
+const APP_SIGN_IN_TOKEN_TTL_SECONDS = Math.max(
+  1,
+  Math.floor(
+    readTtlMsEnv("TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS", 12 * 60 * 60 * 1000) / 1000,
+  ),
+);
 const APP_SIGN_IN_SCOPES: ReadonlySet<string> = new Set(["openid", "profile", "email", "capsules:read"]);
 /** Refresh-token lifetime (default 30 days). Deduplicated single source. */
 const REFRESH_TOKEN_TTL_MS = readTtlMsEnv(
@@ -1033,6 +1040,8 @@ async function handleAuthorizeUncached(input: {
   return await saveAuthorizeRedirect(input.store, input.url, code, {
     ...hostedMetadata,
     ...(subject.record.capsuleId ? { issuer: input.issuer ?? input.url.origin } : {}),
+    ...(client.profile !== "shared-account" && subject.record.capsuleId
+      ? { issuerSessionId: sessionRecord.issuerSessionId ?? await hostedIssuerSessionId(session.sessionId) } : {}),
     ...(client.profile !== "shared-account" && subject.record.takosumiSubject && (sessionRecord.identityGeneration ?? 0) > 0
       ? { identityGeneration: sessionRecord.identityGeneration } : {}),
     clientId,
@@ -1288,6 +1297,7 @@ async function handleTokenUncached(input: {
 
       return await issueTokenResponse({
         ...hostedRecordMetadata(record),
+        ...(record.issuerSessionId ? { issuerSessionId: record.issuerSessionId } : {}),
         issuer: input.issuer,
         store: input.store,
         flow: input.flow,
@@ -1547,10 +1557,12 @@ async function issueTokenResponse(input: {
 }): Promise<Response> {
   const issuedAt = Math.floor(Date.now() / 1000);
   const idTokenExpiresIn = input.oidcProfile === "shared-account" ? HOSTED_TOKEN_TTL_SECONDS : ACCESS_TOKEN_TTL_SECONDS;
+  // Without the session, or a record of sign-outs, nothing would end the token.
   const appSignIn = input.oidcProfile !== "shared-account" && input.capsuleId !== undefined &&
-    input.refreshToken === undefined &&
+    input.refreshToken === undefined && input.chainRefreshToken === undefined &&
+    input.issuerSessionId !== undefined && input.store.isHostedOidcSessionRevoked !== undefined &&
     input.scope.split(/\s+/u).filter(Boolean).every((scope) => APP_SIGN_IN_SCOPES.has(scope));
-  const expiresIn = appSignIn ? Math.max(idTokenExpiresIn, APP_SIGN_IN_TOKEN_TTL_SECONDS) : idTokenExpiresIn;
+  const expiresIn = appSignIn ? APP_SIGN_IN_TOKEN_TTL_SECONDS : idTokenExpiresIn;
   const account = input.takosumiSubject
     ? await input.store.findAccount(input.takosumiSubject)
     : undefined;
@@ -1598,6 +1610,7 @@ async function issueTokenResponse(input: {
   const accessToken = input.oidcProfile === "shared-account" ? hostedOpaqueId("hat_") : generateAccessToken();
   await input.store.saveAccessToken(accessToken, {
     ...hostedRecordMetadata(input),
+    ...(appSignIn ? { issuerSessionId: input.issuerSessionId } : {}),
     clientId: input.clientId,
     scope: input.scope,
     subject: input.subject,

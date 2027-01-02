@@ -26,6 +26,7 @@ import {
 } from "./http-helpers.ts";
 import {
   clearAccountSessionCookie,
+  endAccountSession,
   extractAccountSessionId,
   rotateAccountSession,
   serializeAccountSessionCookie,
@@ -465,7 +466,7 @@ async function handleUpstreamCallbackRequestUncached(input: {
       )
     ) {
       if (previousSessionId?.startsWith("sess_")) {
-        await input.store.deleteAccountSession(previousSessionId);
+        await endAccountSession(input.store, previousSessionId);
       }
       return upstreamLoginNotAllowedResponse(input.secureCookie);
     }
@@ -480,7 +481,7 @@ async function handleUpstreamCallbackRequestUncached(input: {
     });
     if (account.disabledAt !== undefined) {
       if (previousSessionId?.startsWith("sess_")) {
-        await input.store.deleteAccountSession(previousSessionId);
+        await endAccountSession(input.store, previousSessionId);
       }
       const suspendedHeaders = new Headers({
         "content-type": "application/json; charset=utf-8",

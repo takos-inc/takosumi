@@ -10,6 +10,7 @@ import type { AccountsStore, AccountSessionRecord, PersonalAccessTokenRecord, To
 import type { OidcClientRegistration } from "./auth-options.ts";
 import type { HostedGrantAuthoritySnapshot } from "./identity-state.ts";
 import { resolveOidcClient } from "./oidc-client-resolution.ts";
+import { oidcScopeIsAllowed } from "./oidc-live-grant.ts";
 import { hostedGrantIsActive, hostedIssuerSessionId, hostedOpaqueId, HOSTED_SESSION_IDLE_MS, HOSTED_SESSION_ABSOLUTE_MS } from "./hosted-oidc-profile.ts";
 import {
   errorJson,
@@ -265,6 +266,7 @@ export async function rotateAccountSession(input: {
           "account session rotation requires atomic replaceAccountSession store support",
         );
       }
+      if (previous.policy !== "hosted") await endAppSignInsOfSession(input.store, input.oldSessionId, previous);
       const replaced = await input.store.replaceAccountSession(
         input.oldSessionId,
         next,
@@ -384,6 +386,28 @@ export async function handleAccountSessionMeGet(input: {
 }
 
 /**
+ * Sign out the installed apps that this session approved. Their access tokens
+ * name the session by the same value (see `oidc-routes.ts`).
+ */
+async function endAppSignInsOfSession(
+  store: AccountsStore,
+  sessionId: string,
+  session: AccountSessionRecord,
+): Promise<void> {
+  await store.revokeHostedOidcSessionGrants?.(
+    session.issuerSessionId ?? await hostedIssuerSessionId(sessionId),
+    Date.now(),
+  );
+}
+
+/** End the session a browser presented, with the app sign-ins it approved. */
+export async function endAccountSession(store: AccountsStore, sessionId: string): Promise<void> {
+  const session = await store.findAccountSession(sessionId);
+  if (session) await endAppSignInsOfSession(store, sessionId, session);
+  await store.deleteAccountSession(sessionId);
+}
+
+/**
  * DELETE /api/v1/account/session/me — clear the HttpOnly session cookie
  * and revoke the server-side session record. Returns 204 on success.
  *
@@ -416,6 +440,8 @@ export async function handleAccountSessionMeDelete(input: {
           if (!input.store.revokeHostedOidcSessionGrants) throw new Error("hosted session revocation unavailable");
           const anchor = await resolveHostedSessionAnchor(input.store,sessionId,session);
           if (anchor) await input.store.revokeHostedOidcSessionGrants(anchor,Date.now());
+        } else if (session) {
+          await endAppSignInsOfSession(input.store, sessionId, session);
         }
         await input.store.deleteAccountSession(sessionId);
       }
@@ -586,9 +612,12 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
 
   if (oauthAccessTokenCandidate) {
     const { record, takosumiSubject } = oauthAccessTokenCandidate;
-    const oauthAccount = await input.store.findAccount(takosumiSubject);
+    const [oauthAccount, registered] = await Promise.all([
+      input.store.findAccount(takosumiSubject),
+      appSignInIsRegistered(input.store, record),
+    ]);
     assertActive?.();
-    if (oauthAccount?.disabledAt !== undefined) {
+    if (oauthAccount?.disabledAt !== undefined || !registered) {
       return { ok: false, response: bearerChallenge("invalid_token") };
     }
     if (!oauthAccessTokenHasScope(record.scope, input.scope)) {
@@ -635,6 +664,18 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
     return { ok: false, response: bearerChallenge("invalid_token") };
   }
   return await authorizePersonalAccessToken(input, activePersonalAccessTokenRecord, now);
+}
+
+/**
+ * An app's sign-in lasts hours, so here too it needs the app's current
+ * registration and scopes, as it does at UserInfo.
+ */
+async function appSignInIsRegistered(store: AccountsStore, record: TokenRecord): Promise<boolean> {
+  if (record.issuerSessionId === undefined || record.capsuleId === undefined) return true;
+  const client = await store.findOidcClient(record.clientId);
+  return client !== undefined && client.capsuleId === record.capsuleId &&
+    (record.issuer === undefined || client.issuerUrl === record.issuer) &&
+    oidcScopeIsAllowed(record.scope, client.allowedScopes);
 }
 
 async function requireSharedAccountsPat(input: AccountsBearerInput): Promise<AccountsBearerDecision> {

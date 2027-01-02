@@ -260,7 +260,7 @@ test("the readback handler surface is exactly what entry-worker exports", async 
     entrypoints: [resolve(import.meta.dir, "../../deploy/accounts-cloudflare/src/entry-worker.ts")], target: "browser", format: "esm",
     plugins: [{ name: "stub-cloudflare-workers", setup(builder) {
       builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "cloudflare:workers", namespace: "stub" }));
-      builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export class WorkerEntrypoint {}", loader: "js" }));
+      builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export class WorkerEntrypoint {} export const waitUntil = () => {};", loader: "js" }));
     } }],
   });
   expect(build.success).toBe(true);

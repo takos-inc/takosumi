@@ -20,10 +20,15 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
 - **Installed apps no longer sign their users out every five minutes:** the
   access token of an installed app that asks only for `openid`, `profile`,
   `email` and `capsules:read` now lasts 12 hours, as long as the app's own
-  browser session. UserInfo still checks the account, the install and the role
-  on every request, so a suspension, an uninstall or a sign-out on all devices
-  takes effect at once. ID tokens, tokens with other scopes and tokens that come
-  with a refresh token keep their five minutes.
+  browser session. Every use still checks the account, the install and the role,
+  and now also the Takosumi session that approved the sign-in. Signing out of
+  Takosumi, or signing in again in that browser, therefore ends the app's
+  sign-in at its next request, as do a password change, a suspension and an
+  uninstall. ID tokens, tokens with other scopes and tokens that come with a
+  refresh token keep their five minutes. An operator who sets
+  `TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS` keeps that lifetime for all of them.
+- **An uninstalled app's own token no longer reads the app's history:** only the
+  owner and the members of the app do.
 - **The sign-in Worker recovers after a slow database check:** one check that
   did not finish made that instance answer 503 until it was replaced.
 - **A client that leaves no longer breaks the requests of others:** requests

@@ -242,6 +242,9 @@ test("destroyed apps stay readable to their retained owner and members only", as
   expect(await outcome(await decide(operations, "app_owner", "view"))).toBe("app:owner");
   expect(await outcome(await decide(operations, "app_member", "view"))).toBe("app:member");
   expect(await outcome(await decide(operations, "ws_owner", "view"))).toBe("403:app_access_denied");
+  // The removed app's own token is not its owner, whoever signed in with it.
+  const ownToken = { credential: "oauth-access-token" as const, appIds: [capsule.id] };
+  expect(await outcome(await decide(operations, "app_owner", "view", { session: ownToken }))).toBe("403:app_access_denied");
 }, 180_000);
 
 /** Counting D1 double, adapted from the review probe. */
