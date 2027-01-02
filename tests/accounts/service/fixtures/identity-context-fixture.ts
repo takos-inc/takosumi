@@ -181,6 +181,7 @@ export async function identityContextFixture(
         now: contextNow,
         ttlMs: 60000,
         hostedPolicy: true,
+        continuesIdentityMerge: true,
       });
       session = (await store.findAccountSession(result.sessionId))!;
       return session;

@@ -319,6 +319,30 @@ test("Google rejects unsupported algorithm, unknown rotated kid and ambiguous ke
   await expect(googleExchange(`${base64UrlEncodeJson({ alg: "RS256", kid: "retired-key" })}.${parts[1]}.${parts[2]}`)).rejects.toThrow("key");
 });
 
+test("a provider sign-in of another person, accepted or refused, ends the session before it", async () => {
+  for (const outcome of ["accepted", "not allowed"] as const) {
+    const store = new InMemoryAccountsStore();
+    const options = hostedOptions(githubFetch({ pages: [[{ email: "second@example.test", primary: true, verified: true }]] }));
+    const signIn = async (cookie?: string) => {
+      const flow = await startHostedFlow(store, options);
+      const url = new URL(`https://auth.example.test/oauth/upstream/callback?provider=${github.id}&state=${flow.authorization!.searchParams.get("state")}&code=fixture-code`);
+      return await handleUpstreamCallbackRequest({
+        request: new Request(url, { headers: { cookie: [flow.cookie, cookie].filter(Boolean).join("; ") } }),
+        url, store, upstreamOAuth: options, secureCookie: true,
+        ...(outcome === "not allowed" ? { loginEmailAllowlist: { emails: ["first@example.test"] } } : {}),
+      });
+    };
+    const first = "tsub_first_person";
+    await store.saveAccount({ subject: first, createdAt: now, updatedAt: now });
+    const { sessionId } = await rotateAccountSession({ store, subject: first, now: Date.now(), ttlMs: 300_000, hostedPolicy: true });
+    const { issuerSessionId } = (await store.findAccountSession(sessionId))!;
+    const response = await signIn(`__Host-takosumi_session=${sessionId}`);
+    expect({ outcome, status: response.status }).toEqual({ outcome, status: outcome === "accepted" ? 200 : 403 });
+    expect(await store.findAccountSession(sessionId)).toBeUndefined();
+    expect(await store.isHostedOidcSessionRevoked(issuerSessionId!)).toBe(true);
+  }
+});
+
 test("upstream HTTP deadline rejects a stalled provider without returning diagnostic detail", async () => {
   const stalled = (() => new Promise<Response>(() => {})) as typeof fetch;
   await expect(githubExchange(stalled)).rejects.toThrow("timed out");

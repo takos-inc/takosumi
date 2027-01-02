@@ -36,7 +36,7 @@ import type {
 import { readEnvVar } from "./read-env.ts";
 import { resolveOidcClient, type ResolvedOidcClient } from "./oidc-client-resolution.ts";
 import { authLanguage, authPage, authSignInTitle, escapeAuthHtml, stagingSignInProduct } from "./auth-page.ts";
-import { requireAccountSession } from "./account-session.ts";
+import { accountSessionAnchor, appSignInSessionState, requireAccountSession } from "./account-session.ts";
 export { resolveSharedAccountGrantSession, sharedGrantSubjectReader } from "./account-session.ts";
 import { accountAuthenticationGenerationMatches } from "./account-authentication-generation.ts";
 import { HOSTED_CODE_TTL_MS, HOSTED_TOKEN_TTL_SECONDS, HOSTED_REFRESH_IDLE_MS, HOSTED_REFRESH_ABSOLUTE_MS, HOSTED_OIDC_SCOPES, hostedGrantIsActive, hostedIssuerSessionId, hostedOpaqueId } from "./hosted-oidc-profile.ts";
@@ -197,6 +197,7 @@ type OidcTokenDenialStage =
   | "client_authentication_failed"
   | "redirect_uri_mismatch"
   | "pkce_verification_failed"
+  | "session_ended"
   | `live_grant_${OidcLiveGrantFailureReason}`;
 
 function oidcTokenDenial(
@@ -825,6 +826,18 @@ async function handleAuthorizeUncached(input: {
   if (!sessionRecord || sessionRecord.subject !== session.subject) {
     return sharedDecision ? json({ error: "invalid_request" }, 400) : authorizeSignInRedirect(input.url);
   }
+  // The code and the app's token name this session, so that its end is theirs.
+  let appSessionAnchor: string | undefined;
+  if (client.profile !== "shared-account" && client.capsuleId !== undefined) {
+    const anchor = await accountSessionAnchor(session.sessionId, sessionRecord);
+    const state = await appSignInSessionState(input.store, anchor);
+    if (state === "ended") {
+      // A sign-out was recorded, but the session itself could not be removed.
+      await input.store.deleteAccountSession(session.sessionId);
+      return authorizeSignInRedirect(input.url);
+    }
+    if (state === "live") appSessionAnchor = anchor;
+  }
   let reauthenticationStartedAt: number | undefined;
   if (client.profile === "shared-account") {
     if (sessionRecord.policy !== "hosted" || !Number.isSafeInteger(sessionRecord.authTime)) {
@@ -1040,8 +1053,7 @@ async function handleAuthorizeUncached(input: {
   return await saveAuthorizeRedirect(input.store, input.url, code, {
     ...hostedMetadata,
     ...(subject.record.capsuleId ? { issuer: input.issuer ?? input.url.origin } : {}),
-    ...(client.profile !== "shared-account" && subject.record.capsuleId
-      ? { issuerSessionId: sessionRecord.issuerSessionId ?? await hostedIssuerSessionId(session.sessionId) } : {}),
+    ...(appSessionAnchor !== undefined && subject.record.capsuleId ? { issuerSessionId: appSessionAnchor } : {}),
     ...(client.profile !== "shared-account" && subject.record.takosumiSubject && (sessionRecord.identityGeneration ?? 0) > 0
       ? { identityGeneration: sessionRecord.identityGeneration } : {}),
     clientId,
@@ -1259,6 +1271,10 @@ async function handleTokenUncached(input: {
       });
       if (!liveGrant.ok) {
         return oidcTokenDenial(`live_grant_${liveGrant.reason}`, "invalid_grant");
+      }
+      if (record.oidcProfile !== "shared-account" && record.issuerSessionId !== undefined &&
+        await appSignInSessionState(input.store, record.issuerSessionId) !== "live") {
+        return oidcTokenDenial("session_ended", "invalid_grant");
       }
       return { record, liveGrant };
     },
@@ -1557,10 +1573,10 @@ async function issueTokenResponse(input: {
 }): Promise<Response> {
   const issuedAt = Math.floor(Date.now() / 1000);
   const idTokenExpiresIn = input.oidcProfile === "shared-account" ? HOSTED_TOKEN_TTL_SECONDS : ACCESS_TOKEN_TTL_SECONDS;
-  // Without the session, or a record of sign-outs, nothing would end the token.
+  // Without the session that approved it, a sign-out could not end the token.
   const appSignIn = input.oidcProfile !== "shared-account" && input.capsuleId !== undefined &&
     input.refreshToken === undefined && input.chainRefreshToken === undefined &&
-    input.issuerSessionId !== undefined && input.store.isHostedOidcSessionRevoked !== undefined &&
+    input.issuerSessionId !== undefined &&
     input.scope.split(/\s+/u).filter(Boolean).every((scope) => APP_SIGN_IN_SCOPES.has(scope));
   const expiresIn = appSignIn ? APP_SIGN_IN_TOKEN_TTL_SECONDS : idTokenExpiresIn;
   const account = input.takosumiSubject

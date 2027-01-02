@@ -143,7 +143,7 @@ export const enAccount: Record<keyof typeof jaAccount, string> = {
   "account.section.me": "You",
   "account.section.usage": "Billing and usage",
   "account.sectionsLabel": "Account sections",
-  "account.signOut.confirm": "Sign out now?",
+  "account.signOut.confirm": "This also signs you out of your apps in this browser.",
   "account.signOut.cta": "Sign out of this browser",
   "account.signOut.title": "Sign out",
   "account.theme.title": "Appearance",

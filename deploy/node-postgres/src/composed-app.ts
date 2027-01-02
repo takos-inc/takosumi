@@ -454,6 +454,7 @@ export async function buildComposedApp(
         request,
         store: input.store,
         scope: requiredScope,
+        operations: async () => controlPlaneOperations,
       });
       if (!result.ok) return undefined;
       const grant = result.auth.uninstallRequester.grant;

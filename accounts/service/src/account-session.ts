@@ -1,4 +1,4 @@
-import { accountAuthenticationGenerationMatches, authenticationGenerationMatchesSnapshot, readOrdinaryAccountAuthenticationGeneration } from "./account-authentication-generation.ts";
+import { accountAuthenticationGenerationMatches, authenticationGenerationMatchesSnapshot, isPreGenerationPostgresSchema, readOrdinaryAccountAuthenticationGeneration } from "./account-authentication-generation.ts";
 import { isInterfaceOAuthRole } from "../../../contract/internal-interface-invocation-source.ts";
 import type {
   TakosumiAccountsPatScope,
@@ -10,7 +10,8 @@ import type { AccountsStore, AccountSessionRecord, PersonalAccessTokenRecord, To
 import type { OidcClientRegistration } from "./auth-options.ts";
 import type { HostedGrantAuthoritySnapshot } from "./identity-state.ts";
 import { resolveOidcClient } from "./oidc-client-resolution.ts";
-import { oidcScopeIsAllowed } from "./oidc-live-grant.ts";
+import { oidcScopeIsAllowed, validateOidcLiveGrant } from "./oidc-live-grant.ts";
+import type { ControlPlaneOperations } from "./control-operations.ts";
 import { hostedGrantIsActive, hostedIssuerSessionId, hostedOpaqueId, HOSTED_SESSION_IDLE_MS, HOSTED_SESSION_ABSOLUTE_MS } from "./hosted-oidc-profile.ts";
 import {
   errorJson,
@@ -104,7 +105,7 @@ export async function requireAccountSession(input: {
     return { ok: false, response: bearerChallenge("invalid_session") };
   }
   if (!session || session.expiresAt <= Date.now() || (session.policy === "hosted" && (!session.absoluteExpiresAt || session.absoluteExpiresAt <= Date.now() || !Number.isSafeInteger(session.authTime)))) {
-    if (session) await input.store.deleteAccountSession(sessionId);
+    if (session) await dropExpiredSession(input.store, sessionId, session);
     return { ok: false, response: bearerChallenge("invalid_session") };
   }
   const account = await input.store.findAccount(session.subject);
@@ -212,6 +213,11 @@ export async function rotateAccountSession(input: {
   hostedPolicy?: boolean;
   authenticationTime?: number;
   freshlyAuthenticatedAt?: number;
+  /**
+   * A verified step of an account merge: one person proves both accounts in
+   * one browser session, so the other account continues that session.
+   */
+  continuesIdentityMerge?: boolean;
 }): Promise<{ sessionId: string; expiresAt: number; cookieExpiresAt: number }> {
   if (input.hostedPolicy && [input.authenticationTime,input.freshlyAuthenticatedAt].some((value)=>value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > Math.floor(input.now/1000)+60))) {
     throw new TypeError("hosted authentication times must be verified integer timestamps");
@@ -230,10 +236,13 @@ export async function rotateAccountSession(input: {
   const sessionId = input.hostedPolicy ? hostedOpaqueId("sess_h_") : mintAccountSessionId();
   const expiresAt = input.now + (input.hostedPolicy ? HOSTED_SESSION_IDLE_MS : input.ttlMs);
   const previous = input.oldSessionId ? await input.store.findAccountSession(input.oldSessionId) : undefined;
+  // Another person in the same browser gets an identity of their own.
+  const continues = previous?.policy === "hosted" &&
+    (previous.subject === input.subject || input.continuesIdentityMerge === true);
   let issuerSessionId: string | undefined;
   if (input.hostedPolicy) {
     issuerSessionId = await hostedIssuerSessionId(sessionId);
-    if (previous?.policy === "hosted") {
+    if (previous && continues) {
       const previousAnchor = previous.issuerSessionId ?? await hostedIssuerSessionId(input.oldSessionId!);
       const previousGeneration = await input.store.getAccountAuthenticationGeneration?.(previous.subject);
       if (/^sha256:[A-Za-z0-9_-]{43}$/u.test(previousAnchor) &&
@@ -266,7 +275,9 @@ export async function rotateAccountSession(input: {
           "account session rotation requires atomic replaceAccountSession store support",
         );
       }
-      if (previous.policy !== "hosted") await endAppSignInsOfSession(input.store, input.oldSessionId, previous);
+      if (!continues) {
+        await endAppSignInsOfSession(input.store, input.oldSessionId, previous);
+      }
       const replaced = await input.store.replaceAccountSession(
         input.oldSessionId,
         next,
@@ -385,19 +396,48 @@ export async function handleAccountSessionMeGet(input: {
   return json(body, 200, { "cache-control": "no-store" });
 }
 
+/** The name by which codes and app tokens refer to the session that approved them. */
+export async function accountSessionAnchor(sessionId: string, session: AccountSessionRecord): Promise<string> {
+  return session.issuerSessionId ?? await hostedIssuerSessionId(sessionId);
+}
+
 /**
- * Sign out the installed apps that this session approved. Their access tokens
- * name the session by the same value (see `oidc-routes.ts`).
+ * Whether a session still stands behind the apps it approved. "unrecorded"
+ * means that this store cannot record a sign-out, as with a Postgres schema
+ * before migration 045: no app token may then outlive five minutes.
  */
+export async function appSignInSessionState(
+  store: AccountsStore,
+  anchor: string,
+): Promise<"live" | "ended" | "unrecorded"> {
+  if (!store.isHostedOidcSessionRevoked || !store.revokeHostedOidcSessionGrants) return "unrecorded";
+  try {
+    return await store.isHostedOidcSessionRevoked(anchor) ? "ended" : "live";
+  } catch (error) {
+    if (isPreGenerationPostgresSchema(error)) return "unrecorded";
+    throw error;
+  }
+}
+
+/** Sign out the installed apps that this session approved. */
 async function endAppSignInsOfSession(
   store: AccountsStore,
   sessionId: string,
   session: AccountSessionRecord,
 ): Promise<void> {
-  await store.revokeHostedOidcSessionGrants?.(
-    session.issuerSessionId ?? await hostedIssuerSessionId(sessionId),
-    Date.now(),
-  );
+  const anchor = await accountSessionAnchor(sessionId, session);
+  if (await appSignInSessionState(store, anchor) === "live") {
+    await store.revokeHostedOidcSessionGrants!(anchor, Date.now());
+  }
+}
+
+/**
+ * Remove a session that ran out. A sign-out still finds the apps of a hosted
+ * one by its retained anchor. Nothing else can end those of an ordinary one.
+ */
+async function dropExpiredSession(store: AccountsStore, sessionId: string, session: AccountSessionRecord): Promise<void> {
+  if (session.policy !== "hosted") await endAppSignInsOfSession(store, sessionId, session);
+  await store.deleteAccountSession(sessionId);
 }
 
 /** End the session a browser presented, with the app sign-ins it approved. */
@@ -469,6 +509,8 @@ interface AccountsBearerInput {
   request: Request;
   store: AccountsStore;
   scope: AccountsBearerRequiredScope;
+  /** With these, an app's sign-in is checked against its current install too. */
+  readonly operations?: () => Promise<ControlPlaneOperations | undefined>;
   readonly assertActive?: () => void;
   /** Shared staging Control accepts an explicit PAT as its only bearer kind. */
   readonly personalAccessTokenOnly?: true;
@@ -542,7 +584,7 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
   if (sessionRecord) {
     if (sessionRecord.expiresAt <= now || (sessionRecord.policy === "hosted" && (!sessionRecord.absoluteExpiresAt || sessionRecord.absoluteExpiresAt <= now || !Number.isSafeInteger(sessionRecord.authTime)))) {
       assertActive?.();
-      await input.store.deleteAccountSession(token);
+      await dropExpiredSession(input.store, token, sessionRecord);
       assertActive?.();
     } else {
       const account = resolved
@@ -612,12 +654,15 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
 
   if (oauthAccessTokenCandidate) {
     const { record, takosumiSubject } = oauthAccessTokenCandidate;
-    const [oauthAccount, registered] = await Promise.all([
+    const [oauthAccount, grant] = await Promise.all([
       input.store.findAccount(takosumiSubject),
-      appSignInIsRegistered(input.store, record),
+      appSignInGrant(input, record),
     ]);
     assertActive?.();
-    if (oauthAccount?.disabledAt !== undefined || !registered) {
+    if (grant === "unavailable") {
+      return { ok: false, response: errorJson("accounts_unavailable", "Accounts could not verify this token. Try again.", 503, undefined, { "cache-control": "no-store" }) };
+    }
+    if (oauthAccount?.disabledAt !== undefined || grant === "ended") {
       return { ok: false, response: bearerChallenge("invalid_token") };
     }
     if (!oauthAccessTokenHasScope(record.scope, input.scope)) {
@@ -667,15 +712,35 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
 }
 
 /**
- * An app's sign-in lasts hours, so here too it needs the app's current
- * registration and scopes, as it does at UserInfo.
+ * An app's sign-in lasts hours, so here too it needs what UserInfo asks for:
+ * the app's current registration, install and scopes.
  */
-async function appSignInIsRegistered(store: AccountsStore, record: TokenRecord): Promise<boolean> {
-  if (record.issuerSessionId === undefined || record.capsuleId === undefined) return true;
-  const client = await store.findOidcClient(record.clientId);
-  return client !== undefined && client.capsuleId === record.capsuleId &&
-    (record.issuer === undefined || client.issuerUrl === record.issuer) &&
-    oidcScopeIsAllowed(record.scope, client.allowedScopes);
+async function appSignInGrant(
+  input: AccountsBearerInput,
+  record: TokenRecord,
+): Promise<"current" | "ended" | "unavailable"> {
+  if (record.issuerSessionId === undefined || record.capsuleId === undefined) return "current";
+  const client = await input.store.findOidcClient(record.clientId);
+  if (!client) return "ended";
+  if (!input.operations) {
+    return client.capsuleId === record.capsuleId &&
+      (record.issuer === undefined || client.issuerUrl === record.issuer) &&
+      oidcScopeIsAllowed(record.scope, client.allowedScopes) ? "current" : "ended";
+  }
+  const operations = await input.operations();
+  if (!operations) return "unavailable";
+  const grant = await validateOidcLiveGrant({
+    store: input.store,
+    operations,
+    client,
+    grantIssuer: record.issuer,
+    scope: record.scope,
+    subject: record.subject,
+    takosumiSubject: record.takosumiSubject,
+    capsuleId: record.capsuleId,
+    workspaceId: record.workspaceId,
+  });
+  return grant.ok ? "current" : grant.reason === "control_plane_unavailable" ? "unavailable" : "ended";
 }
 
 async function requireSharedAccountsPat(input: AccountsBearerInput): Promise<AccountsBearerDecision> {

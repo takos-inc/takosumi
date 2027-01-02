@@ -22,13 +22,16 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   `email` and `capsules:read` now lasts 12 hours, as long as the app's own
   browser session. Every use still checks the account, the install and the role,
   and now also the Takosumi session that approved the sign-in. Signing out of
-  Takosumi, or signing in again in that browser, therefore ends the app's
-  sign-in at its next request, as do a password change, a suspension and an
-  uninstall. ID tokens, tokens with other scopes and tokens that come with a
-  refresh token keep their five minutes. An operator who sets
+  Takosumi, or another person signing in to it in the same browser, therefore
+  ends the app's sign-in at its next request, as do a password change, a
+  suspension and an uninstall. ID tokens, tokens with other scopes and tokens
+  that come with a refresh token keep their five minutes. An operator who sets
   `TAKOSUMI_ACCOUNTS_ACCESS_TOKEN_TTL_MS` keeps that lifetime for all of them.
-- **An uninstalled app's own token no longer reads the app's history:** only the
-  owner and the members of the app do.
+- **Signing out of Takosumi signs the browser out:** with the separate sign-in
+  service, the button ended only Takosumi's own session. The next person at that
+  browser could sign in again without a password. It now ends the sign-in
+  session too, with every product and app that the session approved. Other
+  browsers of the account stay signed in.
 - **The sign-in Worker recovers after a slow database check:** one check that
   did not finish made that instance answer 503 until it was replaced.
 - **A client that leaves no longer breaks the requests of others:** requests

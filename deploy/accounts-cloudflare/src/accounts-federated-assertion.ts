@@ -121,17 +121,23 @@ export async function isHostedGrantCurrent(env: CloudflareWorkerEnv, input: Host
   }
 }
 
-/** Restricted Platform RP logout only. No whole-account/client/session revoke. */
+/**
+ * Signing out of Takosumi signs this browser out: it ends the issuer session
+ * behind the Platform's grant, with every product and installed app that the
+ * session approved. Other browsers of the account stay signed in.
+ */
 export async function revokeHostedGrantForSession(env: CloudflareWorkerEnv, input: HostedFederatedGrantRef): Promise<boolean> {
   if (!validRef(input)) return false;
   try {
     const context = await loadGrant(env, input);
     if (!context) return false;
-    if (!context.grant || context.grant.revokedAt !== undefined) return true;
-    await context.store.revokeHostedOidcGrant(input.sid, Date.now());
+    if (!context.grant) return true;
+    const { store, grant } = context;
+    await store.revokeHostedOidcSessionGrants(grant.issuerSessionId, Date.now());
     // An invitation failure does not prove the requested logout was saved.
     const current = await loadGrant(env, input);
-    return current !== undefined && (!current.grant || current.grant.revokedAt !== undefined);
+    return current !== undefined && (!current.grant || current.grant.revokedAt !== undefined) &&
+      await store.isHostedOidcSessionRevoked(grant.issuerSessionId);
   } catch {
     return false;
   }

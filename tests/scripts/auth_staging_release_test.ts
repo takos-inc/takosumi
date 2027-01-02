@@ -281,6 +281,15 @@ test("the readback handler surface is exactly what entry-worker exports", async 
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("both platform entries let private calls keep the start-up work they share", async () => {
+  // The hookup is silent when it is missing: only a caller that leaves shows it.
+  for (const entry of ["accounts-cloudflare", "platform"]) {
+    const source = await Bun.file(resolve(import.meta.dir, `../../deploy/${entry}/${entry === "platform" ? "entry-worker" : "src/entry-worker"}.ts`)).text();
+    expect(source).toMatch(/^import \{[^}]*\bwaitUntil\b[^}]*\} from "cloudflare:workers";$/mu);
+    expect(source).toMatch(/^useInvocationWaitUntil\(waitUntil\);$/mu);
+  }
+});
+
 test("version readback accepts only the exact provider-reported handler surface of entry-worker", () => {
   const { target, plan } = harness();
   const version = () => ({ resources: {

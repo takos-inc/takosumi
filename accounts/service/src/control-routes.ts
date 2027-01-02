@@ -797,6 +797,10 @@ export async function handleControlRoute(
   // Workspace authorization is enforced per route below after the target Workspace is
   // known.
   const requiredAccess = controlRouteRequiredScope(request);
+  // Only an app's own sign-in asks for these, after its token was accepted.
+  const controlOperations = async () => context.operations ?? (context.resolveOperations
+    ? await resolveOperationsForRequest(context.resolveOperations, timings, context.diagnostics)
+    : undefined);
   context.assertActive?.();
   const bearer = await measureRequestPhase(context.diagnostics, "control_auth", () =>
     measureServerTiming(timings, "tk_control_auth", () =>
@@ -804,6 +808,7 @@ export async function handleControlRoute(
         request,
         store,
         scope: requiredAccess,
+        operations: controlOperations,
         assertActive: context.assertActive,
         personalAccessTokenOnly: context.sharedPersonalAccessToken,
       }),
@@ -821,6 +826,7 @@ export async function handleControlRoute(
       request,
       store,
       scope: requiredAccess,
+      operations: controlOperations,
       personalAccessTokenOnly: context.sharedPersonalAccessToken,
       recheck: true,
     });

@@ -133,11 +133,9 @@ async function issueSession(options: PasswordRouteOptions, credential: PasswordC
   const now = Date.now();
   if (!await canonical(options, credential.subject)) return invalid();
   if (generation !== await generationFor(options, credential.subject)) return invalid();
-  const old = extractAccountSessionId(request);
-  const previous = old ? await store.findAccountSession(old) : undefined;
   const next = await rotateAccountSession({
     store,
-    oldSessionId: previous?.subject === credential.subject ? old : undefined,
+    oldSessionId: extractAccountSessionId(request),
     subject: credential.subject,
     now,
     ttlMs: SESSION_TTL_MS,
