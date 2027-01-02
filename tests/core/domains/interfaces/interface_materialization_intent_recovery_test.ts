@@ -1285,9 +1285,16 @@ test("dead-letter visibility is value-free and retry is digest plus Capsule-stat
         detailDigest: `sha256:${"9".repeat(64)}`,
       },
     });
+    const drained: string[] = [];
     const service = new CapsuleInterfaceMaterializationFailureService({
       store,
       now: () => RESTORE_AT,
+      drainIntent: async (id) => {
+        const reopened =
+          await store.getCapsuleInterfaceMaterializationIntent(id);
+        drained.push(`${id} ${reopened?.status}`);
+        throw new Error("the scheduled drain takes over");
+      },
     });
 
     const [failure] = await service.list(seeded.capsule.workspaceId);
@@ -1319,6 +1326,7 @@ test("dead-letter visibility is value-free and retry is digest plus Capsule-stat
       }),
       `${label}:digest CAS`,
     ).rejects.toMatchObject({ code: "failed_precondition" });
+    expect(drained, `${label}:nothing reopened`).toEqual([]);
     expect(
       await service.retry(seeded.capsule.workspaceId, intent.id, {
         failureDigest: failure!.failureDigest,
@@ -1335,6 +1343,9 @@ test("dead-letter visibility is value-free and retry is digest plus Capsule-stat
       }),
       `${label}:no replay`,
     ).rejects.toMatchObject({ code: "failed_precondition" });
+    expect(drained, `${label}:processed at once`).toEqual([
+      `${intent.id} pending`,
+    ]);
   }
 });
 

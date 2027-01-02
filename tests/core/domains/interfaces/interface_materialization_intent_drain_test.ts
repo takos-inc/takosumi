@@ -1369,6 +1369,97 @@ test("the canonical InterfaceService target replays the pinned snapshot without 
   ).toHaveLength(1);
 });
 
+test("a successful Apply opens the screens again after a failed one", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const { capsule } = await seedCapsuleModel(store, {
+    workspaceId: "workspace_intent_after_failure",
+    capsuleId: "capsule_intent_after_failure",
+  });
+  let now = CLAIMED_AT;
+  let destroyQueued = false;
+  const interfaces = new InterfaceService({
+    stores: createInMemoryInterfaceStores({
+      materializationAuthority: store,
+      now: () => now,
+    }),
+    resolver: new OutputBackedInterfaceInputResolver({ opentofu: store }),
+    now: () => now,
+    ownerExists: () => Promise.resolve(true),
+    ownerReady: () => Promise.resolve(true),
+    lifecycleGuard: () =>
+      Promise.resolve(
+        destroyQueued
+          ? {
+              ok: false,
+              phase: "Terminating",
+              reason: "OwnerDestroyQueued",
+              message: "Capsule destroy is in progress",
+            }
+          : undefined,
+      ),
+  });
+  const coordination = new InMemoryCapsuleCoordination({
+    now: () => Date.parse(now),
+  });
+  let lease = 0;
+  const drainer = new CapsuleInterfaceMaterializationIntentDrainer({
+    store,
+    coordination,
+    target: new InterfaceServiceCapsuleMaterializationTarget(interfaces),
+    now: () => now,
+    newLeaseToken: () => `lease_after_failure_${(lease += 1)}`,
+  });
+  const onlyInterface = async () => {
+    const found = await interfaces.list({
+      workspaceId: capsule.workspaceId,
+      ownerKind: "Capsule",
+      ownerId: capsule.id,
+      includeRetired: true,
+    });
+    expect(found).toHaveLength(1);
+    return found[0]!;
+  };
+
+  await commitPendingIntent(store, capsule, "apply_before_failure");
+  expect((await drainer.drain({ limit: 1 })).completed).toBe(1);
+  const opened = await onlyInterface();
+  await interfaces.markCapsuleUnknown(
+    capsule.workspaceId,
+    capsule.id,
+    "OpenTofu update failed",
+  );
+  expect((await onlyInterface()).status.phase).toBe("Unknown");
+
+  const intent = await commitPendingIntent(
+    store,
+    (await store.getCapsule(capsule.id))!,
+    "apply_after_failure",
+    2,
+    CLAIMED_AT,
+  );
+  // The run ledger still decides: a queued removal keeps the screens closed.
+  destroyQueued = true;
+  expect(await drainer.drain({ limit: 1 })).toMatchObject({
+    completed: 0,
+    retried: 1,
+  });
+  expect((await onlyInterface()).status.phase).toBe("Terminating");
+
+  destroyQueued = false;
+  now = RETRY_AT;
+  expect((await drainer.drain({ limit: 1 })).completed).toBe(1);
+  expect(await onlyInterface()).toMatchObject({
+    metadata: { id: opened.metadata.id },
+    status: {
+      phase: "Resolved",
+      resolvedInputs: { endpoint: "https://runtime.example.test/mcp" },
+    },
+  });
+  expect(
+    await store.getCapsuleInterfaceMaterializationIntent(intent.id),
+  ).toMatchObject({ status: "completed" });
+});
+
 test("a stalled materializer cannot write an Interface after both leases expire and a newer Capsule generation wins", async () => {
   for (const [label, store] of await stores()) {
     const { capsule } = await seedCapsuleModel(store, {

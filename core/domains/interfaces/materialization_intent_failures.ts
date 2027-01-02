@@ -63,6 +63,9 @@ export interface CapsuleInterfaceMaterializationFailureServiceOptions {
   readonly store: MaterializationFailureStore;
   readonly activity?: ActivityRecorder;
   readonly observability?: Pick<ObservabilitySink, "recordMetric">;
+  /** Processes a reopened intent now. Without it, or if it fails, the
+   * scheduled drain does. */
+  readonly drainIntent?: (intentId: string) => Promise<unknown>;
   readonly now?: () => string;
   readonly newId?: (prefix: string) => string;
 }
@@ -72,6 +75,7 @@ export class CapsuleInterfaceMaterializationFailureService {
   readonly #store: MaterializationFailureStore;
   readonly #activity: ActivityRecorder;
   readonly #observability?: Pick<ObservabilitySink, "recordMetric">;
+  readonly #drainIntent?: (intentId: string) => Promise<unknown>;
   readonly #now: () => string;
   readonly #newId: (prefix: string) => string;
 
@@ -79,6 +83,7 @@ export class CapsuleInterfaceMaterializationFailureService {
     this.#store = options.store;
     this.#activity = options.activity ?? NOOP_ACTIVITY_RECORDER;
     this.#observability = options.observability;
+    this.#drainIntent = options.drainIntent;
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#newId =
       options.newId ??
@@ -225,6 +230,13 @@ export class CapsuleInterfaceMaterializationFailureService {
       observedAt: retriedAt,
       tags: { error_code: projection.error.code },
     });
+    try {
+      await this.#drainIntent?.(id);
+    } catch (error) {
+      log.warn("interface_materialization.retry_drain_failed", {
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+    }
     return {
       id: result.intent.id,
       capsuleId: result.intent.capsuleId,
