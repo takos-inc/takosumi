@@ -375,6 +375,7 @@ export default function AppReviewPanel(props: {
                         }
                       },
                       restartLabel: t("app.review.retry"),
+                      restartingNote: t("app.version.preparing"),
                     }
                   : {})}
               />

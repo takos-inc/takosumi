@@ -721,6 +721,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const unexpectedWrites: string[] = [];
         let lookupCount = 0;
         let changedDevice = false;
+        let allowPlan = () => {};
+        const planAllowed = new Promise<void>((resolve) => { allowPlan = resolve; });
         await page.route("**/api/v1/**", async route => {
           const request = route.request();
           const url = new URL(request.url());
@@ -766,6 +768,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           }
           if (url.pathname === `${base}/revision-plans` && request.method() === "POST") {
             posts.push(request.postDataJSON());
+            await planAllowed;
             return route.fulfill({ status: 201, json: { revisionPlan: {
               id: "grp_pinned_manual_release", operation: "revision", phase: "review_ready", generation: 1,
               capsuleId: CAPSULE_ID, planRunId: UPDATE_PLAN,
@@ -829,6 +832,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "fresh-manual-tag-price",
           payer: "operator", acknowledged: true,
         } });
+        const preparing = version.getByTestId("app-update-preparing");
+        await expect(preparing).toContainText("1〜2分");
+        await expect(preparing).toBeInViewport();
+        allowPlan();
         expect(unexpectedWrites).toEqual([]);
         expect(errors).toEqual([]);
       });
@@ -3848,6 +3855,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let multipleSurfaces = false;
       let stale = false;
       let updateApplied = false;
+      let heldAppRead: Promise<void> | undefined;
+      let showAppAgain = () => {};
       let autoUpdate = false;
       let pinnedSourceRef = false;
       const autoUpdateWrites: boolean[] = [];
@@ -3937,6 +3946,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           } } });
         }
         if (path === `/api/v1/capsules/${CAPSULE_ID}/app`) {
+          await heldAppRead;
           const screen = (id: string, title: string, url: string) => ({ interfaceId: `if_${id}`, name: `app.${id}`, title, url });
           return route.fulfill({ json: { app: appView(CAPSULE_ID, "internal-office-deployment", {
             displayName: { ja: PORTABLE_EXPECTATIONS.appName, en: PORTABLE_EXPECTATIONS.appName },
@@ -4041,6 +4051,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         }
         if (path === `/api/v1/runs/${UPDATE_PLAN}/apply` && request.method() === "POST") {
           updateApplied = true;
+          heldAppRead = new Promise<void>((resolve) => { showAppAgain = resolve; });
           return route.fulfill({ status: 201, json: { run: updateApply } });
         }
         for (const run of [updatePlan, updateApply, configPlan, failedApply, failedSettingsPlan]) {
@@ -4269,6 +4280,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await rereadBindings;
       await expect(versionSection.getByRole("status").filter({ hasText: "Updated." })).toBeVisible({ timeout: 15_000 });
       await expect(versionSection.getByTestId("app-review")).toHaveCount(0);
+      // The version that was just installed is not offered again meanwhile.
+      await expect(versionSection.getByTestId("app-new-version")).toHaveCount(0);
+      await expect(versionSection.getByRole("button", { name: "Review changes", exact: true })).toHaveCount(0);
+      showAppAgain();
+      await expect(versionSection.getByTestId("app-update")).toBeVisible();
       await expect(app.getByTestId("app-current-version")).toHaveText("main · fedcba9");
       await showAppOverview(page);
       await openAppPane(page, "connections");
