@@ -1938,8 +1938,10 @@ for (const route of ["identity", "extension-session"] as const) {
       const first = platformWorker.fetch(request(), workerEnv, context);
       const second = platformWorker.fetch(request(), workerEnv, context);
       await flushMicrotasks();
-      expect(tasks).toHaveLength(2);
-      expect(tasks[0]).toBe(tasks[1]);
+      // Each request keeps its own answer, and both keep the one initializer.
+      expect(tasks).toHaveLength(4);
+      const shared = tasks.filter((task, index) => tasks.indexOf(task) !== index);
+      expect(shared).toHaveLength(1);
       expect(delayedDb.schemaReadCount).toBe(1);
       jest.advanceTimersByTime(5_000);
       await flushMicrotasks();
@@ -1947,18 +1949,18 @@ for (const route of ["identity", "extension-session"] as const) {
       expect((await second).status).toBe(isIdentity ? 503 : 401);
       expect(
         await Promise.race([
-          tasks[0].then(() => "settled"),
+          shared[0].then(() => "settled"),
           Promise.resolve("pending"),
         ]),
       ).toBe("pending");
 
       delayedDb.releaseSchemaRead();
-      await tasks[0];
+      await shared[0];
       jest.advanceTimersByTime(5_000);
       expect(
         (await platformWorker.fetch(request(), workerEnv, context)).status,
       ).toBe(isIdentity ? 200 : 401);
-      expect(tasks).toHaveLength(2);
+      expect(tasks).toHaveLength(5);
       expect(delayedDb.schemaReadCount).toBe(1);
       expect(delayedDb.writeCount).toBe(0);
     } finally {
@@ -2662,7 +2664,8 @@ test("platform GET Run separates an Accounts init gate from a post-init Plan rea
       initResponsePromise = platformWorker.fetch(request(initProbe), initEnv, initContext);
       await flushMicrotasks();
       expect(pendingAccountsDb.schemaReadCount).toBe(1);
-      expect(initTasks).toHaveLength(1);
+      // The request keeps its own answer and the initializer.
+      expect(initTasks).toHaveLength(2);
       jest.advanceTimersByTime(5_000);
       await flushMicrotasks();
       const initResponse = await initResponsePromise;
@@ -2679,7 +2682,7 @@ test("platform GET Run separates an Accounts init gate from a post-init Plan rea
         phase: "control_dispatch", outcome: "started",
       }));
       pendingAccountsDb.releaseSchemaRead();
-      await initTasks[0];
+      await Promise.all(initTasks);
     } finally {
       pendingAccountsDb.releaseSchemaRead();
       await initResponsePromise?.catch(() => undefined);
