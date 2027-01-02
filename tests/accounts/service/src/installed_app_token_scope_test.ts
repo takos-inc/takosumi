@@ -91,6 +91,8 @@ async function fixture(options: {
     } as unknown as Run]),
   );
   const coreOperations = core as unknown as ControlPlaneOperations;
+  /** The config that each compatibility check reached. */
+  const checked: (string | undefined)[] = [];
   const operations = {
     ...coreOperations,
     getSource: async (id: string) => {
@@ -126,6 +128,10 @@ async function fixture(options: {
     },
     createApplyRun: async () => reached(),
     patchSource: async () => reached(),
+    createSourceCompatibilityCheck: async (_sourceId: string, input: { installConfigId?: string }) => {
+      checked.push(input.installConfigId);
+      throw new OpenTofuControllerError("failed_precondition", "checked");
+    },
   } as unknown as ControlPlaneOperations;
   const accounts = new InMemoryAccountsStore();
   accounts.saveAccount({ subject: USER, createdAt: Date.now(), updatedAt: Date.now() });
@@ -142,6 +148,15 @@ async function fixture(options: {
       subject: `pairwise_${capsuleId}_${subject}`, takosumiSubject: subject, capsuleId,
       ...(workspaceId !== null ? { workspaceId } : {}),
       expiresAt: Date.now() + 60_000,
+    });
+    return { authorization: `Bearer ${token}` };
+  }
+  /** A personal access token that its owner restricted to one app. */
+  function appPat(capsuleId: string): Record<string, string> {
+    const token = `fixture-pat-${capsuleId}`;
+    accounts.savePersonalAccessToken(token, {
+      tokenId: `pat_${capsuleId}`, tokenPrefix: "display", subject: USER, name: "one app",
+      scopes: ["read", "write"], appIds: [capsuleId], createdAt: Date.now(),
     });
     return { authorization: `Bearer ${token}` };
   }
@@ -164,7 +179,7 @@ async function fixture(options: {
     try { parsed = JSON.parse(text); } catch { /* empty body */ }
     return { status: response!.status, code: parsed.error?.code, message: parsed.error?.message };
   }
-  return { core, ledger, appToken, call, session, adopted, sources, runs, resolvedRefs };
+  return { core, ledger, appToken, appPat, call, checked, session, adopted, sources, runs, resolvedRefs };
 }
 
 const WORKSPACE_ROUTES = (h: Awaited<ReturnType<typeof fixture>>, token: Record<string, string>) => [
@@ -457,6 +472,41 @@ describe("an app token keeps its own Source connection and its own config", () =
     expect(await h.call("PATCH", "/sources/src_third_party", token, { autoSync: true })).toMatchObject({ status: 409, message: "reached" });
     expect(await h.call("POST", "/sources/src_third_party/compatibility-check", token, { compileInstallUx: true, capsuleName: "x" })).toMatchObject({ status: 403, code: "app_access_denied" });
     expect(await h.call("POST", "/sources/src_third_party/compatibility-check", token, { installConfigId: "cfg_someone_else" })).toMatchObject({ status: 403, code: "app_access_denied" });
+  }, 180_000);
+
+  test("access to one app neither writes a config for a new app nor names another app's config", async () => {
+    const h = await fixture();
+    const [own, other, shared, template] = ["cfg_own", "cfg_other", "cfg_shared", "cfg_template"];
+    const seeded = (await h.ledger.getInstallConfig("cfg_token_scope"))!;
+    for (const [capsuleId, id] of [[THIRD_PARTY, own], [OTHER, other]] as const) {
+      await h.ledger.putInstallConfig({ ...seeded, id, internal: { reAdoption: { capsuleId } } } as never);
+      await h.ledger.putCapsule({ ...(await h.ledger.getCapsule(capsuleId))!, installConfigId: id });
+    }
+    await h.ledger.putInstallConfig({ ...seeded, id: template });
+    const { workspaceId: _workspace, ...hostOwned } = seeded;
+    await h.ledger.putInstallConfig({ ...hostOwned, id: shared });
+    const check = (credential: Record<string, string>, body: unknown) =>
+      h.call("POST", "/sources/src_third_party/compatibility-check", credential, body);
+    const newApp = { compileInstallUx: true, capsuleName: "x" };
+
+    // The owner's token for one app, and a person who only has that app.
+    expect(await h.core.appOwnership.deleteMember(OTHER, MEMBER)).toBe(true);
+    for (const credential of [h.appPat(THIRD_PARTY), h.session(MEMBER)]) {
+      expect((await check(credential, newApp)).status).toBe(403);
+      for (const id of [other, template]) expect((await check(credential, { installConfigId: id })).status).toBe(403);
+      for (const id of [own, shared]) {
+        expect(await check(credential, { installConfigId: id })).toMatchObject({ status: 409, message: "checked" });
+      }
+      expect(await check(credential, {})).toMatchObject({ status: 409, message: "checked" });
+    }
+    expect(h.checked).not.toContain(other);
+    expect(h.checked).not.toContain(template);
+
+    // The Workspace owner keeps all of it.
+    for (const id of [own, other, shared, template]) {
+      expect(await check(h.session(USER), { installConfigId: id })).toMatchObject({ status: 409, message: "checked" });
+    }
+    expect((await check(h.session(USER), newApp)).status).not.toBe(403);
   }, 180_000);
 });
 
