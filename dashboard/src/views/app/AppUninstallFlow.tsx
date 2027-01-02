@@ -730,7 +730,12 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     );
   };
 
-  const currentStep = () => (isStep2() ? 2 : 1);
+  // Between the plan and the removal the next Run is still loading. The step
+  // that was reached stands until then.
+  const currentStep = createMemo<1 | 2>((reached) => {
+    if (isStep2()) return 2;
+    return runLatest() ? 1 : reached;
+  }, 1);
   const inProgress = () =>
     isUninstallInProgress({
       blockedReason: props.blockedReason,
