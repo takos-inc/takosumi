@@ -61,6 +61,11 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
   readonly control: AccountsOidcModuleVariableControlLedger;
   readonly accounts: AccountsOidcModuleVariableAccountsLedger;
   readonly issuer: string;
+  /**
+   * Origin of the Takosumi API that an app asks for its Interfaces, when people
+   * sign in at another origin. Defaults to the issuer.
+   */
+  readonly accountsUrl?: string;
   /** Only an already-registered Capsule may retain this issuer. */
   readonly retainedIssuer?: string;
   /** Separate issuer for new registrations. A missing binding must not fall back to the old key. */
@@ -69,6 +74,9 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
   readonly clock?: () => Date;
 }): CapsuleModuleVariableMaterializer {
   const newIssuer = exactHttpsOrigin(input.issuer);
+  const newAccountsUrl = input.accountsUrl === undefined
+    ? newIssuer
+    : exactHttpsOrigin(input.accountsUrl);
   const retainedIssuer = input.retainedIssuer === undefined
     ? undefined
     : exactHttpsOrigin(input.retainedIssuer);
@@ -149,6 +157,24 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
     const issuer = retainedIssuer !== undefined && registration?.issuerUrl === retainedIssuer
       ? retainedIssuer
       : newIssuer;
+    /**
+     * Pin the address of the Takosumi API with the other reviewed values. The
+     * digest names it only when it differs from the issuer. A Plan without it
+     * was reviewed with the issuer as the address, so it is applied with that
+     * value, and the next Plan shows the change.
+     */
+    const pinAccountsUrl = async (reviewed: Readonly<Record<string, unknown>>) => {
+      const issuerDigest = await stableJsonDigest(reviewed);
+      // An app that keeps its issuer keeps the address that goes with it.
+      if (
+        exact.accountsUrlVariable === undefined || issuer !== newIssuer ||
+        newAccountsUrl === issuer || call.expectedDigest === issuerDigest
+      ) return { digest: issuerDigest, accountsUrl: issuer };
+      return {
+        digest: await stableJsonDigest({ ...reviewed, accountsUrl: newAccountsUrl }),
+        accountsUrl: newAccountsUrl,
+      };
+    };
     const activationDigest = await oidcClientActivationDigest({
       scopeRef: capsuleScopeRef(currentCapsule),
       capsuleId: currentCapsule.id,
@@ -173,7 +199,7 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
         pairwiseSubjectSecret,
         subjectAuthority,
       });
-      const digest = await stableJsonDigest({
+      const { digest, accountsUrl } = await pinAccountsUrl({
         contract: exact.source,
         originSource: "output",
         originOutput: exact.originOutput,
@@ -200,7 +226,7 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
       }
       const variables = {
         ...(exact.accountsUrlVariable !== undefined
-          ? { [exact.accountsUrlVariable]: issuer }
+          ? { [exact.accountsUrlVariable]: accountsUrl }
           : {}),
         [exact.issuerUrlVariable]: issuer,
         [exact.clientIdVariable]: clientId,
@@ -254,7 +280,7 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
     // Preserve the legacy pre-Apply plan digest byte-for-byte by omitting the
     // internal `originSource` discriminator on variable-backed profiles.
     const { originSource: _originSource, ...legacyProfile } = exact;
-    const digest = await stableJsonDigest({
+    const { digest, accountsUrl } = await pinAccountsUrl({
       contract: exact.source,
       workspaceId: currentCapsule.workspaceId,
       capsuleId: currentCapsule.id,
@@ -284,7 +310,7 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
       );
     }
     const variables = {
-      [exact.accountsUrlVariable]: issuer,
+      [exact.accountsUrlVariable]: accountsUrl,
       [exact.issuerUrlVariable]: issuer,
       [exact.clientIdVariable]: derived.clientId,
       [exact.redirectUriVariable]: derived.redirectUri,

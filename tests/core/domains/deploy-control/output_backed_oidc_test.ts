@@ -31,6 +31,7 @@ const STATE_DIGEST =
   "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 const PAIRWISE_SECRET = "output-backed-oidc-test-pairwise-secret-32-bytes!";
 const ISSUER = "https://app.takosumi.test";
+const PRODUCT_ORIGIN = "https://product.takosumi.test";
 
 describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
   test("compiles v2.6 originOutput manifest without requiring http.endpoint", () => {
@@ -118,6 +119,12 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
   for (const separateIssuer of [false, true]) test("separate issuer=" + separateIssuer + " Plan -> Apply (registers redirectUri from launch_url) -> Update Apply (rotates redirectUri) -> Destroy (revokes client)", async () => {
     const store = new InMemoryOpenTofuControlStore();
     const accountsStore = new InMemoryAccountsStore();
+    const variables = {
+      ...(separateIssuer ? { accountsUrl: "takosumi_accounts_url" } : {}),
+      issuerUrl: "takosumi_accounts_issuer_url",
+      clientId: "takosumi_accounts_client_id",
+      ownerSubject: "takosumi_accounts_owner_sub",
+    };
     const manifestDocument = {
       apiVersion: "takosumi.com/v2.6" as const,
       kind: "Repository" as const,
@@ -131,13 +138,7 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
                 callbackPath: "/api/auth/callback/takos",
                 scopes: ["openid", "profile", "email"],
                 originOutput: "launch_url",
-                deliver: {
-                  variables: {
-                    issuerUrl: "takosumi_accounts_issuer_url",
-                    clientId: "takosumi_accounts_client_id",
-                    ownerSubject: "takosumi_accounts_owner_sub",
-                  },
-                },
+                deliver: { variables },
               },
             ],
           },
@@ -166,11 +167,7 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
           projections: [
             {
               kind: "oidc_client",
-              variables: {
-                issuerUrl: "takosumi_accounts_issuer_url",
-                clientId: "takosumi_accounts_client_id",
-                ownerSubject: "takosumi_accounts_owner_sub",
-              },
+              variables,
               callbackPath: "/api/auth/callback/takos",
               originOutput: "launch_url",
               scopes: ["openid", "profile", "email"],
@@ -264,7 +261,8 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
       }
     }
     const issuerKey = separateIssuer ? "test-authority-for-dedicated-capsule-identity" : PAIRWISE_SECRET;
-    const materializer = createTakosumiAccountsOidcModuleVariableMaterializer({
+    const materializerFor = (accountsUrl?: string) => createTakosumiAccountsOidcModuleVariableMaterializer({
+      ...(accountsUrl ? { accountsUrl } : {}),
       ...(separateIssuer ? { ownerSubjectAuthority: { port: {
         async ownerSubject(input) {
           expect(input.issuer).toBe(ISSUER);
@@ -286,6 +284,11 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
       pairwiseSubjectSecret: PAIRWISE_SECRET,
       clock: () => new Date("2026-12-08T18:00:00.000Z"),
     });
+    // A Takosumi whose API and issuer have separate origins starts to tell
+    // the apps so. A Plan can be made before that and applied after it.
+    const before = materializerFor();
+    const after = separateIssuer ? materializerFor(PRODUCT_ORIGIN) : before;
+    let materializer = before;
 
     let nextId = 1;
     let clockMs = Date.parse("2026-12-08T18:00:00.000Z");
@@ -294,7 +297,11 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
       runner,
       artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
       executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
-      moduleVariableMaterializer: materializer,
+      moduleVariableMaterializer: {
+        materialize: (input) => materializer.materialize(input),
+        syncAfterApply: (input) => materializer.syncAfterApply!(input),
+        retire: (input) => materializer.retire!(input),
+      },
       now: () => clockMs++,
       newId: (prefix) => `${prefix}_${String(nextId++).padStart(4, "0")}`,
     });
@@ -316,6 +323,8 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
       }),
     );
     expect(await accountsStore.findOidcClientForCapsule(seeded.capsule.id)).toBeUndefined();
+    expect(plannedVars.takosumi_accounts_url).toBe(separateIssuer ? ISSUER : undefined);
+    materializer = after;
 
     // 2. Apply commits `launch_url` and immediately registers OIDC client with exact redirectUri.
     const { applyRun: apply1 } = await controller.createApplyRun({
@@ -346,6 +355,8 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
     };
     const { planRun: plan2 } = await controller.createCapsulePlan(seeded.capsule.id);
     expect(plan2.status).toBe("succeeded");
+    expect(planJobs[1]!.variables?.takosumi_accounts_url)
+      .toBe(separateIssuer ? PRODUCT_ORIGIN : undefined);
     const { applyRun: apply2 } = await controller.createApplyRun({
       planRunId: plan2.id,
       expected: applyExpectedGuardFromPlanRun(plan2),
@@ -358,9 +369,11 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
     ]);
 
     // 4. Destroy Plan -> Destroy Apply -> retire() revokes clientId in AccountsStore!
+    materializer = before;
     const { planRun: destroyPlan } = await controller.createCapsuleDestroyPlan(
       seeded.capsule.id,
     );
+    materializer = after;
     expect(destroyPlan.status).toBe("waiting_approval");
     await controller.approveRun(destroyPlan.id, {
       approvedBy: "tsub_owner_yuru",

@@ -180,6 +180,9 @@ export function officialSharedOidcTargetFromEnv(env: OfficialSharedOidcEnvironme
     }
     return {
       issuer: target.issuer,
+      // The dedicated issuer only signs people in. The API is on the product
+      // origin, TAKOSUMI_SHARED_AUTH_ORIGIN.
+      accountsUrl: target.app,
       retainedIssuer: target.app,
       ownerSubjectAuthority: { port },
     };
@@ -1032,6 +1035,7 @@ export function workerRepositoryOidcMaterializer(
     accounts: input.accounts,
     issuer: officialOidc?.issuer ?? issuer,
     ...(officialOidc ? {
+      accountsUrl: officialOidc.accountsUrl,
       retainedIssuer: officialOidc.retainedIssuer,
       ownerSubjectAuthority: officialOidc.ownerSubjectAuthority,
     } : {}),
